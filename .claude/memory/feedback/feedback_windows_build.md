@@ -14,7 +14,7 @@ Windows 构建必须使用 Visual Studio 生成器（MSBuild），不要使用 N
 3. 并行编译时多个 cl.exe 竞争同一 PDB 文件会导致 `C1041` 错误，已通过在 CMakeLists.txt 中添加 `/FS` 编译选项解决。
 
 **How to apply:**
-- 配置命令：`cmake -B build -DCMAKE_BUILD_TYPE=Debug`（不指定 `-G Ninja`，让 CMake 自动选择 VS 生成器）
-- 如果遇到第三方子项目编译报找不到标准头文件，先删除 `build/` 目录重新配置
+- 配置命令：`cmake -S . -B build/debug -DCMAKE_BUILD_TYPE=Debug`（不指定 `-G Ninja`，让 CMake 自动选择 VS 生成器）
+- 如果遇到第三方子项目编译报找不到标准头文件，只删除受影响的配置目录（如 `build/debug`）后重新配置，不要删除整个 `build/`
 - MSVC 编译选项中始终包含 `/FS` 以避免 PDB 锁冲突
 - 当前 VS 环境：Visual Studio 18 2026，MSVC 19.50，Windows SDK 10.0.26100.0

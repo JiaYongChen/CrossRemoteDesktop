@@ -85,8 +85,8 @@ function Show-Help {
 选项:
   -c, -configuration <配置>    Debug、Release、RelWithDebInfo 或 MinSizeRel
                               （默认：Debug）
-  -B, -build-directory <目录> 构建目录；相对路径以项目根目录为基准
-                              （默认：build）
+  -B, -build-directory <目录> 构建根目录；实际使用 <目录>/<配置小写>
+                              相对路径以项目根目录为基准（默认：build）
   -t, -target <目标[]>        构建指定目标；多个值使用逗号分隔
   -j, -jobs <数量>            并行任务数，范围 0..1024；0 表示使用 CMake 默认值
                               （默认：0）
@@ -94,7 +94,7 @@ function Show-Help {
       -test-label <标签>      仅运行指定标签的测试
       -test-regex <正则>      仅运行名称匹配正则的测试
       -configure-only         仅执行 CMake 配置
-      -skip-configure         跳过配置，直接使用已有构建目录
+      -skip-configure         跳过配置，直接使用对应配置的已有构建目录
   -G, -generator <生成器>     指定 CMake 生成器
       -qt-root <目录>         Qt SDK 根目录；相对路径以调用目录为基准
       -prefix-path <目录[]>   额外 CMAKE_PREFIX_PATH；多个值使用逗号分隔
@@ -185,7 +185,9 @@ foreach ($argument in $cMakeArgument) {
 
 $invocationDirectory = [System.IO.Path]::GetFullPath((Get-Location).Path)
 $projectRoot = [System.IO.Path]::GetFullPath($PSScriptRoot)
-$buildPath = ConvertTo-AbsolutePath -path $buildDirectory -baseDirectory $projectRoot
+$configurationDirectory = $configuration.ToLowerInvariant()
+$buildRootPath = ConvertTo-AbsolutePath -path $buildDirectory -baseDirectory $projectRoot
+$buildPath = Join-Path $buildRootPath $configurationDirectory
 
 $cmake = (Get-Command cmake -ErrorAction Stop).Source
 $ctest = if ($runTests) { (Get-Command ctest -ErrorAction Stop).Source } else { $null }
@@ -204,7 +206,8 @@ $prefixPathValue = $resolvedPrefixPaths -join ';'
 
 Write-Host 'CrossRemoteDesktop 构建' -ForegroundColor Green
 Write-Host "  源码目录: $projectRoot"
-Write-Host "  构建目录: $buildPath"
+Write-Host "  构建根目录: $buildRootPath"
+Write-Host "  配置构建目录: $buildPath"
 Write-Host "  构建配置: $configuration"
 if (-not [string]::IsNullOrWhiteSpace($prefixPathValue)) {
     Write-Host "  CMake 前缀: $prefixPathValue"
@@ -229,7 +232,7 @@ if (-not $skipConfigure) {
 
     Invoke-CheckedCommand -command $cmake -argumentList $configureArguments
 } elseif (-not (Test-Path -LiteralPath (Join-Path $buildPath 'CMakeCache.txt'))) {
-    throw "指定了 -skip-configure，但构建目录中不存在 CMakeCache.txt：$buildPath"
+    throw "指定了 -skip-configure，但配置构建目录中不存在 CMakeCache.txt：$buildPath"
 }
 
 if ($configureOnly) {

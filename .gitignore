@@ -37,7 +37,7 @@ logs/
 #files
 REQUIREMENTS.md
 
-# 翻译：.qm 为编译期产物（lrelease 生成到 build/translations/，build/ 已忽略），不进 git。
+# 翻译：.qm 为编译期产物（lrelease 生成到 build/<配置>/translations/，build/ 已忽略），不进 git。
 # .ts 为持久翻译源（resources/translations/，含人工译文），须跟踪 git 以跨编译/跨机器保留译文。
 *.qm
 

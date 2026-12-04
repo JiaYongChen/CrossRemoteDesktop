@@ -214,7 +214,7 @@ install(TARGETS CrossRemoteDesktop
 # 翻译更新目标（lupdate）
 # ============================================================================
 # 源码变更后运行，自动扫描 tr() 调用并同步 TS 文件的行号与条目：
-#   cmake --build build --target update_translations
+#   cmake --build build/debug --target update_translations
 # ============================================================================
 file(GLOB_RECURSE TRANSLATABLE_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
@@ -223,7 +223,7 @@ file(GLOB_RECURSE TRANSLATABLE_SOURCES CONFIGURE_DEPENDS
 )
 
 # 翻译：.ts 为持久翻译源（resources/translations/，跟踪 git，人工维护译文）；
-# .qm 为编译期产物（lrelease 生成到 build/translations/，不进 git，运行时加载）。
+# .qm 为编译期产物（lrelease 生成到 build/<配置>/translations/，不进 git，运行时加载）。
 # lupdate 不在编译时运行——避免每次重建 .ts 冲掉已填译文；源码 tr() 变更后手动跑 update_translations 同步。
 set(TS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/resources/translations")
 set(QM_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/translations")
@@ -286,7 +286,7 @@ if(LRELEASE_EXECUTABLE)
         message(WARNING "[Translation] qtbase_zh_CN.qm not found — Qt standard controls will lack Chinese translations")
     endif()
 
-    # 每次编译仅 lrelease：将持久 .ts（resources/translations/）编译为 .qm（build/translations/）。
+    # 每次编译仅 lrelease：将持久 .ts 编译为 .qm（build/<配置>/translations/）。
     # 不跑 lupdate——.ts 是人工维护的持久翻译源，译文须跨编译保留。-qm 单一输出需逐个调用。
     add_custom_target(release_translations ALL
         COMMAND ${CMAKE_COMMAND} -E make_directory "${QM_OUTPUT_DIR}"

@@ -1,6 +1,6 @@
 ---
 name: 翻译系统维护规范
-description: 翻译机制（.ts 持久跟踪 git 含译文；编译只 lrelease 生成 .qm 到 build/；lupdate 手动）
+description: 翻译机制（.ts 持久跟踪 git 含译文；编译只 lrelease 生成 .qm 到 build/<配置>/；lupdate 手动）
 metadata: 
   node_type: memory
   type: project
@@ -17,7 +17,7 @@ metadata:
 resources/translations/*.ts   ← 持久翻译源（含人工译文，跟踪 git）
    │  编译时自动 lrelease（release_translations ALL 目标）——不跑 lupdate
    ▼
-build/translations/*.qm       ← 编译产物（build/ 已忽略，不进 git）
+build/<配置>/translations/*.qm ← 编译产物（如 build/debug；build/ 已忽略，不进 git）
    │  运行时文件加载（路径由编译期注入 RD_TRANSLATIONS_DIR）
    ▼
 QTranslator::load(locale.qm, RD_TRANSLATIONS_DIR)

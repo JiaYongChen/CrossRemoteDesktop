@@ -17,7 +17,7 @@ set -o pipefail
 build_log="$(mktemp)"
 trap 'rm -f "$build_log"' EXIT
 
-cmake --build build --config Debug 2>&1 | tee "$build_log"
+cmake --build build/debug --config Debug 2>&1 | tee "$build_log"
 build_status="${PIPESTATUS[0]}"
 grep -iE "error C|error:|CMake Error" "$build_log" | head -5 || true
 test "$build_status" -eq 0
@@ -29,6 +29,6 @@ test "$build_status" -eq 0
 
 CTest 按名称或标签筛选时，仅检查退出码仍不够：默认情况下零匹配也可能返回 0。直接调用时加 `--no-tests=error`；当前 `build.sh` / `build.ps1` 以及 CMake 聚合测试目标均已传递该选项。
 
-**Why:** `cmake -B build` 重配置会刷新 generate.stamp 触发全量重编译，
+**Why:** `cmake -S . -B build/debug` 重配置会刷新 generate.stamp 触发全量重编译，
 之前的增量构建可能跳过了有问题文件。任何时候构建验证都应该检测所有错误信息。
 **How to apply:** 每次构建后同时检查原始退出码与完整日志；需要过滤时先保存日志，再用 grep/rg 扫描，不能让管道覆盖构建命令的退出码。测试筛选还必须用 `--no-tests=error` 或显式核对非零执行数量。

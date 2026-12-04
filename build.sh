@@ -18,8 +18,8 @@ show_help() {
 选项:
   -c, --configuration <配置>    Debug、Release、RelWithDebInfo 或 MinSizeRel
                               （默认：Debug）
-  -B, --build-directory <目录> 构建目录；相对路径以项目根目录为基准
-                              （默认：build）
+  -B, --build-directory <目录> 构建根目录；实际使用 <目录>/<配置小写>
+                              相对路径以项目根目录为基准（默认：build）
   -t, --target <目标>          构建指定目标；可重复使用
   -j, --jobs <数量>            并行任务数，范围 0..1024；0 表示使用 CMake 默认值
                               （默认：0）
@@ -27,7 +27,7 @@ show_help() {
       --test-label <标签>      仅运行指定标签的测试
       --test-regex <正则>      仅运行名称匹配正则的测试
       --configure-only         仅执行 CMake 配置
-      --skip-configure         跳过配置，直接使用已有构建目录
+      --skip-configure         跳过配置，直接使用对应配置的已有构建目录
   -G, --generator <生成器>     指定 CMake 生成器
       --qt-root <目录>         Qt SDK 根目录；相对路径以调用目录为基准
       --prefix-path <目录>     额外 CMAKE_PREFIX_PATH；可重复，相对路径以调用目录为基准
@@ -229,7 +229,10 @@ while (($# > 0)); do
 done
 
 case "$configuration" in
-    Debug|Release|RelWithDebInfo|MinSizeRel) ;;
+    Debug) configuration_directory='debug' ;;
+    Release) configuration_directory='release' ;;
+    RelWithDebInfo) configuration_directory='relwithdebinfo' ;;
+    MinSizeRel) configuration_directory='minsizerel' ;;
     *) die "无效构建配置：${configuration}。" ;;
 esac
 
@@ -280,7 +283,8 @@ invocation_directory=$(pwd -P)
 script_directory=$(cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 readonly invocation_directory script_directory platform_name
 readonly project_root=$script_directory
-build_path=$(resolve_path "$build_directory" "$project_root")
+build_root_path=$(resolve_path "$build_directory" "$project_root")
+build_path="${build_root_path}/${configuration_directory}"
 
 cmake_command=$(command -v cmake) || die '未找到 cmake，请先安装 CMake 3.21+。'
 ctest_command=''
@@ -306,7 +310,8 @@ fi
 
 printf 'CrossRemoteDesktop %s 构建\n' "$platform_name"
 printf '  源码目录: %s\n' "$project_root"
-printf '  构建目录: %s\n' "$build_path"
+printf '  构建根目录: %s\n' "$build_root_path"
+printf '  配置构建目录: %s\n' "$build_path"
 printf '  构建配置: %s\n' "$configuration"
 if [[ -n "$prefix_path_value" ]]; then
     printf '  CMake 前缀: %s\n' "$prefix_path_value"
@@ -328,7 +333,7 @@ if [[ "$skip_configure" != true ]]; then
 
     run_command "$cmake_command" "${configure_arguments[@]}"
 elif [[ ! -f "${build_path}/CMakeCache.txt" ]]; then
-    die "指定了 --skip-configure，但构建目录中不存在 CMakeCache.txt：${build_path}"
+    die "指定了 --skip-configure，但配置构建目录中不存在 CMakeCache.txt：${build_path}"
 fi
 
 if [[ "$configure_only" == true ]]; then

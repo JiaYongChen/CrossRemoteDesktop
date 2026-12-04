@@ -39,7 +39,7 @@ Linux x64 缓存使用 `x64-linux` triplet 构建，包含 OpenSSL 3.6.2（Debug
 | 用途 | Linux / macOS (`build.sh`) | Windows (`build.ps1`) |
 |------|----------------------------|-----------------------|
 | 构建配置 | `-c, --configuration` | `-c, -configuration` |
-| 构建目录 | `-B, --build-directory` | `-B, -build-directory` |
+| 构建根目录 | `-B, --build-directory` | `-B, -build-directory` |
 | 构建目标 | `-t, --target` | `-t, -target` |
 | 并行任务数 | `-j, --jobs` | `-j, -jobs` |
 | 构建后测试 | `--run-tests` | `-run-tests` |
@@ -54,6 +54,18 @@ Linux x64 缓存使用 `x64-linux` triplet 构建，包含 OpenSSL 3.6.2（Debug
 | 帮助 | `-h, --help` | `-h, -help` |
 
 PowerShell 参数不区分大小写，原有的 `-RunTests`、`-BuildDirectory`、`-QtRoot` 等写法继续兼容；新文档统一使用上表形式。Bash 的目标、前缀和 CMake 参数可通过重复选项传入多个值；PowerShell 在交互式会话中使用逗号数组，例如 `-target target_a,target_b`。从其他 Shell 通过 `powershell.exe -File` 或 `pwsh -File` 调用时，公共用法建议一次只传一个数组值。
+
+`build-directory` 表示构建根目录，脚本会按配置自动选择独立子目录：
+
+```text
+build/
+├── debug/
+├── release/
+├── relwithdebinfo/
+└── minsizerel/
+```
+
+因此默认 Debug 构建使用 `build/debug`，Release 构建使用 `build/release`。直接调用 CMake 时也应使用相同布局，不能让不同配置共用同一个 CMake 缓存。
 
 ### Windows
 
@@ -70,8 +82,8 @@ Windows 使用 VS 2022 生成器，因此需要 CMake 3.21+。推荐使用仓库
 在其他 Shell 中可改用 `powershell.exe -File ./build.ps1` 或 `pwsh -File ./build.ps1`。默认生成器不是 Visual Studio 时，传入 `-generator 'Visual Studio 17 2022'`。也可直接调用 CMake：
 
 ```powershell
-cmake -B build -DCMAKE_BUILD_TYPE=Debug
-cmake --build build --config Debug
+cmake -S . -B build/debug -DCMAKE_BUILD_TYPE=Debug
+cmake --build build/debug --config Debug
 ```
 
 必须使用 VS 生成器（非 Ninja），需要 `/FS` 避免 PDB 锁冲突。
@@ -102,8 +114,8 @@ uvx --from aqtinstall==3.3.0 aqt install-qt \
 脚本和 CMake 当前按宿主机架构选择依赖缓存，仅计划支持原生单架构构建，不支持 Apple Silicon 上的 x86_64 交叉构建或 Universal 构建。补齐缓存后，需要直接排障时也可调用 CMake：
 
 ```bash
-cmake -B build -DCMAKE_BUILD_TYPE=Debug
-cmake --build build --config Debug
+cmake -S . -B build/debug -DCMAKE_BUILD_TYPE=Debug
+cmake --build build/debug --config Debug
 ```
 
 ### Linux
@@ -141,9 +153,9 @@ uvx --from aqtinstall==3.3.0 aqt install-qt \
 使用 `./build.sh --help` 可查看目标、测试筛选、生成器及额外 CMake 参数等完整选项。也可直接调用 CMake：
 
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug \
+cmake -S . -B build/debug -DCMAKE_BUILD_TYPE=Debug \
   -DCMAKE_PREFIX_PATH="$HOME/Qt/6.9.3/gcc_64"
-cmake --build build --config Debug --parallel
+cmake --build build/debug --config Debug --parallel
 ```
 
 若无系统包安装权限，可把 OpenGL/X11 开发包解压到用户目录，并通过可重复的 `--prefix-path` 传入额外前缀：
@@ -156,10 +168,10 @@ cmake --build build --config Debug --parallel
 
 ### 脚本约定
 
-- 两个脚本都可从任意工作目录通过其实际路径调用。相对的构建目录以项目根目录为基准；`qt-root` 和 `prefix-path` 均以调用目录为基准。
-- 首次可用 `./build.sh --configure-only` 或 `./build.ps1 -configure-only` 只生成构建树；后续用 `--skip-configure` / `-skip-configure` 增量构建。跳过配置要求构建目录中已有 `CMakeCache.txt`。
+- 两个脚本都可从任意工作目录通过其实际路径调用。相对的构建根目录以项目根目录为基准；`qt-root` 和 `prefix-path` 均以调用目录为基准。
+- 首次可用 `./build.sh --configure-only` 或 `./build.ps1 -configure-only` 只生成对应配置的构建树；后续用 `--skip-configure` / `-skip-configure` 增量构建。跳过配置要求对应配置目录（如 `build/debug`）中已有 `CMakeCache.txt`。
 - `configure-only` 不能与 `skip-configure` 或 `run-tests` 同时使用。指定测试目标时，脚本只构建所选目标，不会自动构建筛选条件匹配的其他测试。
-- 最终程序输出到项目根目录的 `Debug/` 或 `Release/`，不在 `build/` 中。
+- CMake 构建树位于 `build/<配置小写>/`；最终程序仍输出到项目根目录的 `Debug/` 或 `Release/`，不在 `build/` 中。
 - 额外 CMake 选项可通过 `build.sh --cmake-argument '-D...'`（也可放在 `--` 后）或 `build.ps1 -cmake-argument '-D...'` 传入。PowerShell 的稳定接口是显式参数，不提供 `--` 透传。
 - `qt-root` 会作为 `CMAKE_PREFIX_PATH` 第一项，之后依次追加 `prefix-path`；Windows 现与 Linux/macOS 使用相同的合并规则。
 - 脚本能够解析平台并编排 CMake 命令，不等同于目标平台的依赖缓存和运行时后端已经完成验证。
@@ -186,21 +198,21 @@ cmake --build build --config Debug --parallel
 也可在已有构建目录中直接调用 CTest：
 
 ```bash
-cd build
+cd build/debug
 ctest -C Debug --output-on-failure               # 全部测试
 ctest -C Debug --output-on-failure --no-tests=error -L unit        # 仅单元测试
 ctest -C Debug --output-on-failure --no-tests=error -L integration # 仅集成测试
 ctest -C Debug --no-tests=error -R ThreadManagerTest               # 按名称运行
 ```
 
-当前共有 45 个测试目标定义，其中 `test_nvjpegdecoder` 仅在 Windows 注册：Windows 应注册 45 个测试，Linux/macOS 应注册 44 个；Linux 已实测 44/44 通过。macOS 的数量是补齐缓存后的预期值，当前尚无法执行。
+当前共有 46 个测试目标定义，其中 `test_nvjpegdecoder` 仅在 Windows 注册；在 `lrelease` 和 `qtbase_zh_CN.qm` 可用的完整 Qt SDK 环境中，Windows 应注册 46 个，Linux/macOS 应注册 45 个。Linux 已实测 45/45 通过；macOS 的数量是补齐缓存后的预期值，当前尚无法执行。
 
 ## IDE 配置
 
 ### Qt Creator
 1. 打开 `CMakeLists.txt` 作为项目
 2. Kit 选择 Qt 6.9+ 的 Desktop 配置
-3. 构建目录设为 `build/`
+3. Debug 构建目录设为 `build/debug`，Release 构建目录设为 `build/release`
 
 ### Visual Studio
 通过 VS 的「打开 CMake 项目」直接打开 `CMakeLists.txt`
@@ -227,19 +239,19 @@ ctest -C Debug --no-tests=error -R ThreadManagerTest               # 按名称�
 
 ```bash
 # Linux
-cmake -B build -DCMAKE_PREFIX_PATH=/path/to/Qt/6.9.3/gcc_64
+cmake -S . -B build/debug -DCMAKE_BUILD_TYPE=Debug -DCMAKE_PREFIX_PATH=/path/to/Qt/6.9.3/gcc_64
 
 # macOS（补齐对应架构缓存后）
-cmake -B build -DCMAKE_PREFIX_PATH=/path/to/Qt/6.9.3/macos
+cmake -S . -B build/debug -DCMAKE_BUILD_TYPE=Debug -DCMAKE_PREFIX_PATH=/path/to/Qt/6.9.3/macos
 ```
 
 ### Q: Windows PDB 锁定错误
-确保使用 VS 生成器。如切换过生成器，删 `build/` 目录重新配置。
+确保使用 VS 生成器。如切换过生成器，只删除受影响的配置目录（如 `build/debug`）后重新配置，不要删除包含其他配置的整个 `build/`。
 
 ### Q: nvJPEG 链接错误
 nvJPEG 仅在 Windows 构建中启用，使用 `third_party/nvjpeg/` 内缓存的 CUDA 12.x 文件；缓存不完整时 CMake 会停止并列出缺失文件。Linux 固定使用 CPU TurboJPEG，VA-API 当前显式禁用。macOS 的解码状态见 [平台支持](PLATFORM_SUPPORT.md)。
 
 ### Q: 翻译文件未更新
 ```bash
-cmake --build build --target update_translations
+cmake --build build/debug --target update_translations
 ```

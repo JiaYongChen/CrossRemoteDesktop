@@ -22,7 +22,7 @@ param([switch]$DryRun)
 $ErrorActionPreference = 'Stop'
 $tsPath = Join-Path $PSScriptRoot '..\resources\translations\en_US.ts'
 if (-not (Test-Path $tsPath)) {
-    Write-Error "找不到 $tsPath —— 请先运行 cmake --build build --target update_translations 生成 .ts"
+    Write-Error "找不到 $tsPath —— 请先运行 cmake --build build/debug --target update_translations 生成 .ts"
 }
 
 # ---- 内置回退字典（精简常用条目，完整版见 fill_en_translations.ps1）----

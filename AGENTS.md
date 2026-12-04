@@ -43,44 +43,46 @@ Hooks 配置在 `.claude/settings.json` 的 `hooks` 键中（仅 Claude Code 生
 
 更多参数（Qt SDK、额外前缀、生成器、增量构建等）见 [构建指南](docs/BUILD.md)。需要直接排障时使用底层 CMake/CTest 命令：
 
+平台脚本把 `-B/--build-directory` 作为构建根目录，并按配置写入 `build/debug`、`build/release`、`build/relwithdebinfo` 或 `build/minsizerel`。不同配置不得共用同一个 CMake 缓存。
+
 ```bash
-# 配置（在项目根目录执行，创建 build/ 目录）
-cmake -B build -DCMAKE_BUILD_TYPE=Debug
+# 配置（在项目根目录执行，创建 build/debug 目录）
+cmake -S . -B build/debug -DCMAKE_BUILD_TYPE=Debug
 
 # 构建主应用程序
-cmake --build build --config Debug
+cmake --build build/debug --config Debug
 
 # 构建单个测试目标
-cmake --build build --config Debug --target test_threadmanager
+cmake --build build/debug --config Debug --target test_threadmanager
 
 # 运行所有测试
-cd build && ctest -C Debug --output-on-failure
+cd build/debug && ctest -C Debug --output-on-failure
 
 # 按标签运行测试
-cd build && ctest -C Debug --output-on-failure --no-tests=error -L unit
-cd build && ctest -C Debug --output-on-failure --no-tests=error -L integration
+cd build/debug && ctest -C Debug --output-on-failure --no-tests=error -L unit
+cd build/debug && ctest -C Debug --output-on-failure --no-tests=error -L integration
 
 # 按名称运行单个测试
-cd build && ctest -C Debug --no-tests=error -R ThreadManagerTest
+cd build/debug && ctest -C Debug --no-tests=error -R ThreadManagerTest
 
 # 自定义聚合测试目标
-cmake --build build --target run_all_tests
-cmake --build build --target run_quick_tests
-cmake --build build --target run_core_tests
-cmake --build build --target run_threading_tests
-cmake --build build --target run_performance_tests
+cmake --build build/debug --target run_all_tests
+cmake --build build/debug --target run_quick_tests
+cmake --build build/debug --target run_core_tests
+cmake --build build/debug --target run_threading_tests
+cmake --build build/debug --target run_performance_tests
 
 # 同步 TS 文件（修改源码 tr() 调用或 .ui 文件后执行，仅扫描刷新 .ts，不编译）
-cmake --build build --target update_translations
+cmake --build build/debug --target update_translations
 ```
 
 **注意**：Windows/MSVC 多配置生成器下 `ctest` 必须加 `-C Debug`。
 使用测试名称或标签筛选时必须加 `--no-tests=error`，或明确核对执行数量；项目平台脚本和聚合测试目标均已传递该选项，零匹配会失败。
 
-输出目录：项目根目录下的 `Debug/` 和 `Release/`（不在 `build/` 内）。
+CMake 构建树位于 `build/<配置小写>/`；最终程序输出到项目根目录下的 `Debug/` 和 `Release/`（不在 `build/` 内）。
 测试自动使用 `QT_QPA_PLATFORM=offscreen`（在 CMake 中设置），适用于无头/CI 环境。
 
-**翻译机制**：`.ts` 为**持久翻译源**（`resources/translations/`，含人工译文，**跟踪 git**）；`.qm` 为编译期产物（`lrelease` 生成到 `build/translations/`，不进 git，运行时文件加载）。**编译时只跑 `lrelease`，不跑 `lupdate`**——避免重建 `.ts` 冲掉已填译文。源码 `tr()` 变更后手动运行 `update_translations` 刷新 `.ts`（lupdate 保留已有译文）。`.qrc` 不嵌入 `.qm`；qtbase 翻译运行时从 Qt 安装目录（`QLibraryInfo`）加载。中文源文本即中文界面的兜底（`zh_CN.qm` 可空）；`en_US.ts` 已填充全部英文译文，切换英文即显示英文界面。完整流程和常见问题见 [翻译系统维护规范](.claude/memory/project_i18n_workflow.md)。
+**翻译机制**：`.ts` 为**持久翻译源**（`resources/translations/`，含人工译文，**跟踪 git**）；`.qm` 为编译期产物（`lrelease` 生成到 `build/<配置小写>/translations/`，不进 git，运行时文件加载）。**编译时只跑 `lrelease`，不跑 `lupdate`**——避免重建 `.ts` 冲掉已填译文。源码 `tr()` 变更后手动运行 `update_translations` 刷新 `.ts`（lupdate 保留已有译文）。`.qrc` 不嵌入 `.qm`；qtbase 翻译运行时从 Qt 安装目录（`QLibraryInfo`）加载。中文源文本即中文界面的兜底（`zh_CN.qm` 可空）；`en_US.ts` 已填充全部英文译文，切换英文即显示英文界面。完整流程和常见问题见 [翻译系统维护规范](.claude/memory/project_i18n_workflow.md)。
 
 ## 依赖
 
@@ -329,7 +331,7 @@ qCWarning(lcServer) << error.logLabel();      // 推荐
 
 ## 测试
 
-`test/CMakeLists.txt` 当前定义 45 个测试目标，其中 `test_nvjpegdecoder` 仅在 Windows 注册：Windows 应注册 45 个，Linux/macOS 应注册 44 个；Linux 已实测 44/44 通过。测试目录按 `app/`、`client/`、`common/`、`core/`、`server/` 和 `integration/` 组织。
+`test/CMakeLists.txt` 当前定义 46 个测试目标，其中 `test_nvjpegdecoder` 仅在 Windows 注册；在 `lrelease` 和 `qtbase_zh_CN.qm` 可用的完整 Qt SDK 环境中，Windows 应注册 46 个，Linux/macOS 应注册 45 个。Linux 已实测 45/45 通过。测试目录按 `app/`、`client/`、`common/`、`core/`、`server/` 和 `integration/` 组织。
 
 - **`add_rd_test()`**：测试目标创建辅助函数（见 `cmake/TestHelpers.cmake`），支持 EXTRA_SOURCES、EXTRA_ENV 等可选参数
 

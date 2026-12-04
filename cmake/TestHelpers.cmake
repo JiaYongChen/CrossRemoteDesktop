@@ -34,7 +34,7 @@ function(add_rd_test)
     add_test(
         NAME ${ARG_NAME}
         COMMAND ${ARG_TARGET}
-        WORKING_DIRECTORY ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}
+        WORKING_DIRECTORY "$<TARGET_FILE_DIR:${ARG_TARGET}>"
     )
 
     # ── 4. 测试属性 ──

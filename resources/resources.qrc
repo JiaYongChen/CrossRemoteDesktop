@@ -34,6 +34,6 @@
         <file>styles/dark.qss</file>
         <file>styles/light.qss</file>
 
-        <!-- 翻译为编译期动态生成（build/translations/），运行时文件加载，不嵌入资源 -->
+        <!-- 翻译为编译期动态生成（build/<配置>/translations/），运行时文件加载，不嵌入资源 -->
     </qresource>
 </RCC>
