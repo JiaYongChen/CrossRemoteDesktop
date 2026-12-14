@@ -216,16 +216,16 @@ function Find-VisualStudio {
     $installations = @($installations | Sort-Object { [version]$_.installationVersion } -Descending)
     $capabilitiesJson = & $cmakePath -E capabilities
     if ($LASTEXITCODE -ne 0) { throw '无法获取 CMake 支持的生成器。' }
-    $supportedGenerators = @(($capabilitiesJson | ConvertFrom-Json).generators.name)
+    $capabilities = $capabilitiesJson | ConvertFrom-Json
+    $supportedGenerators = @($capabilities.generators.name)
+    $unsupportedInstallations = @()
 
     foreach ($installation in $installations) {
         $version = [version]$installation.installationVersion
         if ($version -lt [version]'16.11') { continue }
         $installationPath = [System.IO.Path]::GetFullPath($installation.installationPath).TrimEnd([char[]]'\/')
         if ($requestedInstance -and $installationPath -ne $requestedInstance) { continue }
-        $matchingGenerator = $supportedGenerators | Where-Object { $_ -match "^Visual Studio $($version.Major) \d{4}$" } | Select-Object -First 1
-        if (-not $matchingGenerator) { continue }
-        if ($requestedGenerator -and $matchingGenerator -ne $requestedGenerator) { continue }
+        if ($requestedGenerator -and $requestedGenerator -notmatch "^Visual Studio $($version.Major) \d{4}$") { continue }
 
         $toolVersionFile = Join-Path $installation.installationPath 'VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt'
         if (-not (Test-Path -LiteralPath $toolVersionFile)) { continue }
@@ -235,11 +235,27 @@ function Find-VisualStudio {
         if (-not ((Test-Path -LiteralPath (Join-Path $toolDirectory 'Hostx64/x64/cl.exe')) -or
                   (Test-Path -LiteralPath (Join-Path $toolDirectory 'Hostx86/x64/cl.exe')))) { continue }
 
+        $matchingGenerator = $supportedGenerators | Where-Object { $_ -match "^Visual Studio $($version.Major) \d{4}$" } | Select-Object -First 1
+        if (-not $matchingGenerator) {
+            $unsupportedInstallations += $installation
+            continue
+        }
+
         return [pscustomobject]@{
             Generator = $matchingGenerator
             Instance = $installation.installationPath
             ToolVersion = $toolVersion
         }
+    }
+    if ($unsupportedInstallations.Count -gt 0) {
+        $detected = ($unsupportedInstallations | ForEach-Object {
+            "VS $($_.installationVersion) ($($_.installationPath))"
+        }) -join '; '
+        $upgradeHint = ''
+        if (@($unsupportedInstallations | Where-Object { ([version]$_.installationVersion).Major -eq 18 }).Count -gt 0) {
+            $upgradeHint = 'VS 2026 的 Visual Studio 18 2026 生成器要求 CMake 4.2 或更新版本。'
+        }
+        throw "已检测到支持 C++20 的 Visual Studio：$detected；但当前 CMake $($capabilities.version.string) ($cmakePath) 不支持其生成器。${upgradeHint}请升级 CMake，并用 Get-Command cmake -All 确认命中新版，或指定当前 CMake 支持且已安装的 Visual Studio 版本。"
     }
     throw "未找到符合条件的 C++20 Visual Studio 工具链（生成器：$requestedGenerator，实例：$requestedInstance）。请安装 VS 2022 或更新版本的 C++ 桌面开发工具，并确认 CMake 支持该版本。"
 }

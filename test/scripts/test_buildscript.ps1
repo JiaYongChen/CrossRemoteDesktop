@@ -8,7 +8,7 @@ $global:FixtureCmake = Join-Path $fixtureRoot 'cmake.ps1'
 $global:FixtureVswhere = Join-Path $fixtureRoot 'vswhere.ps1'
 Set-Content -LiteralPath $global:FixtureCmake -Encoding UTF8 -Value @'
 if ($args[0] -eq '-E') {
-    ConvertTo-Json -InputObject @{ generators = @($global:FixtureGenerators | ForEach-Object { @{ name = $_ } }) } -Depth 5
+    ConvertTo-Json -InputObject @{ version = @{ string = $global:FixtureCmakeVersion }; generators = @($global:FixtureGenerators | ForEach-Object { @{ name = $_ } }) } -Depth 5
 } else {
     $global:FixtureConfigureArguments = @($args)
     $directoryIndex = [array]::IndexOf($args, '-B')
@@ -46,6 +46,7 @@ $vs18 = New-Installation '18.1.100.1'
 $vs17 = New-Installation '17.8.100.1'
 $vs16 = New-Installation '16.11.100.1'
 $global:FixtureGenerators = @('Visual Studio 18 2026','Visual Studio 17 2022','Visual Studio 16 2019','Visual Studio 12 2013','Ninja')
+$global:FixtureCmakeVersion = '4.3.1'
 $global:FixtureInstallations = @($vs18,$vs17,$vs16)
 $caseCount = 0
 
@@ -142,6 +143,12 @@ try {
     Invoke-Case 'preserve-non-vs-generator' -options @{ generator = 'Ninja' } -expectedGenerator 'Ninja'
     $global:FixtureGenerators = @('Visual Studio 17 2022')
     Invoke-Case 'fallback-if-cmake-cannot-use-newest-vs' -expectedGenerator 'Visual Studio 17 2022'
+    $global:FixtureCmakeVersion = '3.29.3'
+    $global:FixtureInstallations = @($vs18)
+    Invoke-Case 'explain-vs2026-needs-cmake42' -expectedError 'CMake 3\.29\.3.*CMake 4\.2'
+    Invoke-Case 'explain-explicit-vs2026-with-old-cmake' -options @{ generator = 'Visual Studio 18 2026' } -expectedError 'CMake 3\.29\.3.*CMake 4\.2'
+    Invoke-Case 'preserve-cache-when-cmake-is-too-old' -cacheGenerator 'Visual Studio 12 2013' -cachePlatform 'Win32' -expectedError 'CMake 3\.29\.3.*CMake 4\.2'
+    $global:FixtureCmakeVersion = '4.3.1'
     $global:FixtureInstallations = @((New-Installation '16.10.100.1'))
     Invoke-Case 'reject-only-pre-cpp20-vs' -expectedError 'C\+\+20'
     $global:FixtureInstallations = @()

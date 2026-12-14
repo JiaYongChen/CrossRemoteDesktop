@@ -71,6 +71,8 @@ build/
 
 Windows 需要 CMake 3.21+。PowerShell 构建脚本使用 Visual Studio Installer 自带的 `vswhere` 检测已安装的 C++ 工具，选择当前 CMake 支持的最新 Visual Studio，最低支持 VS 2019 16.11，推荐 VS 2022 或更新版本；默认显式指定 x64。检测同时支持独立 Build Tools 和预览版，不依赖 CMake 的默认生成器或 `CMAKE_GENERATOR` 环境变量。脚本兼容 Windows PowerShell 5.1 和 PowerShell 7：
 
+使用 **VS 2026 时需要 CMake 4.2+**，因为 `Visual Studio 18 2026` 生成器从该版本才开始提供（见 [CMake 官方说明](https://cmake.org/cmake/help/latest/generator/Visual%20Studio%2018%202026.html)）。如果已经安装 VS 2026，但 PATH 中仍是 CMake 3.x，需升级 CMake，并使用 `Get-Command cmake -All` 确认脚本实际调用的路径和 `cmake --version` 的版本。脚本会区分“缺少 C++20 工具链”和“已安装工具链，但 CMake 不支持其生成器”。
+
 ```powershell
 ./build.ps1
 ./build.ps1 -configuration Release -jobs 8
