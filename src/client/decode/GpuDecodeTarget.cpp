@@ -2,6 +2,7 @@
 
 #include <cstring>
 
+#include <QtCore/QMetaObject>
 #include <QtCore/QThread>
 #include <QtGui/QOffscreenSurface>
 #include <QtGui/QOpenGLContext>
@@ -51,44 +52,33 @@ bool GpuDecodeTarget::ensureWorkerContext() {
     if (m_workerContext) return true;
     if (!m_shareContext) return false;
 
-    // ── Windows wglShareLists 修复 ──
-    // wglShareLists 要求两个上下文都不能在任何线程上为 current。
-    // m_shareContext 是 GUI 线程的主渲染上下文，初始化后可能被 Qt 保持
-    // 为 current。若不解绑，worker context 的 create() 内部 wglShareLists
-    // 会因 ERROR_BUSY 失败，导致 worker context 与主上下文不共享——
-    // GL 纹理、fence 等对象在主渲染线程中不可见，画面渲染为黑色。
-    //
-    // 服务端重构加快了认证→解码管线启动速度，使 ensureWorkerContext()
-    // 更早执行，恰恰落入主上下文仍为 current 的时间窗口。重构前因服务端
-    // 启动较慢反而避开了此竞态。
-    //
-    // 修复：在创建 worker context 之前，通过阻塞式跨线程调用释放主上下文。
-    if (m_shareContext->thread() != QThread::currentThread()) {
-        QMetaObject::invokeMethod(m_shareContext, [ctx = m_shareContext]() {
-            if (QOpenGLContext::currentContext() == ctx) {
-                ctx->doneCurrent();
-            }
-        }, Qt::BlockingQueuedConnection);
-    } else if (QOpenGLContext::currentContext() == m_shareContext) {
-        m_shareContext->doneCurrent();
+    // 释放共享上下文与创建工作上下文必须在同一次 GUI 调用中完成。
+    // 否则 GUI 可在 doneCurrent 返回后立即重绘，导致 wglShareLists 再次遇到忙碌上下文。
+    QThread* workerThread = QThread::currentThread();
+    const auto createContext = [this, workerThread]() {
+        if (QOpenGLContext::currentContext() == m_shareContext) {
+            m_shareContext->doneCurrent();
+        }
+        auto* workerContext = new QOpenGLContext();
+        workerContext->setShareContext(m_shareContext);
+        workerContext->setFormat(m_shareContext->format());
+        if (!workerContext->create()
+            || !QOpenGLContext::areSharing(m_shareContext, workerContext)) {
+            qCWarning(lcClientGL) << "GpuDecodeTarget: 创建共享工作上下文失败，回退 GUI 线程上传";
+            delete workerContext;
+            return;
+        }
+        workerContext->moveToThread(workerThread);
+        m_workerContext = workerContext;
+    };
+    if (m_shareContext->thread() != workerThread) {
+        if (!QMetaObject::invokeMethod(m_shareContext, createContext, Qt::BlockingQueuedConnection)) {
+            return false;
+        }
+    } else {
+        createContext();
     }
-
-    m_workerContext = new QOpenGLContext();
-    m_workerContext->setShareContext(m_shareContext);
-    m_workerContext->setFormat(m_shareContext->format());
-    if (!m_workerContext->create()) {
-        qCCritical(lcClientGL) << "GpuDecodeTarget: 创建工作线程 GL 上下文失败";
-        delete m_workerContext;
-        m_workerContext = nullptr;
-        return false;
-    }
-
-    if (!QOpenGLContext::areSharing(m_shareContext, m_workerContext)) {
-        qCWarning(lcClientGL) << "GpuDecodeTarget: GL 上下文未共享，回退 GUI 线程上传";
-        delete m_workerContext;
-        m_workerContext = nullptr;
-        return false;
-    }
+    if (!m_workerContext) return false;
 
     // m_offSurface 已在构造中预创建（GUI 线程），此处仅需绑定上下文
     if (!m_offSurface) {

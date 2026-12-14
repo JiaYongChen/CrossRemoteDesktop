@@ -136,6 +136,10 @@ void ScreenCaptureWorker::cleanup() {
     qCInfo(lcServerCapture) << "ScreenCaptureWorker 资源清理完成";
 }
 
+void ScreenCaptureWorker::requestSnapshot() {
+    m_snapshotRequested.store(true);
+}
+
 void ScreenCaptureWorker::startCapturing() {
     m_isCapturing.store(true);
     auto startFn = [this]() {
@@ -262,8 +266,13 @@ void ScreenCaptureWorker::performCapture() {
         }
 #endif
 
+        // 连接首帧使用当前会话快照，静止桌面下也能立即提供画面。
+        if (m_snapshotRequested.exchange(false)) {
+            capturedImage = captureScreen();
+        }
+
         // 硬件加速快速路径 — 单次调用同时捕获帧和光标
-        if ( m_hardwareCaptureAvailable && m_screenCapture ) {
+        if ( capturedImage.isNull() && m_hardwareCaptureAvailable && m_screenCapture ) {
             CaptureResult result = m_screenCapture->captureFrame(5);
 
             // 光标独立于帧：屏幕静止时 captureFrame 也返回光标（回退路径）

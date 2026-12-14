@@ -37,6 +37,17 @@
 
 Windows 使用系统远程桌面（RDP）时，应在要共享的 RDP 登录会话内运行服务端。程序捕获其所在会话的桌面，不会跨 Windows 登录会话采集。RDP 会话使用 GDI 捕获；从本地桌面切入 RDP 时也会自动切换。
 
+**RDP 窗口最小化导致黑屏**：Windows 的 mstsc 客户端默认可能暂停远端桌面绘制；此时即使网络连接正常，服务端也可能无法获取有效画面。先将 mstsc 恢复到非最小化状态确认。需要保持最小化时，在**发起 mstsc 连接的电脑**上运行以下 PowerShell 命令，仅修改当前用户的 RDP 客户端设置，然后关闭并重新建立 mstsc 连接：
+
+```powershell
+$rdpClientKey = 'HKCU:\Software\Microsoft\Terminal Server Client'
+New-Item -Path $rdpClientKey -Force | Out-Null
+New-ItemProperty -Path $rdpClientKey -Name RemoteDesktop_SuppressWhenMinimized -PropertyType DWord -Value 2 -Force | Out-Null
+```
+
+应用不会自动修改此系统设置；恢复默认行为可删除该注册表值。该设置不能使已断开的 RDP 会话继续生成桌面画面。参考 [SmartBear 的 RDP 最小化说明](https://support.smartbear.com/testcomplete/docs/testing-with/running/via-rdp/in-minimized-window.html)。
+
+
 ### 客户端（控制端）
 
 1. 点击「新建连接」，输入服务端 IP 和端口

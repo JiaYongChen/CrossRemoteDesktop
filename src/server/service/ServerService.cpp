@@ -347,11 +347,6 @@ void ServerService::onNewConnection(qintptr socketDescriptor)
 
     m_sessions.append(sessionPtr);
 
-    if (m_capturePipeline) {
-        QMetaObject::invokeMethod(m_capturePipeline, "subscribe", Qt::QueuedConnection,
-                                  Q_ARG(ServerSession *, sessionPtr));
-    }
-
     emit clientConnected(QString::number(socketDescriptor));
 }
 
@@ -359,10 +354,15 @@ void ServerService::onSessionAuthenticated(const QString &sessionId)
 {
     qCInfo(lcServer) << "ServerService: session authenticated:" << sessionId;
 
-    // 无条件触发捕获启动：startCapture() 内部已有 m_captureActive 幂等守卫，
-    // 多会话/残留会话场景下安全。原先的 m_sessions.size()==1 判断在会话清理
-    // 异常（僵尸会话残留）时会恒不为 1，导致认证成功后捕获永不启动（黑屏）。
+    // 认证完成后才订阅，避免缓存首帧在编码线程启动前被清空。
     if (m_capturePipeline) {
+        for (auto* session : m_sessions) {
+            if (session->sessionId() == sessionId) {
+                QMetaObject::invokeMethod(m_capturePipeline, "subscribe", Qt::QueuedConnection,
+                                          Q_ARG(ServerSession*, session));
+                break;
+            }
+        }
         QMetaObject::invokeMethod(m_capturePipeline, "startCapture", Qt::QueuedConnection);
     }
 

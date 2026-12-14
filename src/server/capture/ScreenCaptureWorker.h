@@ -65,6 +65,9 @@ public:
      */
     Q_INVOKABLE void stopCapturing();
 
+    /// 线程安全：请求当前桌面快照，不依赖硬件捕获的下一次桌面更新。
+    void requestSnapshot();
+
 signals:
     /**
      * @brief 光标更新信号
@@ -130,6 +133,7 @@ private:
 
     // 捕获状态
     std::atomic<bool> m_isCapturing{ false };
+    std::atomic<bool> m_snapshotRequested{ false };
     std::atomic<bool> m_configChanged{ false };
     std::atomic<bool> m_initialized{ false };   ///< 防重复初始化
     std::atomic<bool> m_cleanedUp{ false };     ///< 防重复清理

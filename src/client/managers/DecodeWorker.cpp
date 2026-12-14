@@ -35,7 +35,7 @@ DecodeWorker::~DecodeWorker() {
 }
 
 bool DecodeWorker::enqueueFrame(ScreenData screenData, const QSize& remoteSize) {
-    if (!m_running.load()) {
+    if (!m_acceptFrames.load() || m_stopRequested.load()) {
         return false;
     }
     DecodeTask task;
@@ -53,6 +53,10 @@ void DecodeWorker::setFrameBuffer(TripleBuffer<FrameSlot>* buffer) {
     m_frameBuffer = buffer;
 }
 
+void DecodeWorker::prepareToStart() {
+    m_acceptFrames.store(true);
+}
+
 void DecodeWorker::start() {
     // 停止闩锁已置位（stop() 先于本排队事件派发）：不得复活工作循环
     if (m_stopRequested.load()) {
@@ -60,6 +64,7 @@ void DecodeWorker::start() {
         return;
     }
     m_running.store(true);
+    m_acceptFrames.store(true);
 
     // 优先级链: nvJPEG → macOS ImageIO → VA-API → TurboJPEG (CPU)
 #ifdef Q_OS_WIN
@@ -98,6 +103,7 @@ void DecodeWorker::start() {
 
 void DecodeWorker::requestStop() {
     m_stopRequested.store(true);
+    m_acceptFrames.store(false);
     m_running.store(false);
 }
 

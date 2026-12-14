@@ -10,6 +10,8 @@
  */
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QDateTime>
+#include <QtCore/QList>
 #include <QtTest/QtTest>
 #include <QtCore/QThread>
 #include <QtCore/QTimer>
@@ -18,12 +20,27 @@
 #include <QtGui/QImage>
 #include <memory>
 
+#include "server/capture/FrameBroadcaster.h"
+#include "server/session/ServerSession.h"
 #include "server/dataprocessing/DataProcessingWorker.h"
 #include "server/dataflow/QueueManager.h"
 #include "server/dataflow/DataFlowStructures.h"
 #include "common/threading/ThreadSafeQueue.h"
 #include "common/threading/ThreadManager.h"
 
+
+// 使用实际 ServerSession 的元对象投递路径记录帧，不启动网络和编码线程。
+class RecordingServerSession : public ServerSession {
+    Q_OBJECT
+public:
+    RecordingServerSession()
+        : ServerSession(-1, QSslCertificate{}, QSslKey{}, nullptr, {}, {}) {}
+
+    QList<CapturedFrame> frames;
+
+public slots:
+    void enqueueFrame(const CapturedFrame& frame) { frames.append(frame); }
+};
 
 /**
  * @brief 生产者-消费者模式集成测试类
@@ -63,6 +80,8 @@
          * @brief 测试基本的生产者-消费者功能
          */
         void test_basicProducerConsumer();
+        void test_lateSubscriberReceivesLatestFrame();
+        void test_stoppedBroadcasterClearsSnapshot();
 
         /**
          * @brief 测试队列的线程安全性
@@ -750,6 +769,55 @@ bool TestProducerConsumerIntegration::verifyProcessedData(const ProcessedData& p
     }
 
     return true;
+}
+
+void TestProducerConsumerIntegration::test_lateSubscriberReceivesLatestFrame() {
+    QueueManager queue;
+    QVERIFY(queue.initialize());
+    FrameBroadcaster broadcaster(&queue);
+    broadcaster.start();
+    auto first = createTestFrame(101, createTestImage(32, 16));
+    QVERIFY(queue.enqueueCapturedFrame(first));
+    broadcaster.onFrameReady();
+    auto latest = createTestFrame(102, createTestImage(32, 16, 1));
+    latest.timestamp = QDateTime::currentDateTime().addSecs(-60);
+    QVERIFY(queue.enqueueCapturedFrame(latest));
+    broadcaster.onFrameReady();
+
+    // 没有新的捕获通知，后来加入的会话仍应获得最近一帧。
+    RecordingServerSession session;
+    broadcaster.addSubscriber(&session);
+    QTRY_COMPARE(session.frames.size(), 1);
+    QCOMPARE(session.frames.constFirst().frameId, latest.frameId);
+    QVERIFY2(session.frames.constFirst().timestamp > latest.timestamp,
+             qPrintable(session.frames.constFirst().timestamp.toString(Qt::ISODateWithMs)));
+    QCOMPARE(*session.frames.constFirst().image, *latest.image);
+    broadcaster.addSubscriber(&session);
+    QCoreApplication::processEvents();
+    QCOMPARE(session.frames.size(), 1);
+
+    RecordingServerSession second;
+    broadcaster.addSubscriber(&second);
+    QTRY_COMPARE(second.frames.size(), 1);
+    QCOMPARE(second.frames.constFirst().frameId, latest.frameId);
+    broadcaster.removeSubscriber(&session);
+    broadcaster.removeSubscriber(&second);
+}
+
+void TestProducerConsumerIntegration::test_stoppedBroadcasterClearsSnapshot() {
+    QueueManager queue;
+    QVERIFY(queue.initialize());
+    FrameBroadcaster broadcaster(&queue);
+    broadcaster.start();
+    QVERIFY(queue.enqueueCapturedFrame(createTestFrame(101, createTestImage(32, 16))));
+    broadcaster.onFrameReady();
+    broadcaster.stop();
+    broadcaster.start();
+    RecordingServerSession session;
+    broadcaster.addSubscriber(&session);
+    QCoreApplication::processEvents();
+    QVERIFY(session.frames.isEmpty());
+    broadcaster.removeSubscriber(&session);
 }
 
 QTEST_MAIN(TestProducerConsumerIntegration)

@@ -312,6 +312,14 @@ CaptureResult DxgiCapture::captureFrame(int timeoutMs) {
         return CaptureResult{};
     }
 
+    // DXGI 也会因光标变化唤醒；此时没有新的桌面图像，不能覆盖当前画面。
+    if (frameInfo.LastPresentTime.QuadPart == 0) {
+        CaptureResult result;
+        result.cursor = extractCursorShape(frameInfo);
+        m_duplication->ReleaseFrame();
+        return result;
+    }
+
     // Get the ID3D11Texture2D from the acquired resource
     Microsoft::WRL::ComPtr<ID3D11Texture2D> desktopTexture;
     hr = desktopResource.As(&desktopTexture);

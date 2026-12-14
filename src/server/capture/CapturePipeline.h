@@ -16,7 +16,7 @@ class ThreadManager;
  *
  * 继承 Worker。initialize() 创建 ScreenCapture 和 FrameBroadcaster，
  * 并将 ScreenCaptureWorker::frameEnqueued 连接到 FrameBroadcaster::onFrameReady。
- * 订阅管理通过 QMetaObject::invokeMethod 转发到 FrameBroadcaster 线程。
+ * 订阅管理由服务端排队投递，在本线程同步更新 FrameBroadcaster。
  */
 class CapturePipeline : public Worker {
     Q_OBJECT
@@ -26,7 +26,7 @@ public:
                              QueueManager* queueMgr,
                              QObject* parent = nullptr);
 
-    // 订阅管理（Main 线程调用 → QMetaObject::invokeMethod 到 FrameBroadcaster）
+    // 订阅管理（通过 QMetaObject::invokeMethod 投递到 CapturePipeline 线程）
     Q_INVOKABLE void subscribe(ServerSession* session);
     Q_INVOKABLE void unsubscribe(ServerSession* session);
 

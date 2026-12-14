@@ -4,9 +4,10 @@
 #include <QtCore/QObject>
 #include <QtCore/QSet>
 
+#include "server/dataflow/DataFlowStructures.h"
+
 class QueueManager;
 class ServerSession;
-struct CapturedFrame;
 
 /**
  * @brief 帧广播器 — 从共享捕获队列拉帧，广播到所有订阅 session
@@ -36,5 +37,6 @@ private:
 
     QueueManager* m_queueManager;
     QSet<ServerSession*> m_subscribers;
+    CapturedFrame m_latestFrame;
     bool m_active = false;
 };

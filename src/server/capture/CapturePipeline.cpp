@@ -51,28 +51,36 @@ void CapturePipeline::processTask() {
 
 void CapturePipeline::subscribe(ServerSession* session) {
     if (!m_broadcaster || !session) return;
-    QMetaObject::invokeMethod(m_broadcaster, "addSubscriber", Qt::QueuedConnection,
-                              Q_ARG(ServerSession*, session));
+    m_broadcaster->addSubscriber(session);
+    if (m_captureActive) {
+        auto* captureWorker = qobject_cast<ScreenCaptureWorker*>(
+            m_threadManager->getWorker(QStringLiteral("ScreenCaptureWorker")));
+        QMetaObject::invokeMethod(session, "wireCursorUpdates", Qt::QueuedConnection,
+                                  Q_ARG(ScreenCaptureWorker*, captureWorker));
+    }
     qCDebug(lcServerCapture) << "CapturePipeline::subscribe() — session:" << session;
 }
 
 void CapturePipeline::unsubscribe(ServerSession* session) {
     if (!m_broadcaster || !session) return;
-    QMetaObject::invokeMethod(m_broadcaster, "removeSubscriber", Qt::QueuedConnection,
-                              Q_ARG(ServerSession*, session));
+    m_broadcaster->removeSubscriber(session);
     qCDebug(lcServerCapture) << "CapturePipeline::unsubscribe() — session:" << session;
 }
 
 void CapturePipeline::startCapture() {
-    if (m_captureActive) return;
     if (!m_screenCapture || !m_broadcaster) return;
+    if (m_captureActive) {
+        auto* captureWorker = qobject_cast<ScreenCaptureWorker*>(
+            m_threadManager->getWorker(QStringLiteral("ScreenCaptureWorker")));
+        if (captureWorker) captureWorker->requestSnapshot();
+        return;
+    }
 
     qCInfo(lcServerCapture) << "CapturePipeline::startCapture()";
 
-    // 必须先启动屏幕捕获（内部创建 ScreenCaptureWorker），再获取 worker 建立信号连接。
-    // 修复：原来的 getWorker() 调用在 startCapture() 之前，此时 worker 尚未创建，
-    // 导致 frameEnqueued → onFrameReady 连接从未建立，帧数据无法广播到客户端（黑屏）。
+    // 启动捕获后才能获取内部创建的 ScreenCaptureWorker。
     m_screenCapture->startCapture();
+    if (!m_screenCapture->isCapturing()) return;
     m_broadcaster->start();
 
     // 获取 ScreenCaptureWorker 并建立帧广播管线
@@ -83,6 +91,8 @@ void CapturePipeline::startCapture() {
         m_frameConnection = connect(captureWorker, &ScreenCaptureWorker::frameEnqueued,
                                     m_broadcaster, &FrameBroadcaster::onFrameReady,
                                     Qt::QueuedConnection);
+        // 先建立通知连接，再允许捕获线程生产本次快照。
+        captureWorker->requestSnapshot();
 
         // 桥接光标更新信号到所有已订阅 session
         for (auto* session : m_broadcaster->subscribers()) {

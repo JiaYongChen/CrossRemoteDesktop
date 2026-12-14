@@ -77,6 +77,16 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(worker.enqueueFrame(makeDummyFrame(), QSize(16, 16)), 3000);
     }
 
+    void prepareToStart_acceptsEarlyFrameButRespectsStop()
+    {
+        DecodeWorker worker;
+        worker.prepareToStart();
+        QVERIFY(worker.enqueueFrame(makeDummyFrame(), QSize(16, 16)));
+        worker.requestStop();
+        worker.prepareToStart();
+        QVERIFY(!worker.enqueueFrame(makeDummyFrame(), QSize(16, 16)));
+    }
+
     void requestStop_preventsStartRevival()
     {
         DecodeWorker worker;

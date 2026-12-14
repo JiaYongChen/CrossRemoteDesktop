@@ -30,6 +30,9 @@ public:
     /// 接受 ScreenData 值传递，使用移动语义避免 QByteArray imageData 深拷贝。
     [[nodiscard]] bool enqueueFrame(ScreenData screenData, const QSize& remoteSize);
 
+    /// 在排队初始化前开放有界帧队列，保留初始化期间到达的首帧。
+    void prepareToStart();
+
     /// 设置 TripleBuffer 指针（在 createDecodePipeline 中调用）
     void setFrameBuffer(TripleBuffer<FrameSlot>* buffer);
 
@@ -74,6 +77,7 @@ private:
 
     ThreadSafeQueue<DecodeTask> m_queue{3};
     std::atomic<bool> m_running{false};
+    std::atomic<bool> m_acceptFrames{false};
     /// 不可复活的停止闩锁：requestStop 置位后永不清除。
     /// 防止竞态——排队中的 start() 事件在 requestStop 之后才被派发时，
     /// 其无条件 m_running.store(true) 会复活工作循环导致 stop() 永久阻塞。

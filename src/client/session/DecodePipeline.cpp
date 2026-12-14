@@ -45,6 +45,7 @@ void DecodePipeline::start() {
         m_worker->setDecodeTarget(m_decodeTarget);
     }
     m_worker->setGLViewport(m_glViewportForUpload);
+    m_worker->prepareToStart();
 
     // GL 就绪时在 DecodeThread 内初始化 worker 上下文（由 GpuDecodeTarget 自建）
     if (m_glReady) {

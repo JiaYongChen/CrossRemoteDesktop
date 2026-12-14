@@ -423,6 +423,8 @@ add_rd_test(TARGET test_screen_data_flow  NAME ScreenDataFlowTest
 add_rd_test(TARGET test_producer_consumer_integration  NAME ProducerConsumerIntegrationTest
     SOURCES integration/test_producer_consumer_integration.cpp
     EXTRA_SOURCES
+        ../src/server/capture/FrameBroadcaster.cpp
+        ../src/server/session/ServerSession.cpp
         ../src/server/dataprocessing/DataProcessingWorker.cpp
 
         ../src/server/capture/ScreenCapture.cpp

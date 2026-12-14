@@ -70,7 +70,8 @@ void DecodePipelineRestartTest::decodedJpegReachesViewport() {
     data.dataSize = static_cast<quint32>(data.imageData.size());
 
     pipeline.start();
-    QTRY_VERIFY(pipeline.enqueueFrame(data, source.size()));
+    // 首帧可能在解码线程完成 GL 初始化前到达，必须一次投递成功。
+    QVERIFY(pipeline.enqueueFrame(data, source.size()));
     const auto renderedExpectedColor = [&]() {
         const QImage rendered = viewport.grabFramebuffer();
         if (rendered.isNull()) return false;
