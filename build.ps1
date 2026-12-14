@@ -112,7 +112,8 @@ function Show-Help {
 说明:
   Visual Studio 默认使用 x64；可用 -cmake-argument '-A','ARM64' 显式选择架构。
   自动检测需要 Visual Studio Installer 自带的 vswhere 和已安装的 C++ 工具。
-  已有缓存必须与所选生成器、架构和安装实例一致；不兼容时请使用新的构建根目录。
+  缓存与所选工具链不兼容时，先检测可用工具链，再清理当前配置的 CMake 缓存并重新配置。
+  -skip-configure 不执行缓存清理；缓存不兼容时请去掉该选项后重试。
   PowerShell 参数不区分大小写，旧的驼峰参数名继续兼容。
   多值参数的逗号数组写法适用于 PowerShell 会话；从其他 Shell 使用 -File 调用时，
   每个数组参数建议只传一个值。
@@ -243,6 +244,41 @@ function Find-VisualStudio {
     throw "未找到符合条件的 C++20 Visual Studio 工具链（生成器：$requestedGenerator，实例：$requestedInstance）。请安装 VS 2022 或更新版本的 C++ 桌面开发工具，并确认 CMake 支持该版本。"
 }
 
+function Reset-CMakeCache {
+    param(
+        [string]$configurationPath,
+        [string]$sourcePath
+    )
+
+    $configurationPath = [System.IO.Path]::GetFullPath($configurationPath).TrimEnd([char[]]'\/')
+    $sourcePath = [System.IO.Path]::GetFullPath($sourcePath).TrimEnd([char[]]'\/')
+    if ($sourcePath -eq $configurationPath -or
+        $sourcePath.StartsWith($configurationPath + [System.IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+        throw '构建目录不能是源码目录或其父目录，拒绝清理缓存。'
+    }
+
+    # 只清理当前配置中的两个 CMake 生成项，先验证所有路径，再执行删除。
+    $cachePaths = @('CMakeCache.txt', 'CMakeFiles') | ForEach-Object {
+        [System.IO.Path]::GetFullPath((Join-Path $configurationPath $_))
+    }
+    foreach ($path in @($configurationPath) + $cachePaths) {
+        if ($path -ne $configurationPath -and [System.IO.Path]::GetDirectoryName($path) -ne $configurationPath) {
+            throw "缓存路径不在当前配置目录内，拒绝清理：$path"
+        }
+        if (Test-Path -LiteralPath $path) {
+            if ((Get-Item -LiteralPath $path -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+                throw "缓存路径是链接，拒绝自动清理：$path"
+            }
+        }
+    }
+    Write-Host "  清理不兼容的 CMake 缓存: $configurationPath" -ForegroundColor Yellow
+    foreach ($path in $cachePaths) {
+        if (Test-Path -LiteralPath $path) {
+            Remove-Item -LiteralPath $path -Recurse -Force
+        }
+    }
+}
+
 if ($help) {
     Show-Help
     return
@@ -306,33 +342,55 @@ if ($argumentGenerator) {
     if ($generator -and $generator -ne $argumentGenerator) { throw '-generator 与 -cmake-argument 中的 -G 不一致。' }
     $generator = $argumentGenerator
 }
-if (-not $generator) { $generator = $cache['CMAKE_GENERATOR'] }
-if ($cache.Count -gt 0 -and $generator -ne $cache['CMAKE_GENERATOR']) {
-    throw "已有缓存使用 $($cache['CMAKE_GENERATOR'])，不能改为 $generator。请通过 -build-directory 指定新的构建根目录。"
+$explicitGenerator = $generator
+$explicitInstance = $instance
+$resetCache = $false
+if (-not $generator -and $cache['CMAKE_GENERATOR']) {
+    $cachedGenerator = $cache['CMAKE_GENERATOR']
+    if ($cachedGenerator -like 'Visual Studio *' -and
+        ($cachedGenerator -notmatch '^Visual Studio (\d+) \d{4}$' -or [int]$Matches[1] -lt 16)) {
+        $resetCache = $true
+    } else {
+        $generator = $cachedGenerator
+    }
+}
+if ($cache.Count -gt 0 -and $generator -and $generator -ne $cache['CMAKE_GENERATOR']) {
+    $resetCache = $true
 }
 
 $visualStudio = $null
 if (-not $generator -or $generator -like 'Visual Studio *') {
     if ($generator -and ($generator -notmatch '^Visual Studio (\d+) \d{4}$' -or [int]$Matches[1] -lt 16)) {
-        throw "生成器 $generator 不满足 C++20 要求。请使用 VS 2019 16.11 / VS 2022 或更新版本；已有缓存请改用新的 -build-directory。"
+        throw "显式指定的生成器 $generator 不满足 C++20 要求。请使用 VS 2019 16.11 / VS 2022 或更新版本。"
     }
     if ([string]::IsNullOrWhiteSpace($platform)) { $platform = 'x64' }
     if ($cache.Count -gt 0 -and $cache['CMAKE_GENERATOR_PLATFORM'] -ne $platform) {
-        throw "已有缓存的架构为 '$($cache['CMAKE_GENERATOR_PLATFORM'])'，所选架构为 $platform。请通过 -build-directory 指定新的构建根目录。"
+        $resetCache = $true
     }
     if ($cache['CMAKE_GENERATOR_INSTANCE']) {
         if ($instance -and
             [System.IO.Path]::GetFullPath($instance).TrimEnd([char[]]'\/') -ne
             [System.IO.Path]::GetFullPath($cache['CMAKE_GENERATOR_INSTANCE']).TrimEnd([char[]]'\/')) {
-            throw '指定的 Visual Studio 实例与缓存不一致，请通过 -build-directory 指定新的构建根目录。'
+            $resetCache = $true
         }
-        $instance = $cache['CMAKE_GENERATOR_INSTANCE']
-    } elseif (-not $instance) {
+        if (-not $resetCache) { $instance = $cache['CMAKE_GENERATOR_INSTANCE'] }
+    }
+    if (-not $instance) {
         $instance = $env:CMAKE_GENERATOR_INSTANCE
     }
-    $visualStudio = Find-VisualStudio -cmakePath $cmake -requestedGenerator $generator -requestedInstance $instance
+    try {
+        $visualStudio = Find-VisualStudio -cmakePath $cmake -requestedGenerator $generator -requestedInstance $instance
+    } catch {
+        # 缓存绑定的工具链可能已卸载或不再支持 C++20；显式指定的选择仍须严格满足。
+        if ($cache.Count -eq 0 -or $explicitInstance -or $skipConfigure) { throw }
+        $visualStudio = Find-VisualStudio -cmakePath $cmake -requestedGenerator $explicitGenerator -requestedInstance $env:CMAKE_GENERATOR_INSTANCE
+        $resetCache = $true
+    }
     $generator = $visualStudio.Generator
-    $instance = if ($cache['CMAKE_GENERATOR_INSTANCE']) { $cache['CMAKE_GENERATOR_INSTANCE'] } else { $visualStudio.Instance }
+    $instance = if (-not $resetCache -and $cache['CMAKE_GENERATOR_INSTANCE']) { $cache['CMAKE_GENERATOR_INSTANCE'] } else { $visualStudio.Instance }
+}
+if ($resetCache -and $skipConfigure) {
+    throw '已有 CMake 缓存与所选工具链不兼容；请去掉 -skip-configure 后重试，脚本会自动清理当前配置缓存并重新配置。'
 }
 
 $resolvedPrefixPaths = @()
@@ -387,6 +445,9 @@ if (-not $skipConfigure) {
         $configureArguments += $cMakeArgument
     }
 
+    if ($resetCache) {
+        Reset-CMakeCache -configurationPath $buildPath -sourcePath $projectRoot
+    }
     Invoke-CheckedCommand -command $cmake -argumentList $configureArguments
 }
 

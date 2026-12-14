@@ -1,0 +1,160 @@
+﻿# 使用隔离的 Visual Studio/CMake 桩验证工具链选择和缓存清理，不修改真实安装。
+$ErrorActionPreference = 'Stop'
+$projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+$buildScript = Join-Path $projectRoot 'build.ps1'
+$fixtureRoot = Join-Path $projectRoot ('build/script-validation/' + [guid]::NewGuid().ToString())
+$null = New-Item -ItemType Directory -Path $fixtureRoot -Force
+$global:FixtureCmake = Join-Path $fixtureRoot 'cmake.ps1'
+$global:FixtureVswhere = Join-Path $fixtureRoot 'vswhere.ps1'
+Set-Content -LiteralPath $global:FixtureCmake -Encoding UTF8 -Value @'
+if ($args[0] -eq '-E') {
+    ConvertTo-Json -InputObject @{ generators = @($global:FixtureGenerators | ForEach-Object { @{ name = $_ } }) } -Depth 5
+} else {
+    $global:FixtureConfigureArguments = @($args)
+    $directoryIndex = [array]::IndexOf($args, '-B')
+    $directory = $args[$directoryIndex + 1]
+    $global:FixtureCachePresentAtConfigure = Test-Path -LiteralPath (Join-Path $directory 'CMakeCache.txt')
+    $global:FixtureCmakeFilesPresentAtConfigure = Test-Path -LiteralPath (Join-Path $directory 'CMakeFiles')
+}
+exit 0
+'@
+Set-Content -LiteralPath $global:FixtureVswhere -Encoding UTF8 -Value @'
+ConvertTo-Json -InputObject @($global:FixtureInstallations) -Depth 5
+exit 0
+'@
+
+function Get-Command {
+    param([string]$Name, [string]$ErrorAction)
+    if ($Name -eq 'cmake') { return [pscustomobject]@{ Source = $global:FixtureCmake } }
+    if ($Name -eq 'vswhere.exe') { return [pscustomobject]@{ Source = $global:FixtureVswhere } }
+    Microsoft.PowerShell.Core\Get-Command @PSBoundParameters
+}
+
+function New-Installation {
+    param([string]$version, [switch]$withoutCompiler)
+    $installationPath = Join-Path $fixtureRoot "VS $version"
+    $toolVersion = if ($version.StartsWith('16.')) { '14.29.30133' } else { '14.40.33807' }
+    $metadataDirectory = Join-Path $installationPath 'VC/Auxiliary/Build'
+    $compilerDirectory = Join-Path $installationPath "VC/Tools/MSVC/$toolVersion/bin/Hostx64/x64"
+    $null = New-Item -ItemType Directory -Path $metadataDirectory,$compilerDirectory -Force
+    Set-Content -LiteralPath (Join-Path $metadataDirectory 'Microsoft.VCToolsVersion.default.txt') -Value $toolVersion
+    if (-not $withoutCompiler) { $null = New-Item -ItemType File -Path (Join-Path $compilerDirectory 'cl.exe') -Force }
+    return [pscustomobject]@{ installationPath = $installationPath; installationVersion = $version }
+}
+
+$vs18 = New-Installation '18.1.100.1'
+$vs17 = New-Installation '17.8.100.1'
+$vs16 = New-Installation '16.11.100.1'
+$global:FixtureGenerators = @('Visual Studio 18 2026','Visual Studio 17 2022','Visual Studio 16 2019','Visual Studio 12 2013','Ninja')
+$global:FixtureInstallations = @($vs18,$vs17,$vs16)
+$caseCount = 0
+
+function Invoke-Case {
+    param(
+        [string]$name,
+        [hashtable]$options = @{},
+        [string]$cacheGenerator,
+        [string]$cachePlatform = 'x64',
+        [string]$cacheInstance,
+        [string]$expectedGenerator,
+        [string]$expectedPlatform = 'x64',
+        [string]$expectedError,
+        [switch]$expectedReset
+    )
+    $global:FixtureConfigureArguments = $null
+    $caseDirectory = Join-Path $fixtureRoot $name
+    $cacheDirectory = Join-Path $caseDirectory 'release'
+    $null = New-Item -ItemType Directory -Path $cacheDirectory,(Join-Path $caseDirectory 'debug') -Force
+    $keepPath = Join-Path $cacheDirectory 'keep.txt'
+    $debugCachePath = Join-Path $caseDirectory 'debug/CMakeCache.txt'
+    Set-Content -LiteralPath $keepPath -Value 'keep-current-configuration-files'
+    Set-Content -LiteralPath $debugCachePath -Value 'keep-other-configuration'
+    if ($cacheGenerator) {
+        $null = New-Item -ItemType Directory -Path (Join-Path $cacheDirectory 'CMakeFiles') -Force
+        Set-Content -LiteralPath (Join-Path $cacheDirectory 'CMakeFiles/stale.txt') -Value 'old generator state'
+        Set-Content -LiteralPath (Join-Path $cacheDirectory 'CMakeCache.txt') -Encoding UTF8 -Value @(
+            "CMAKE_GENERATOR:INTERNAL=$cacheGenerator",
+            "CMAKE_GENERATOR_PLATFORM:INTERNAL=$cachePlatform",
+            "CMAKE_GENERATOR_INSTANCE:INTERNAL=$cacheInstance"
+        )
+    }
+    $parameters = @{ configuration = 'Release'; configureOnly = $true; buildDirectory = $caseDirectory }
+    foreach ($key in $options.Keys) { $parameters[$key] = $options[$key] }
+    $caught = $null
+    try { & $buildScript @parameters *> (Join-Path $fixtureRoot "$name.log") }
+    catch { $caught = $_.Exception.Message }
+    if ($expectedError) {
+        if (-not $caught -or $caught -notmatch $expectedError) { throw "$name expected '$expectedError', got '$caught'" }
+        if ($null -ne $global:FixtureConfigureArguments) { throw "$name unexpectedly configured CMake" }
+        if ($cacheGenerator -and
+            (-not (Test-Path -LiteralPath (Join-Path $cacheDirectory 'CMakeCache.txt')) -or
+             -not (Test-Path -LiteralPath (Join-Path $cacheDirectory 'CMakeFiles/stale.txt')))) {
+            throw "$name deleted cache before validation succeeded"
+        }
+    } else {
+        if ($caught) { throw "$name failed: $caught" }
+        $callArguments = $global:FixtureConfigureArguments
+        $generatorIndex = [array]::IndexOf($callArguments, '-G')
+        if ($generatorIndex -lt 0 -or $callArguments[$generatorIndex + 1] -ne $expectedGenerator) { throw "$name incorrect generator" }
+        if ($expectedGenerator -like 'Visual Studio *') {
+            $platformIndex = [array]::IndexOf($callArguments, '-A')
+            if ($platformIndex -lt 0 -or $callArguments[$platformIndex + 1] -ne $expectedPlatform) { throw "$name incorrect platform" }
+            if (-not @($callArguments | Where-Object { $_ -like '-DCMAKE_GENERATOR_INSTANCE=*' }).Count) { throw "$name missing instance pin" }
+        } elseif ([array]::IndexOf($callArguments, '-A') -ge 0) { throw "$name injected VS architecture into non-VS generator" }
+        if ($cacheGenerator) {
+            $cacheShouldRemain = -not $expectedReset
+            if ($global:FixtureCachePresentAtConfigure -ne $cacheShouldRemain -or
+                $global:FixtureCmakeFilesPresentAtConfigure -ne $cacheShouldRemain) {
+                throw "$name incorrect cache cleanup before configure"
+            }
+        }
+    }
+    if ((Get-Content -LiteralPath $keepPath -Raw).Trim() -ne 'keep-current-configuration-files' -or
+        (Get-Content -LiteralPath $debugCachePath -Raw).Trim() -ne 'keep-other-configuration') {
+        throw "$name modified unrelated files or other configurations"
+    }
+    $script:caseCount++
+    Write-Host "PASS $name"
+}
+
+$oldGenerator = $env:CMAKE_GENERATOR
+$oldPlatform = $env:CMAKE_GENERATOR_PLATFORM
+$oldInstance = $env:CMAKE_GENERATOR_INSTANCE
+try {
+    $env:CMAKE_GENERATOR = 'Visual Studio 12 2013'
+    $env:CMAKE_GENERATOR_PLATFORM = 'Win32'
+    $env:CMAKE_GENERATOR_INSTANCE = $null
+    Invoke-Case 'default-newest-x64-ignores-legacy-env' -expectedGenerator 'Visual Studio 18 2026'
+    Invoke-Case 'explicit-vs2022' -options @{ generator = 'Visual Studio 17 2022' } -expectedGenerator 'Visual Studio 17 2022'
+    Invoke-Case 'explicit-arm64' -options @{ cMakeArgument = @('-A','ARM64') } -expectedGenerator 'Visual Studio 18 2026' -expectedPlatform 'ARM64'
+    Invoke-Case 'raw-generator' -options @{ cMakeArgument = @('-G','Visual Studio 17 2022') } -expectedGenerator 'Visual Studio 17 2022'
+    Invoke-Case 'reject-vs2013' -options @{ generator = 'Visual Studio 12 2013' } -expectedError 'C\+\+20'
+    Invoke-Case 'migrate-vs2013-cache' -cacheGenerator 'Visual Studio 12 2013' -cachePlatform 'Win32' -expectedGenerator 'Visual Studio 18 2026' -expectedReset
+    Invoke-Case 'migrate-x86-cache' -cacheGenerator 'Visual Studio 17 2022' -cachePlatform 'Win32' -expectedGenerator 'Visual Studio 17 2022' -expectedReset
+    Invoke-Case 'reuse-vs2022-cache' -cacheGenerator 'Visual Studio 17 2022' -cacheInstance $vs17.installationPath -expectedGenerator 'Visual Studio 17 2022'
+    Invoke-Case 'reuse-forward-slash-instance' -cacheGenerator 'Visual Studio 17 2022' -cacheInstance $vs17.installationPath.Replace('\','/') -expectedGenerator 'Visual Studio 17 2022'
+    Invoke-Case 'migrate-explicit-generator' -cacheGenerator 'Visual Studio 17 2022' -options @{ generator = 'Visual Studio 18 2026' } -expectedGenerator 'Visual Studio 18 2026' -expectedReset
+    Invoke-Case 'preserve-cache-with-skip-configure' -cacheGenerator 'Visual Studio 12 2013' -cachePlatform 'Win32' -options @{ configureOnly = $false; skipConfigure = $true } -expectedError 'skip-configure'
+    Invoke-Case 'migrate-uninstalled-instance' -cacheGenerator 'Visual Studio 17 2022' -cacheInstance (Join-Path $fixtureRoot 'removed-vs-instance') -expectedGenerator 'Visual Studio 18 2026' -expectedReset
+    Invoke-Case 'replace-instance-within-explicit-generator' -cacheGenerator 'Visual Studio 17 2022' -cacheInstance (Join-Path $fixtureRoot 'removed-vs-instance') -options @{ generator = 'Visual Studio 17 2022' } -expectedGenerator 'Visual Studio 17 2022' -expectedReset
+    Invoke-Case 'migrate-explicit-architecture' -cacheGenerator 'Visual Studio 17 2022' -cacheInstance $vs17.installationPath -options @{ cMakeArgument = @('-A','ARM64') } -expectedGenerator 'Visual Studio 17 2022' -expectedPlatform 'ARM64' -expectedReset
+    Invoke-Case 'migrate-explicit-instance' -cacheGenerator 'Visual Studio 17 2022' -cacheInstance (Join-Path $fixtureRoot 'removed-vs-instance') -options @{ cMakeArgument = @("-DCMAKE_GENERATOR_INSTANCE=$($vs17.installationPath)") } -expectedGenerator 'Visual Studio 17 2022' -expectedReset
+    Invoke-Case 'preserve-non-vs-generator' -options @{ generator = 'Ninja' } -expectedGenerator 'Ninja'
+    $global:FixtureGenerators = @('Visual Studio 17 2022')
+    Invoke-Case 'fallback-if-cmake-cannot-use-newest-vs' -expectedGenerator 'Visual Studio 17 2022'
+    $global:FixtureInstallations = @((New-Installation '16.10.100.1'))
+    Invoke-Case 'reject-only-pre-cpp20-vs' -expectedError 'C\+\+20'
+    $global:FixtureInstallations = @()
+    Invoke-Case 'reject-missing-installations' -expectedError 'C\+\+20'
+    Invoke-Case 'preserve-old-cache-without-new-toolchain' -cacheGenerator 'Visual Studio 12 2013' -cachePlatform 'Win32' -expectedError 'C\+\+20'
+    $global:FixtureInstallations = @((New-Installation '17.9.100.1' -withoutCompiler))
+    Invoke-Case 'reject-missing-compiler-component' -expectedError 'C\+\+20'
+    $global:FixtureGenerators = @('Visual Studio 16 2019')
+    $global:FixtureInstallations = @($vs16)
+    Invoke-Case 'accept-vs2019-16-11' -expectedGenerator 'Visual Studio 16 2019'
+    Write-Host "All $caseCount build script scenarios passed."
+} finally {
+    $env:CMAKE_GENERATOR = $oldGenerator
+    $env:CMAKE_GENERATOR_PLATFORM = $oldPlatform
+    $env:CMAKE_GENERATOR_INSTANCE = $oldInstance
+}

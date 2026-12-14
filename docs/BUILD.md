@@ -79,7 +79,7 @@ Windows 需要 CMake 3.21+。PowerShell 构建脚本使用 Visual Studio Install
 ./build.ps1 -help
 ```
 
-在其他 Shell 中可改用 `powershell.exe -File ./build.ps1` 或 `pwsh -File ./build.ps1`。可用 `-generator 'Visual Studio 17 2022'` 指定已安装的版本，或用 `-cmake-argument '-A','ARM64'` 显式选择架构（仍需对应平台依赖缓存）。已有缓存会复用原 Visual Studio 实例；如果缓存绑定了 VS 2013、x86 或其他不兼容配置，脚本会提前报错，请使用新的构建根目录，例如 `-build-directory build-vs-x64`，不会自动删除旧缓存。也可直接调用 CMake：
+在其他 Shell 中可改用 `powershell.exe -File ./build.ps1` 或 `pwsh -File ./build.ps1`。可用 `-generator 'Visual Studio 17 2022'` 指定已安装的版本，或用 `-cmake-argument '-A','ARM64'` 显式选择架构（仍需对应平台依赖缓存）。兼容的缓存会复用原 Visual Studio 实例；如果缓存绑定了 VS 2013、x86 或其他不兼容配置，脚本会先确认可用的新工具链，再自动删除当前配置目录中的 `CMakeCache.txt` 和 `CMakeFiles` 并重新配置，保留其他文件及其他配置目录。未找到可用工具链时不会清理缓存。使用 `-skip-configure` 时不执行清理，遇到不兼容缓存需去掉该选项后重试。也可直接调用 CMake：
 
 ```powershell
 cmake -S . -B build/debug -DCMAKE_BUILD_TYPE=Debug -G "Visual Studio 17 2022" -A x64
@@ -87,6 +87,14 @@ cmake --build build/debug --config Debug
 ```
 
 必须使用 VS 生成器（非 Ninja），需要 `/FS` 避免 PDB 锁冲突。
+
+可用隔离的模拟安装验证脚本的工具链选择、缓存迁移和其他配置保留行为：
+
+```powershell
+pwsh -NoProfile -File test/scripts/test_buildscript.ps1
+# 也支持 Windows PowerShell 5.1：
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File test/scripts/test_buildscript.ps1
+```
 
 ### macOS
 
