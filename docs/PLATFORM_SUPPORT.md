@@ -11,7 +11,8 @@
 | DXGI Desktop Duplication | ✅ | — | — |
 | PipeWire | — | 🚫 当前禁用 | — |
 | ScreenCaptureKit (`AvFoundationCapture`) | — | — | ⚠️ 已接入，待验证 |
-| Qt QScreen (`QScreen::grabWindow`) | ✅ 自动回退 | ✅ 当前基线 | ⚠️ 已接入回退，待验证 |
+| Windows 会话 GDI | ✅ DXGI 回退；RDP 默认使用 | — | — |
+| Qt QScreen (`QScreen::grabWindow`) | — | ✅ 当前基线 | ⚠️ 已接入回退，待验证 |
 | **JPEG 解码** |  |  |  |
 | NVIDIA NVJPEG (CUDA) | ✅ | — | — |
 | VA-API | — | 🚫 当前禁用 | — |
@@ -27,7 +28,7 @@
 ## 回退路径
 
 ### Windows
-- 捕获：DXGI 初始化失败时回退 Qt QScreen
+- 捕获：DXGI 初始化失败时回退当前进程所在 Windows 会话的 GDI；检测到 RDP 时直接使用 GDI，运行中切入 RDP 也会切换。服务端必须运行在要共享的登录会话内。
 - 解码：NVJPEG → TurboJPEG CPU
 
 ### Linux

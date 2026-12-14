@@ -1,8 +1,34 @@
+#include <QtCore/QCoreApplication>
+#include <QtGui/QColor>
+#include <QtGui/QImage>
+#include <QtGui/QOpenGLContext>
+#include <QtGui/QOpenGLFunctions>
 #include <QtTest/QTest>
 #include <QtWidgets/QApplication>
-#include <QtGui/QImage>
 
+#include "client/decode/GpuDecodeTarget.h"
 #include "client/window/GLTextureViewport.h"
+
+class TestViewport : public GLTextureViewport {
+public:
+    // 模拟 Qt 丢弃上一帧 FBO 后留下的任意像素，再检查本次绘制结果。
+    QColor paintOverColor(const QColor& color, const QPoint& point)
+    {
+        makeCurrent();
+        auto* f = context()->functions();
+        f->glClearColor(color.redF(), color.greenF(), color.blueF(), 1.0f);
+        f->glClear(GL_COLOR_BUFFER_BIT);
+        f->glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        paintGL();
+        unsigned char pixel[4] = {};
+        const qreal dpr = devicePixelRatioF();
+        f->glReadPixels(static_cast<int>(point.x() * dpr),
+                        static_cast<int>((height() - point.y() - 1) * dpr),
+                        1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+        doneCurrent();
+        return QColor(pixel[0], pixel[1], pixel[2], pixel[3]);
+    }
+};
 
 class TestRenderSurface : public QObject {
     Q_OBJECT
@@ -39,6 +65,90 @@ private slots:
         QPoint local(480, 270);
         QPoint remote = vp.mapToRemote(local);
         QCOMPARE(remote, local);
+    }
+
+    void testBeforeFirstFrameClearsFramebuffer()
+    {
+        if (QApplication::platformName() == QStringLiteral("offscreen")
+            || QApplication::platformName() == QStringLiteral("minimal")) {
+            QSKIP("当前 Qt 平台插件不支持 QOpenGLWidget");
+        }
+        TestViewport vp;
+        vp.setAttribute(Qt::WA_DontShowOnScreen);
+        vp.resize(128, 128);
+        vp.show();
+        QTRY_VERIFY(vp.isValid());
+        QCOMPARE(vp.paintOverColor(Qt::magenta, QPoint(64, 64)), QColor(Qt::black));
+        vp.forceRepaint();
+        QCOMPARE(vp.paintOverColor(Qt::green, QPoint(64, 64)), QColor(Qt::black));
+    }
+
+    void testRepaintWithoutNewFrame_data()
+    {
+        QTest::addColumn<bool>("workerUpload");
+        QTest::newRow("cpu-image") << false;
+        QTest::newRow("shared-texture") << true;
+    }
+
+    void testRepaintWithoutNewFrame()
+    {
+        QFETCH(bool, workerUpload);
+        if (QApplication::platformName() == QStringLiteral("offscreen")
+            || QApplication::platformName() == QStringLiteral("minimal")) {
+            QSKIP("当前 Qt 平台插件不支持 QOpenGLWidget");
+        }
+        TripleBuffer<FrameSlot> frames;
+        TestViewport vp;
+        vp.setAttribute(Qt::WA_DontShowOnScreen);
+        vp.resize(128, 128);
+        vp.show();
+        QTRY_VERIFY(vp.isValid());
+        QVERIFY(vp.decodeTarget());
+        auto* target = vp.decodeTarget();
+        QVERIFY(target->ensureWorkerContext());
+        QVERIFY(target->workerContext()->makeCurrent(target->offscreenSurface()));
+
+        const QColor remoteColor(32, 96, 192);
+        QImage remoteFrame(64, 32, QImage::Format_RGB888);
+        remoteFrame.fill(remoteColor);
+        FrameSlot* slot = nullptr;
+        const int index = frames.acquireWrite(slot);
+        if (workerUpload) {
+            slot->uploadFence = target->uploadPixels(remoteFrame.constBits(), 64, 32);
+            QVERIFY(slot->uploadFence);
+        } else {
+            slot->image = remoteFrame;
+        }
+        slot->remoteSize = remoteFrame.size();
+        target->workerContext()->doneCurrent();
+        frames.commitWrite(index);
+        vp.attachFrameBuffer(&frames);
+
+        QCOMPARE(vp.paintOverColor(Qt::magenta, QPoint(64, 64)), remoteColor);
+        // 不提交新帧：窗口曝光、光标更新和网络帧间隔均应继续显示远程纹理。
+        QCOMPARE(vp.paintOverColor(Qt::green, QPoint(64, 64)), remoteColor);
+        QCOMPARE(vp.paintOverColor(Qt::magenta, QPoint(64, 8)), QColor(Qt::black));
+        vp.resize(160, 128);
+        QCoreApplication::processEvents();
+        QCOMPARE(vp.paintOverColor(Qt::green, QPoint(80, 64)), remoteColor);
+        QCOMPARE(vp.paintOverColor(Qt::magenta, QPoint(80, 8)), QColor(Qt::black));
+
+        // 下一帧改变分辨率和宽高比时，显示区域也必须随远程帧更新。
+        remoteFrame = QImage(32, 64, QImage::Format_RGB888);
+        remoteFrame.fill(Qt::yellow);
+        const int nextIndex = frames.acquireWrite(slot);
+        if (workerUpload) {
+            QVERIFY(target->workerContext()->makeCurrent(target->offscreenSurface()));
+            slot->uploadFence = target->uploadPixels(remoteFrame.constBits(), 32, 64);
+            QVERIFY(slot->uploadFence);
+            target->workerContext()->doneCurrent();
+        } else {
+            slot->image = remoteFrame;
+        }
+        slot->remoteSize = remoteFrame.size();
+        frames.commitWrite(nextIndex);
+        QCOMPARE(vp.paintOverColor(Qt::magenta, QPoint(80, 64)), QColor(Qt::yellow));
+        QCOMPARE(vp.paintOverColor(Qt::green, QPoint(8, 64)), QColor(Qt::black));
     }
 
 private:

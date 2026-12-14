@@ -1,11 +1,22 @@
-#include <QtTest/QTest>
+#include <memory>
+#include <type_traits>
+
+#include <QtCore/QElapsedTimer>
+#include <QtCore/QPoint>
+#include <QtCore/QString>
+#include <QtGui/QColor>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QImage>
-#include <QtCore/QElapsedTimer>
+#include <QtGui/QScreen>
+#include <QtTest/QTest>
+
 #include "common/logging/LoggingCategories.h"
 
 #ifdef Q_OS_WIN
+#include <windows.h>
+
 #include "server/capture/windows/DxgiCapture.h"
+#include "server/capture/windows/WindowsDesktopCapture.h"
 #endif
 
 /**
@@ -30,7 +41,67 @@ private slots:
     void test_captureWithoutInit();
     void test_shutdownIdempotent();
     void test_desktopSize();
+    void test_gdiCapturesCurrentSession();
+    void test_gdiReleasesResources();
 };
+
+void TestDxgiCapture::test_gdiCapturesCurrentSession() {
+#ifndef Q_OS_WIN
+    QSKIP("Windows 会话捕获仅适用于 Windows");
+#else
+    // 原生小窗口不激活、不抢焦点，用已知颜色验证捕获来源和后续帧更新。
+    const auto destroyWindow = [](HWND window) { if (window) DestroyWindow(window); };
+    const auto createMarker = [&](DWORD style) {
+        return std::unique_ptr<std::remove_pointer_t<HWND>, decltype(destroyWindow)>(
+            CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                            L"STATIC", L"", WS_POPUP | style,
+                            16, 16, 64, 64, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr),
+            destroyWindow);
+    };
+    auto marker = createMarker(SS_WHITERECT);
+    QVERIFY(marker);
+    ShowWindow(marker.get(), SW_SHOWNOACTIVATE);
+    UpdateWindow(marker.get());
+    RECT rect{};
+    QVERIFY(GetWindowRect(marker.get(), &rect));
+    const QPoint point((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
+    const auto capturedColor = [&]() {
+        QString error;
+        const QImage frame = WindowsDesktopCapture::capturePrimaryScreen(&error);
+        return !frame.isNull() && frame.rect().contains(point) ? frame.pixelColor(point) : QColor();
+    };
+    const auto systemColor = [](int index) {
+        const COLORREF rgb = GetSysColor(index);
+        return QColor(GetRValue(rgb), GetGValue(rgb), GetBValue(rgb));
+    };
+    QTRY_COMPARE_WITH_TIMEOUT(capturedColor(), systemColor(COLOR_WINDOW), 3000);
+    auto frameMarker = createMarker(SS_BLACKRECT);
+    QVERIFY(frameMarker);
+    QVERIFY(SetWindowPos(frameMarker.get(), HWND_TOPMOST, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW));
+    UpdateWindow(frameMarker.get());
+    ShowWindow(marker.get(), SW_HIDE);
+    // 系统绘制、合成后的颜色允许少量偏差，但不能仍是上一帧的白色窗口。
+    QTRY_VERIFY_WITH_TIMEOUT(qAbs(capturedColor().lightness()
+                                - systemColor(COLOR_WINDOWFRAME).lightness()) <= 16, 3000);
+#endif
+}
+
+void TestDxgiCapture::test_gdiReleasesResources() {
+#ifndef Q_OS_WIN
+    QSKIP("Windows 会话捕获仅适用于 Windows");
+#else
+    const DWORD before = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    for (int i = 0; i < 10; ++i) {
+        QString error;
+        const QImage frame = WindowsDesktopCapture::capturePrimaryScreen(&error);
+        QVERIFY2(!frame.isNull(), qPrintable(error));
+        QCOMPARE(frame.size(), QSize(GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)));
+        QCOMPARE(frame.format(), QImage::Format_RGB32);
+    }
+    QCOMPARE(GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS), before);
+#endif
+}
 
 void TestDxgiCapture::test_initializeAndShutdown() {
 #ifndef Q_OS_WIN

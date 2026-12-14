@@ -197,6 +197,7 @@ void GLTextureViewport::cleanupGL() {
     m_shaderProgram = nullptr;
     m_glInitialized = false;
     m_textureSize = QSize();  // reset
+    m_hasRemoteFrame = false;
 
     // 清理光标 GL 资源
     if (m_cursorTex != 0) {
@@ -245,7 +246,6 @@ void GLTextureViewport::uploadFallbackTexture(const QImage& image) {
 }
 
 void GLTextureViewport::forceRepaint() {
-    m_textureDirty = true;
     update();
 }
 
@@ -286,6 +286,12 @@ void GLTextureViewport::resizeGL(int w, int h) {
 }
 
 void GLTextureViewport::paintGL() {
+    // QOpenGLWidget 默认会丢弃上一帧 FBO。每次都覆盖背景，避免首帧到达前、
+    // 网络帧间隔或窗口曝光时显示未定义像素。
+    glDisable(GL_SCISSOR_TEST);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
     if (!m_shaderProgram) {
         // 早退也必须复位重绘门闩，否则 requestRepaint 的 CAS 永久失败（饿死）
         m_needsRepaint.store(false, std::memory_order_release);
@@ -359,25 +365,22 @@ void GLTextureViewport::paintGL() {
                     f->glDeleteSync(slot->uploadFence);
                     slot->uploadFence = nullptr;
                     m_decodeTarget->swapDisplay();
-                    m_textureDirty = true;
+                    m_hasRemoteFrame = true;
                     // 同步纹理尺寸
                     if (m_decodeTarget->textureWidth() > 0 &&
                         QSize(m_decodeTarget->textureWidth(), m_decodeTarget->textureHeight()) != m_textureSize) {
                         m_textureSize = QSize(m_decodeTarget->textureWidth(), m_decodeTarget->textureHeight());
-                        if (m_renderRect.isEmpty()) updateRenderRect();
+                        updateRenderRect();
                     }
                 } else {
                     // GL_TIMEOUT_EXPIRED or GL_WAIT_FAILED: GPU 未完成 DMA。
                     ++m_consecutiveFenceTimeouts;
-                    if ( m_consecutiveFenceTimeouts >= 5 ) {
-                        // 连续 5 次超时（~80ms）：强制放弃 fence，避免画面卡死。
-                        // 可能显示部分上传的纹理，但远好于冻结。
-                        qCWarning(lcClientGL) << "paintGL: force-skipping stuck fence after"
+                    if (result == GL_WAIT_FAILED || m_consecutiveFenceTimeouts >= 5) {
+                        // 丢弃同步失败的帧，保留最后一张有效纹理，避免采样未完成的上传。
+                        qCWarning(lcClientGL) << "paintGL: discarding unsynchronized frame after"
                                                << m_consecutiveFenceTimeouts << "timeouts";
                         f->glDeleteSync(slot->uploadFence);
                         slot->uploadFence = nullptr;
-                        m_decodeTarget->swapDisplay();
-                        m_textureDirty = true;
                         m_consecutiveFenceTimeouts = 0;
                     } else {
                         // 未达阈值：暂存槽位并排队下一次 paint 重试，
@@ -400,21 +403,21 @@ void GLTextureViewport::paintGL() {
                             // 同上下文上传，命令流天然有序，fence 无同步价值，用后即删
                             context()->extraFunctions()->glDeleteSync(fence);
                             m_decodeTarget->swapDisplay();
-                            m_textureDirty = true;
+                            m_hasRemoteFrame = true;
                             uploaded = true;
                         }
                     }
                     // GpuDecodeTarget 不可用 → 使用自有回退纹理
                     if (!uploaded) {
                         uploadFallbackTexture(slot->image);
-                        m_textureDirty = true;
+                        m_hasRemoteFrame = true;
                     }
 
                     // 同步纹理尺寸（回退路径也需更新）
                     const QSize imgSize(slot->image.width(), slot->image.height());
                     if (imgSize != m_textureSize) {
                         m_textureSize = imgSize;
-                        if (m_renderRect.isEmpty()) updateRenderRect();
+                        updateRenderRect();
                     }
                 }
             }
@@ -425,21 +428,11 @@ void GLTextureViewport::paintGL() {
         }
     }
 
-    static int s_skipCount = 0;
-    bool canRenderFrame = true;
-    if ( !m_textureDirty ) {
-        if ( ++s_skipCount <= 3 || s_skipCount % 300 == 0 )
-            qCDebug(lcClientGL) << "paintGL skip #" << s_skipCount << "(m_textureDirty=false)";
-        m_needsRepaint.store(false, std::memory_order_release);
-        CheckForNewFrameAfterPaint(m_consumedSlot);
-        canRenderFrame = false;  // 帧不变，跳过 GL 渲染，但仍绘制光标 OSD
-    } else {
-        m_textureDirty = false;
-        m_needsRepaint.store(false, std::memory_order_release);
-        s_skipCount = 0;
-    }
+    m_needsRepaint.store(false, std::memory_order_release);
 
-    if ( canRenderFrame ) {
+    // 新帧只决定是否上传/交换纹理；每次 paint 都需要重绘最后一张有效远程帧。
+    // 首帧提交前不采样刚分配但尚未填充的纹理。
+    if (m_hasRemoteFrame) {
         static int s_renderCount = 0;
         ++s_renderCount;
 
@@ -452,8 +445,6 @@ void GLTextureViewport::paintGL() {
                 << "texId:" << texId
                 << "size:" << m_textureSize
                 << "rect:" << m_renderRect;
-
-        glClear(GL_COLOR_BUFFER_BIT);
 
         if ( texId != 0 && m_shaderProgram && !m_renderRect.isEmpty() ) {
             // Set viewport to the aspect-ratio-preserving render rectangle
@@ -478,7 +469,6 @@ void GLTextureViewport::paintGL() {
                 << "shader:" << (m_shaderProgram != nullptr)
                 << "rect:" << m_renderRect;
         }
-        CheckForNewFrameAfterPaint(m_consumedSlot);
     }
 
     using namespace std::chrono;
@@ -547,81 +537,6 @@ void GLTextureViewport::paintGL() {
                     GL_RGBA, GL_UNSIGNED_BYTE, px.constData());
                 glBindTexture(GL_TEXTURE_2D, 0);
             }
-        }
-
-        // ── 光标清理：用帧纹理重绘旧光标区域，消除像素残留（ghosting）──
-        {
-            QPoint pos = m_cursorManager->drawPos();
-            QRect currentRect(pos.x(), pos.y(),
-                              m_cursorManager->width(), m_cursorManager->height());
-
-            if (!canRenderFrame && m_lastCursorPaintRect.isValid()) {
-
-                static int s_cleanupCount = 0;
-                ++s_cleanupCount;
-                if (s_cleanupCount <= 20 || s_cleanupCount % 60 == 0)
-                    qCDebug(lcClientGL) << "[CURSOR-TRACE] GL scissor-cleanup #" << s_cleanupCount
-                        << "oldRect:" << m_lastCursorPaintRect
-                        << "-> curRect:" << currentRect;
-
-                GLuint frameTex = (m_fallbackTexture != 0) ? m_fallbackTexture
-                    : (m_decodeTarget ? m_decodeTarget->displayTexture() : 0);
-
-                if (frameTex != 0 && !m_renderRect.isEmpty()) {
-                    // 保存当前 GL 状态
-                    GLboolean scissorWasOn = glIsEnabled(GL_SCISSOR_TEST);
-                    GLint savedScissor[4];
-                    glGetIntegerv(GL_SCISSOR_BOX, savedScissor);
-
-                    const qreal dpr = devicePixelRatioF();
-                    const int fbW = static_cast<int>(width() * dpr);
-                    const int fbH = static_cast<int>(height() * dpr);
-
-                    // 旧光标区域 → framebuffer 坐标（OpenGL 原点在左下角）
-                    GLint sx = static_cast<GLint>(m_lastCursorPaintRect.x() * dpr);
-                    GLint sy = static_cast<GLint>(fbH
-                        - (m_lastCursorPaintRect.y() + m_lastCursorPaintRect.height()) * dpr);
-                    GLsizei sw = static_cast<GLsizei>(m_lastCursorPaintRect.width() * dpr);
-                    GLsizei sh = static_cast<GLsizei>(m_lastCursorPaintRect.height() * dpr);
-
-                    // 扩展 1px 补偿浮点取整误差
-                    sx = std::max(0, sx - 1);
-                    sy = std::max(0, sy - 1);
-                    sw = std::min(static_cast<GLsizei>(fbW) - sx, sw + 2);
-                    sh = std::min(static_cast<GLsizei>(fbH) - sy, sh + 2);
-
-                    glScissor(sx, sy, sw, sh);
-                    glEnable(GL_SCISSOR_TEST);
-
-                    // 清除旧光标像素
-                    glClear(GL_COLOR_BUFFER_BIT);
-
-                    // 在旧光标区域重绘帧纹理（scissor 限制仅该区域生效）
-                    const int rx = static_cast<int>(m_renderRect.x() * dpr);
-                    const int ry = static_cast<int>((height() - m_renderRect.bottom()) * dpr);
-                    const int rw = static_cast<int>(m_renderRect.width() * dpr);
-                    const int rh = static_cast<int>(m_renderRect.height() * dpr);
-                    glViewport(rx, ry, rw, rh);
-
-                    m_shaderProgram->bind();
-                    glActiveTexture(GL_TEXTURE0);
-                    glBindTexture(GL_TEXTURE_2D, frameTex);
-                    m_shaderProgram->setUniformValue("uTexture", 0);
-                    {
-                        QOpenGLVertexArrayObject::Binder vaoBinder(&m_vao);
-                        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-                    }
-                    m_shaderProgram->release();
-
-                    // 恢复 scissor 状态
-                    if (!scissorWasOn) {
-                        glDisable(GL_SCISSOR_TEST);
-                    }
-                    glScissor(savedScissor[0], savedScissor[1],
-                              savedScissor[2], savedScissor[3]);
-                }
-            }
-            m_lastCursorPaintRect = currentRect;
         }
 
         // 保存 viewport

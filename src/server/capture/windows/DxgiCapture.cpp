@@ -7,6 +7,7 @@
 #include <QtCore/QDataStream>
 
 #include "common/logging/LoggingCategories.h"
+#include "server/capture/windows/WindowsDesktopCapture.h"
 
 #include <d3d11.h>
 #include <dxgi.h>
@@ -28,6 +29,11 @@ bool DxgiCapture::initialize(int outputIndex) {
     // Clean up any previous state
     shutdown();
     m_outputIndex = outputIndex;
+
+    if (WindowsDesktopCapture::isRemoteSession()) {
+        m_lastError = QStringLiteral("当前为 RDP 会话，使用会话 GDI 捕获");
+        return false;
+    }
 
     qCInfo(lcServerCaptureDxgi) << "Initializing DXGI capture engine, output index:" << outputIndex;
 

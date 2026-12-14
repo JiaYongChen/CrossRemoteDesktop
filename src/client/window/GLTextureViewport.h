@@ -47,7 +47,7 @@ public:
     GpuDecodeTarget* decodeTarget() const { return m_decodeTarget; }
 
     /**
-     * @brief 强制下一帧 paintGL 渲染，无视 m_textureDirty 状态。
+     * @brief 请求在下一次 paintGL 中重绘当前远程帧。
      *
      * 用于窗口状态切换（全屏↔窗口）后确保纹理在新视口下重绘。
      */
@@ -176,8 +176,8 @@ private:
     // GL initialization state
     bool m_glInitialized = false;
 
-    // Dirty-frame gating for paintGL
-    bool m_textureDirty = false;
+    // 仅在有效远程帧上传完成后才允许采样帧纹理。
+    bool m_hasRemoteFrame = false;
 
     /// 防止重复排队 update()：仅在 paintGL 消费完上一帧后才允许新的 paint 事件。
     /// 由 requestRepaint()（解码线程经 DecodeWorker 调用）写入 true，
@@ -199,7 +199,7 @@ private:
     int m_pendingFenceIdx = -1;
 
     /// 连续 fence 超时计数（每实例独立，避免多窗口 share-gate 污染）。
-    /// ≥5 次时强制放弃 fence 并 swapDisplay（防止画面永久卡死）。
+    /// ≥5 次或同步失败时丢弃该帧，保留最后一张有效远程纹理。
     int m_consecutiveFenceTimeouts = 0;
 
     // Metrics aggregation
@@ -214,9 +214,4 @@ private:
     QOpenGLVertexArrayObject m_cursorVAO;
     GLuint m_cursorTex = 0;
     bool m_cursorGLInit = false;
-
-    // 光标清理：追踪上一次 paint 时的光标屏幕空间矩形，
-    // 用于检测光标移动并触发旧光标区域清理（glClear + 帧重绘）
-    QRect m_lastCursorPaintRect;
 };
-

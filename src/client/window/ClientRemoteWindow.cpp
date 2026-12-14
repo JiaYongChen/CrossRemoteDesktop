@@ -88,7 +88,7 @@ void ClientRemoteWindow::changeEvent(QEvent* event) {
             QWidget::changeEvent(event);
             return;
         }
-        // 窗口状态切换后强制 GL 重绘（无视 m_textureDirty）
+        // 窗口状态切换后重绘当前远程帧。
         if (m_glViewport) {
             m_glViewport->forceRepaint();
         }

@@ -19,6 +19,10 @@
 #include "common/logging/LoggingCategories.h"
 #include "server/dataflow/QueueManager.h"
 
+#ifdef Q_OS_WIN
+#include "server/capture/windows/WindowsDesktopCapture.h"
+#endif
+
 
 // ScreenCaptureWorker 实现
 ScreenCaptureWorker::ScreenCaptureWorker(QueueManager* queueManager, QObject* parent)
@@ -248,6 +252,16 @@ void ScreenCaptureWorker::performCapture() {
         QImage capturedImage;
         CursorMessage cursorMsg;
 
+#ifdef Q_OS_WIN
+        // 运行过程中进入 RDP 会话时，停止采集原来的物理输出。
+        if (m_hardwareCaptureAvailable && WindowsDesktopCapture::isRemoteSession()) {
+            if (m_screenCapture) m_screenCapture->shutdown();
+            m_screenCapture.reset();
+            m_hardwareCaptureAvailable = false;
+            qCInfo(lcServerCapture) << "已进入 RDP 会话，切换到当前会话 GDI 捕获";
+        }
+#endif
+
         // 硬件加速快速路径 — 单次调用同时捕获帧和光标
         if ( m_hardwareCaptureAvailable && m_screenCapture ) {
             CaptureResult result = m_screenCapture->captureFrame(5);
@@ -372,6 +386,14 @@ void ScreenCaptureWorker::sampleCursorPosition() {
 }
 
 QImage ScreenCaptureWorker::captureScreen() {
+#ifdef Q_OS_WIN
+    QString error;
+    QImage frame = WindowsDesktopCapture::capturePrimaryScreen(&error);
+    if (frame.isNull()) {
+        qCWarning(lcServerCapture) << error;
+    }
+    return frame;
+#else
     // Qt fallback path — QScreen::grabWindow() (GDI-based)
     if ( !m_primaryScreen ) {
         qCWarning(lcServerCapture) << "主屏幕指针为空";
@@ -400,9 +422,13 @@ QImage ScreenCaptureWorker::captureScreen() {
     }
 
     return pixmap.toImage();
+#endif
 }
 
 QImage ScreenCaptureWorker::captureScreenRegion(const QRect& /*region*/) {
+#ifdef Q_OS_WIN
+    return captureScreen();
+#else
     if ( !m_primaryScreen ) {
         return QImage();
     }
@@ -425,6 +451,7 @@ QImage ScreenCaptureWorker::captureScreenRegion(const QRect& /*region*/) {
     }
 
     return pixmap.toImage();
+#endif
 }
 
 void ScreenCaptureWorker::calculateFrameDelay() {

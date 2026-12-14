@@ -21,7 +21,7 @@
 
 | 功能 | Windows | Linux | macOS |
 |------|:-------:|:-----:|:-----:|
-| 屏幕捕获 | ✅ DXGI → Qt QScreen | ✅ Qt QScreen；PipeWire 已禁用 | ⚠️ ScreenCaptureKit → Qt QScreen，待验证 |
+| 屏幕捕获 | ✅ DXGI → 当前会话 GDI；RDP 使用 GDI | ✅ Qt QScreen；PipeWire 已禁用 | ⚠️ ScreenCaptureKit → Qt QScreen，待验证 |
 | JPEG 解码 | ✅ NVJPEG → TurboJPEG | ✅ TurboJPEG；VA-API 已禁用 | ⚠️ ImageIO/CoreGraphics → TurboJPEG，待验证 |
 | 输入模拟 | ✅ SendInput | ✅ X11/XTest | ⚠️ CGEvent 源码存在，未整体验证 |
 
@@ -34,6 +34,8 @@
 1. 启动应用，点击左侧「启动服务器」
 2. 默认监听端口 `5921`（可在设置中修改）
 3. 状态栏显示"服务器运行中"即就绪
+
+Windows 使用系统远程桌面（RDP）时，应在要共享的 RDP 登录会话内运行服务端。程序捕获其所在会话的桌面，不会跨 Windows 登录会话采集。RDP 会话使用 GDI 捕获；从本地桌面切入 RDP 时也会自动切换。
 
 ### 客户端（控制端）
 

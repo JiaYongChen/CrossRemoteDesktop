@@ -112,10 +112,16 @@ function(rd_deploy_windows_runtime _target)
     if(EXISTS "${_qt_plugins}/tls")
         add_custom_command(TARGET ${_target} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E make_directory "${_out_dir}/tls"
-            COMMAND ${CMAKE_COMMAND} -E copy_directory
-                "${_qt_plugins}/tls"
-                "${_out_dir}/tls"
-            COMMENT "Copying Qt TLS plugins"
         )
+        file(GLOB _tls_backends CONFIGURE_DEPENDS "${_qt_plugins}/tls/*backend.dll")
+        foreach(_backend IN LISTS _tls_backends)
+            get_filename_component(_backend_name "${_backend}" NAME_WE)
+            add_custom_command(TARGET ${_target} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${_qt_plugins}/tls/$<IF:$<CONFIG:Debug>,${_backend_name}d.dll,${_backend_name}.dll>"
+                    "${_out_dir}/tls/"
+                COMMENT "Copying Qt TLS plugin ${_backend_name}"
+            )
+        endforeach()
     endif()
 endfunction()

@@ -121,7 +121,9 @@ qt_add_library(capture_test_core STATIC
     ../src/common/network/MessageCodec.cpp
 )
 if(WIN32)
-    target_sources(capture_test_core PRIVATE ../src/server/capture/windows/DxgiCapture.cpp)
+    target_sources(capture_test_core PRIVATE
+        ../src/server/capture/windows/DxgiCapture.cpp
+        ../src/server/capture/windows/WindowsDesktopCapture.cpp)
 elseif(APPLE)
     target_sources(capture_test_core PRIVATE
         ../src/server/capture/macos/AvFoundationCapture.mm)
@@ -129,7 +131,7 @@ elseif(APPLE)
 endif()
 target_link_libraries(capture_test_core PUBLIC Qt6::Core Qt6::Gui threading_test_core)
 if(WIN32)
-    target_link_libraries(capture_test_core PUBLIC d3d11 dxgi)
+    target_link_libraries(capture_test_core PUBLIC d3d11 dxgi gdi32 user32 wtsapi32)
 endif()
 
 # ── 聚合测试目标 ──
@@ -215,14 +217,21 @@ add_rd_test(TARGET test_screencapture  NAME ScreenCaptureTest
     LIBRARIES Qt6::Core Qt6::Test Qt6::Gui Qt6::Network Qt6::Concurrent capture_test_core
     TIMEOUT 60  LABELS unit capture main)
 
+set(_capture_test_env)
+if(WIN32)
+    list(APPEND _capture_test_env "QT_QPA_PLATFORM=windows")
+endif()
 add_rd_test(TARGET test_dxgi_capture  NAME DxgiCaptureTest
     SOURCES server/capture/test_dxgi_capture.cpp
     EXTRA_SOURCES ../src/common/network/ProtocolImpl.cpp ../src/common/network/MessageCodec.cpp
     LIBRARIES Qt6::Core Qt6::Test Qt6::Gui common_test_core
-    TIMEOUT 30  LABELS unit capture dxgi windows)
+    TIMEOUT 30  LABELS unit capture dxgi windows
+    EXTRA_ENV ${_capture_test_env})
 if(WIN32)
-    target_sources(test_dxgi_capture PRIVATE ../src/server/capture/windows/DxgiCapture.cpp)
-    target_link_libraries(test_dxgi_capture PRIVATE d3d11 dxgi)
+    target_sources(test_dxgi_capture PRIVATE
+        ../src/server/capture/windows/DxgiCapture.cpp
+        ../src/server/capture/windows/WindowsDesktopCapture.cpp)
+    target_link_libraries(test_dxgi_capture PRIVATE d3d11 dxgi gdi32 user32 wtsapi32)
 endif()
 
 # unit / server
@@ -265,13 +274,19 @@ add_rd_test(TARGET test_triple_buffer_swap  NAME TripleBufferSwapTest
     TIMEOUT 30  LABELS unit client threading)
 
 # unit / render
+set(_render_test_env)
+if(WIN32)
+    # offscreen 插件不支持 QOpenGLWidget；隐藏窗口仍使用原生 OpenGL 上下文。
+    list(APPEND _render_test_env "QT_QPA_PLATFORM=windows")
+endif()
 add_rd_test(TARGET test_render_surface  NAME RenderSurfaceTest
     SOURCES client/decode/test_render_surface.cpp
     EXTRA_SOURCES ../src/client/window/GLTextureViewport.cpp
                   ../src/client/decode/GpuDecodeTarget.cpp
                   ../src/client/window/CursorManager.cpp
     LIBRARIES Qt6::Core Qt6::Test Qt6::Gui Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets common_test_core
-    TIMEOUT 30  LABELS unit client render)
+    TIMEOUT 30  LABELS unit client render
+    EXTRA_ENV ${_render_test_env})
 
 # unit / decode
 add_rd_test(TARGET test_turbojpegdecoder  NAME TurboJpegDecoderTest
