@@ -60,6 +60,8 @@ third_party/<lib>/
 - `cmake/SetupLibJpegTurbo.cmake` → `LibJpegTurbo::turbojpeg`
 - `cmake/SetupNvJpeg.cmake` → Windows 的 `Cuda::cudart`、`Cuda::nvjpeg`
 
+Windows CUDA/nvJPEG 缓存须同时包含 `cudart64_12.dll` 与 `nvjpeg64_12.dll`，配置时检查两者，构建时部署到可执行文件目录，测试 PATH 包含缓存目录；不能依赖开发机 Toolkit PATH 掩盖缺失 DLL。当前 CUDA Runtime 缓存版本为 12.8，与 `CUDART_VERSION=12080` 的头文件对应。
+
 **Why:** 目标平台的 `third_party/` 内容完整提交后，开发者无需在 CMake 配置阶段调用 vcpkg 或联网下载这些库。vcpkg 回归其本质角色——开发者获取预编译包的工具，而非构建系统的一部分。
 
 **How to apply:**

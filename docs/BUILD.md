@@ -99,6 +99,7 @@ pwsh -NoProfile -File test/scripts/test_buildscript.ps1
 # 也支持 Windows PowerShell 5.1：
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File test/scripts/test_buildscript.ps1
 cmake -P test/scripts/test_windows_qt_discovery.cmake
+cmake -P test/scripts/test_nvjpeg_runtime.cmake
 ```
 
 ### macOS
@@ -263,6 +264,12 @@ cmake -S . -B build/debug -DCMAKE_BUILD_TYPE=Debug -DCMAKE_PREFIX_PATH=/path/to/
 
 ### Q: nvJPEG 链接错误
 nvJPEG 仅在 Windows 构建中启用，使用 `third_party/nvjpeg/` 内缓存的 CUDA 12.x 文件；缓存不完整时 CMake 会停止并列出缺失文件。Linux 固定使用 CPU TurboJPEG，VA-API 当前显式禁用。macOS 的解码状态见 [平台支持](PLATFORM_SUPPORT.md)。
+
+### Q: 启动时提示找不到 cudart64_12.dll
+
+Windows 程序直接链接 CUDA Runtime 和 nvJPEG，运行目录必须同时包含 `cudart64_12.dll` 和 `nvjpeg64_12.dll`。两者均缓存于 `third_party/nvjpeg/bin/Windows-x64/`，构建后会自动复制到程序输出目录；测试从同一缓存目录加载。启动程序不应依赖开发机 CUDA Toolkit 的 PATH。
+
+更新源码后重新构建主程序即可补齐部署。维护缓存时，`cudart64_12.dll` 应从与缓存头文件/导入库对应的 CUDA Toolkit 获取；当前缓存使用 CUDA Runtime 12.8。
 
 ### Q: 翻译文件未更新
 ```bash

@@ -1,5 +1,5 @@
 # cmake/DeployWindowsDlls.cmake
-# Windows 运行时 DLL 部署: Qt 运行时 + 插件 + OpenSSL
+# Windows 运行时 DLL 部署: Qt 运行时 + 插件 + OpenSSL + TurboJPEG + CUDA/nvJPEG
 #
 # 使用:
 #   include(cmake/DeployWindowsDlls.cmake)
@@ -96,14 +96,16 @@ function(rd_deploy_windows_runtime _target)
         )
     endif()
 
-    # ── nvJPEG DLL（GPU JPEG 解码）──
-    if(DEFINED NVJPEG_TP_BIN AND EXISTS "${NVJPEG_TP_BIN}/nvjpeg64_12.dll")
-        add_custom_command(TARGET ${_target} POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${NVJPEG_TP_BIN}/nvjpeg64_12.dll"
-                "${_out_dir}/nvjpeg64_12.dll"
-            COMMENT "Copying nvJPEG DLL"
-        )
+    # ── CUDA Runtime + nvJPEG DLL（GPU JPEG 解码）──
+    if(DEFINED NVJPEG_TP_BIN)
+        foreach(_dll cudart64_12.dll nvjpeg64_12.dll)
+            add_custom_command(TARGET ${_target} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${NVJPEG_TP_BIN}/${_dll}"
+                    "${_out_dir}/${_dll}"
+                COMMENT "Copying ${_dll}"
+            )
+        endforeach()
     endif()
 
     # ── Qt TLS 插件 ──

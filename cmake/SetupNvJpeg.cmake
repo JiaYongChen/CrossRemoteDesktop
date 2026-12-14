@@ -19,7 +19,7 @@ function(rd_setup_nvjpeg)
     set(_BIN "${_TP}/bin/${PLATFORM_NAME}-${PLATFORM_ARCH}")
 
     # ══════════════════════════════════════════════════════════════════════════
-    # 1) 检查预编译缓存是否完整 — 11 头文件 + 2 导入库 + 1 DLL
+    # 1) 检查预编译缓存是否完整 — 11 头文件 + 2 导入库 + 2 DLL
     # ══════════════════════════════════════════════════════════════════════════
     set(_MISSING "")
 
@@ -51,9 +51,11 @@ function(rd_setup_nvjpeg)
     endif()
 
     # ── 运行时 DLL ──
-    if(NOT EXISTS "${_BIN}/nvjpeg64_12.dll")
-        list(APPEND _MISSING "  - DLL: ${_BIN}/nvjpeg64_12.dll")
-    endif()
+    foreach(_dll cudart64_12.dll nvjpeg64_12.dll)
+        if(NOT EXISTS "${_BIN}/${_dll}")
+            list(APPEND _MISSING "  - DLL: ${_BIN}/${_dll}")
+        endif()
+    endforeach()
 
     if(_MISSING)
         string(JOIN "\n" _missing_list ${_MISSING})
@@ -63,7 +65,7 @@ function(rd_setup_nvjpeg)
             "  请从 CUDA Toolkit 提取必要文件并缓存到 third_party/nvjpeg/:\n"
             "    - include/     ← 11 个 nvJPEG + CUDA Runtime 头文件\n"
             "    - lib/Windows-x64/  ← cudart.lib + nvjpeg.lib（导入库）\n"
-            "    - bin/Windows-x64/  ← nvjpeg64_12.dll（运行时 DLL）")
+            "    - bin/Windows-x64/  ← cudart64_12.dll + nvjpeg64_12.dll（运行时 DLL）")
     endif()
 
     # ══════════════════════════════════════════════════════════════════════════
