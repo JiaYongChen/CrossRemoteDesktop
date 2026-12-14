@@ -69,7 +69,7 @@ build/
 
 ### Windows
 
-Windows 使用 VS 2022 生成器，因此需要 CMake 3.21+。推荐使用仓库根目录的 PowerShell 构建脚本（兼容 Windows PowerShell 5.1 和 PowerShell 7）：
+Windows 需要 CMake 3.21+。PowerShell 构建脚本使用 Visual Studio Installer 自带的 `vswhere` 检测已安装的 C++ 工具，选择当前 CMake 支持的最新 Visual Studio，最低支持 VS 2019 16.11，推荐 VS 2022 或更新版本；默认显式指定 x64。检测同时支持独立 Build Tools 和预览版，不依赖 CMake 的默认生成器或 `CMAKE_GENERATOR` 环境变量。脚本兼容 Windows PowerShell 5.1 和 PowerShell 7：
 
 ```powershell
 ./build.ps1
@@ -79,10 +79,10 @@ Windows 使用 VS 2022 生成器，因此需要 CMake 3.21+。推荐使用仓库
 ./build.ps1 -help
 ```
 
-在其他 Shell 中可改用 `powershell.exe -File ./build.ps1` 或 `pwsh -File ./build.ps1`。默认生成器不是 Visual Studio 时，传入 `-generator 'Visual Studio 17 2022'`。也可直接调用 CMake：
+在其他 Shell 中可改用 `powershell.exe -File ./build.ps1` 或 `pwsh -File ./build.ps1`。可用 `-generator 'Visual Studio 17 2022'` 指定已安装的版本，或用 `-cmake-argument '-A','ARM64'` 显式选择架构（仍需对应平台依赖缓存）。已有缓存会复用原 Visual Studio 实例；如果缓存绑定了 VS 2013、x86 或其他不兼容配置，脚本会提前报错，请使用新的构建根目录，例如 `-build-directory build-vs-x64`，不会自动删除旧缓存。也可直接调用 CMake：
 
 ```powershell
-cmake -S . -B build/debug -DCMAKE_BUILD_TYPE=Debug
+cmake -S . -B build/debug -DCMAKE_BUILD_TYPE=Debug -G "Visual Studio 17 2022" -A x64
 cmake --build build/debug --config Debug
 ```
 

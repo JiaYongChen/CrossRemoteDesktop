@@ -95,7 +95,7 @@ function Show-Help {
       -test-regex <正则>      仅运行名称匹配正则的测试
       -configure-only         仅执行 CMake 配置
       -skip-configure         跳过配置，直接使用对应配置的已有构建目录
-  -G, -generator <生成器>     指定 CMake 生成器
+  -G, -generator <生成器>     指定 CMake 生成器；默认检测支持 C++20 的 Visual Studio
       -qt-root <目录>         Qt SDK 根目录；相对路径以调用目录为基准
       -prefix-path <目录[]>   额外 CMAKE_PREFIX_PATH；多个值使用逗号分隔
       -cmake-argument <参数[]> 额外 CMake 配置参数；多个值使用逗号分隔
@@ -110,6 +110,9 @@ function Show-Help {
   ./build.ps1 -cmake-argument '-DENABLE_SANITIZERS=address'
 
 说明:
+  Visual Studio 默认使用 x64；可用 -cmake-argument '-A','ARM64' 显式选择架构。
+  自动检测需要 Visual Studio Installer 自带的 vswhere 和已安装的 C++ 工具。
+  已有缓存必须与所选生成器、架构和安装实例一致；不兼容时请使用新的构建根目录。
   PowerShell 参数不区分大小写，旧的驼峰参数名继续兼容。
   多值参数的逗号数组写法适用于 PowerShell 会话；从其他 Shell 使用 -File 调用时，
   每个数组参数建议只传一个值。
@@ -146,6 +149,98 @@ function Invoke-CheckedCommand {
     if ($LASTEXITCODE -ne 0) {
         throw "命令执行失败（退出码 ${LASTEXITCODE}）：$command"
     }
+}
+
+function Get-CMakeSelectionArgument {
+    param(
+        [string[]]$arguments,
+        [string]$option,
+        [string]$definition
+    )
+
+    $value = $null
+    for ($index = 0; $index -lt $arguments.Count; $index++) {
+        $argument = $arguments[$index]
+        if ($option -and $argument.StartsWith($option, [StringComparison]::Ordinal)) {
+            $value = $argument.Substring($option.Length)
+            if ($value.Length -eq 0) {
+                $index++
+                if ($index -ge $arguments.Count -or $arguments[$index].StartsWith('-')) {
+                    throw "CMake 参数 $option 缺少值。"
+                }
+                $value = $arguments[$index]
+            }
+        } elseif ($definition -and $argument.StartsWith('-D', [StringComparison]::Ordinal)) {
+            $assignment = $argument.Substring(2)
+            if ($assignment.Length -eq 0 -and $index + 1 -lt $arguments.Count) {
+                $assignment = $arguments[++$index]
+            }
+            if ($assignment -cmatch ('^' + $definition + '(?::[^=]+)?=(.*)$')) {
+                $value = $Matches[1]
+            }
+        }
+    }
+    return $value
+}
+
+function Find-VisualStudio {
+    param(
+        [string]$cmakePath,
+        [string]$requestedGenerator,
+        [string]$requestedInstance
+    )
+
+    if ($requestedInstance) {
+        $requestedInstance = [System.IO.Path]::GetFullPath($requestedInstance).TrimEnd([char[]]'\/')
+    }
+    $vswhereCommand = Get-Command vswhere.exe -ErrorAction SilentlyContinue
+    $vswhere = if ($vswhereCommand) { $vswhereCommand.Source } else { $null }
+    if (-not $vswhere -and ${env:ProgramFiles(x86)}) {
+        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+    }
+    if (-not $vswhere -or -not (Test-Path -LiteralPath $vswhere)) {
+        throw '未找到 vswhere.exe。请通过 Visual Studio Installer 安装 VS 2022 或更新版本的 C++ 桌面开发工具。'
+    }
+
+    # VS 2019 16.11 起支持 /std:c++20；同时包括 Build Tools 和预览版安装。
+    $previousEncoding = [Console]::OutputEncoding
+    try {
+        [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+        $installationJson = & $vswhere -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -version '[16.11,)' -prerelease -format json -utf8
+        if ($LASTEXITCODE -ne 0) { throw 'vswhere 检测 Visual Studio 失败。' }
+    } finally {
+        [Console]::OutputEncoding = $previousEncoding
+    }
+    $installations = $installationJson | ConvertFrom-Json
+    $installations = @($installations | Sort-Object { [version]$_.installationVersion } -Descending)
+    $capabilitiesJson = & $cmakePath -E capabilities
+    if ($LASTEXITCODE -ne 0) { throw '无法获取 CMake 支持的生成器。' }
+    $supportedGenerators = @(($capabilitiesJson | ConvertFrom-Json).generators.name)
+
+    foreach ($installation in $installations) {
+        $version = [version]$installation.installationVersion
+        if ($version -lt [version]'16.11') { continue }
+        $installationPath = [System.IO.Path]::GetFullPath($installation.installationPath).TrimEnd([char[]]'\/')
+        if ($requestedInstance -and $installationPath -ne $requestedInstance) { continue }
+        $matchingGenerator = $supportedGenerators | Where-Object { $_ -match "^Visual Studio $($version.Major) \d{4}$" } | Select-Object -First 1
+        if (-not $matchingGenerator) { continue }
+        if ($requestedGenerator -and $matchingGenerator -ne $requestedGenerator) { continue }
+
+        $toolVersionFile = Join-Path $installation.installationPath 'VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt'
+        if (-not (Test-Path -LiteralPath $toolVersionFile)) { continue }
+        $toolVersion = (Get-Content -LiteralPath $toolVersionFile -Raw).Trim()
+        if ([version]$toolVersion -lt [version]'14.29') { continue }
+        $toolDirectory = Join-Path $installation.installationPath "VC/Tools/MSVC/$toolVersion/bin"
+        if (-not ((Test-Path -LiteralPath (Join-Path $toolDirectory 'Hostx64/x64/cl.exe')) -or
+                  (Test-Path -LiteralPath (Join-Path $toolDirectory 'Hostx86/x64/cl.exe')))) { continue }
+
+        return [pscustomobject]@{
+            Generator = $matchingGenerator
+            Instance = $installation.installationPath
+            ToolVersion = $toolVersion
+        }
+    }
+    throw "未找到符合条件的 C++20 Visual Studio 工具链（生成器：$requestedGenerator，实例：$requestedInstance）。请安装 VS 2022 或更新版本的 C++ 桌面开发工具，并确认 CMake 支持该版本。"
 }
 
 if ($help) {
@@ -192,6 +287,54 @@ $buildPath = Join-Path $buildRootPath $configurationDirectory
 $cmake = (Get-Command cmake -ErrorAction Stop).Source
 $ctest = if ($runTests) { (Get-Command ctest -ErrorAction Stop).Source } else { $null }
 
+$cachePath = Join-Path $buildPath 'CMakeCache.txt'
+$cache = @{}
+if (Test-Path -LiteralPath $cachePath) {
+    foreach ($line in Get-Content -LiteralPath $cachePath) {
+        if ($line -match '^(CMAKE_GENERATOR(?:_PLATFORM|_INSTANCE)?):[^=]*=(.*)$') {
+            $cache[$Matches[1]] = $Matches[2]
+        }
+    }
+} elseif ($skipConfigure) {
+    throw "指定了 -skip-configure，但配置构建目录中不存在 CMakeCache.txt：$buildPath"
+}
+
+$argumentGenerator = Get-CMakeSelectionArgument -arguments $cMakeArgument -option '-G'
+$platform = Get-CMakeSelectionArgument -arguments $cMakeArgument -option '-A' -definition 'CMAKE_GENERATOR_PLATFORM'
+$instance = Get-CMakeSelectionArgument -arguments $cMakeArgument -definition 'CMAKE_GENERATOR_INSTANCE'
+if ($argumentGenerator) {
+    if ($generator -and $generator -ne $argumentGenerator) { throw '-generator 与 -cmake-argument 中的 -G 不一致。' }
+    $generator = $argumentGenerator
+}
+if (-not $generator) { $generator = $cache['CMAKE_GENERATOR'] }
+if ($cache.Count -gt 0 -and $generator -ne $cache['CMAKE_GENERATOR']) {
+    throw "已有缓存使用 $($cache['CMAKE_GENERATOR'])，不能改为 $generator。请通过 -build-directory 指定新的构建根目录。"
+}
+
+$visualStudio = $null
+if (-not $generator -or $generator -like 'Visual Studio *') {
+    if ($generator -and ($generator -notmatch '^Visual Studio (\d+) \d{4}$' -or [int]$Matches[1] -lt 16)) {
+        throw "生成器 $generator 不满足 C++20 要求。请使用 VS 2019 16.11 / VS 2022 或更新版本；已有缓存请改用新的 -build-directory。"
+    }
+    if ([string]::IsNullOrWhiteSpace($platform)) { $platform = 'x64' }
+    if ($cache.Count -gt 0 -and $cache['CMAKE_GENERATOR_PLATFORM'] -ne $platform) {
+        throw "已有缓存的架构为 '$($cache['CMAKE_GENERATOR_PLATFORM'])'，所选架构为 $platform。请通过 -build-directory 指定新的构建根目录。"
+    }
+    if ($cache['CMAKE_GENERATOR_INSTANCE']) {
+        if ($instance -and
+            [System.IO.Path]::GetFullPath($instance).TrimEnd([char[]]'\/') -ne
+            [System.IO.Path]::GetFullPath($cache['CMAKE_GENERATOR_INSTANCE']).TrimEnd([char[]]'\/')) {
+            throw '指定的 Visual Studio 实例与缓存不一致，请通过 -build-directory 指定新的构建根目录。'
+        }
+        $instance = $cache['CMAKE_GENERATOR_INSTANCE']
+    } elseif (-not $instance) {
+        $instance = $env:CMAKE_GENERATOR_INSTANCE
+    }
+    $visualStudio = Find-VisualStudio -cmakePath $cmake -requestedGenerator $generator -requestedInstance $instance
+    $generator = $visualStudio.Generator
+    $instance = if ($cache['CMAKE_GENERATOR_INSTANCE']) { $cache['CMAKE_GENERATOR_INSTANCE'] } else { $visualStudio.Instance }
+}
+
 $resolvedPrefixPaths = @()
 if (-not [string]::IsNullOrWhiteSpace($qtRoot)) {
     $resolvedPrefixPaths += ConvertTo-AbsolutePath -path $qtRoot -baseDirectory $invocationDirectory
@@ -209,6 +352,12 @@ Write-Host "  源码目录: $projectRoot"
 Write-Host "  构建根目录: $buildRootPath"
 Write-Host "  配置构建目录: $buildPath"
 Write-Host "  构建配置: $configuration"
+Write-Host "  CMake 生成器: $generator"
+if ($visualStudio) {
+    Write-Host "  目标架构: $platform"
+    Write-Host "  Visual Studio: $instance"
+    Write-Host "  MSVC 工具集: $($visualStudio.ToolVersion)"
+}
 if (-not [string]::IsNullOrWhiteSpace($prefixPathValue)) {
     Write-Host "  CMake 前缀: $prefixPathValue"
 }
@@ -220,8 +369,16 @@ if (-not $skipConfigure) {
         "-DCMAKE_BUILD_TYPE=$configuration"
     )
 
-    if (-not [string]::IsNullOrWhiteSpace($generator)) {
+    if (-not $argumentGenerator) {
         $configureArguments += @('-G', $generator)
+    }
+    if ($visualStudio) {
+        if (-not (Get-CMakeSelectionArgument -arguments $cMakeArgument -option '-A' -definition 'CMAKE_GENERATOR_PLATFORM')) {
+            $configureArguments += @('-A', $platform)
+        }
+        if (-not (Get-CMakeSelectionArgument -arguments $cMakeArgument -definition 'CMAKE_GENERATOR_INSTANCE')) {
+            $configureArguments += "-DCMAKE_GENERATOR_INSTANCE=$instance"
+        }
     }
     if (-not [string]::IsNullOrWhiteSpace($prefixPathValue)) {
         $configureArguments += "-DCMAKE_PREFIX_PATH=$prefixPathValue"
@@ -231,8 +388,6 @@ if (-not $skipConfigure) {
     }
 
     Invoke-CheckedCommand -command $cmake -argumentList $configureArguments
-} elseif (-not (Test-Path -LiteralPath (Join-Path $buildPath 'CMakeCache.txt'))) {
-    throw "指定了 -skip-configure，但配置构建目录中不存在 CMakeCache.txt：$buildPath"
 }
 
 if ($configureOnly) {
