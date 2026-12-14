@@ -166,6 +166,7 @@ private:
     // 回退纹理（当 GpuDecodeTarget 不可用时）
     GLuint m_fallbackTexture = 0;
     QSize m_fallbackTexSize;
+    bool m_useFallbackTexture = false;
 
     // Logical remote screen size (for coordinate mapping)
     QSize m_remoteSize;

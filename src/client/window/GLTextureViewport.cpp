@@ -101,7 +101,7 @@ void GLTextureViewport::initializeGL() {
         << "version:" << reinterpret_cast<const char*>(glGetString(GL_VERSION));
 
     // 通知监听者（RemoteDesktopSession → DecodePipeline）GL 已就绪；
-    // worker 解码上下文由 GpuDecodeTarget 在解码线程内自建，不与此上下文共享
+    // worker 解码上下文在解码线程内创建，并与此上下文共享纹理。
     emit glContextReady(context());
 }
 
@@ -214,6 +214,7 @@ void GLTextureViewport::cleanupGL() {
         m_fallbackTexture = 0;
     }
     m_fallbackTexSize = QSize();
+    m_useFallbackTexture = false;
 }
 
 void GLTextureViewport::ensureFallbackTexture(int width, int height) {
@@ -241,6 +242,7 @@ void GLTextureViewport::uploadFallbackTexture(const QImage& image) {
     // QImage 可能是 RGB888 或 ARGB32，需要转换
     QImage rgb = image.convertToFormat(QImage::Format_RGB888);
     glBindTexture(GL_TEXTURE_2D, m_fallbackTexture);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, rgb.width(), rgb.height(),
                     GL_RGB, GL_UNSIGNED_BYTE, rgb.constBits());
 }
@@ -298,12 +300,6 @@ void GLTextureViewport::paintGL() {
         return;
     }
 
-    // GpuDecodeTarget 未就绪或初始化失败，跳过绘制
-    if (!m_decodeTarget) {
-        m_needsRepaint.store(false, std::memory_order_release);
-        return;
-    }
-
     // Check triple buffer for new frames (lock-free, atomic read)
     static int s_paintCount = 0;
     if ( ++s_paintCount <= 3 )
@@ -334,7 +330,7 @@ void GLTextureViewport::paintGL() {
         // uploadFence 作为备选有效性指示器。
         if ( idx >= 0 && slot && (!slot->image.isNull() || slot->uploadFence) ) {
             m_consumedSlot = idx;  // 记录已消费的槽位，供帧尾检查新帧用
-            if ( slot->uploadFence ) {
+            if (slot->uploadFence && m_decodeTarget) {
                 // Worker thread already uploaded this frame to the shared
                 // texture via its shared GL context. Check if the GPU has
                 // finished the DMA transfer.
@@ -365,6 +361,7 @@ void GLTextureViewport::paintGL() {
                     f->glDeleteSync(slot->uploadFence);
                     slot->uploadFence = nullptr;
                     m_decodeTarget->swapDisplay();
+                    m_useFallbackTexture = false;
                     m_hasRemoteFrame = true;
                     // 同步纹理尺寸
                     if (m_decodeTarget->textureWidth() > 0 &&
@@ -391,27 +388,11 @@ void GLTextureViewport::paintGL() {
                     }
                 }
             } else {
-                // No worker-side upload (fallback path): upload on GUI thread
+                // CPU 回退帧只使用 GUI 上下文拥有的纹理，不调用工作线程的 PBO 上传器。
                 if (!slot->image.isNull()) {
-                    bool uploaded = false;
-                    // 优先使用 GpuDecodeTarget
-                    if (m_decodeTarget && m_decodeTarget->isReady()) {
-                        GLsync fence = m_decodeTarget->uploadPixels(
-                            slot->image.constBits(),
-                            slot->image.width(), slot->image.height());
-                        if (fence) {
-                            // 同上下文上传，命令流天然有序，fence 无同步价值，用后即删
-                            context()->extraFunctions()->glDeleteSync(fence);
-                            m_decodeTarget->swapDisplay();
-                            m_hasRemoteFrame = true;
-                            uploaded = true;
-                        }
-                    }
-                    // GpuDecodeTarget 不可用 → 使用自有回退纹理
-                    if (!uploaded) {
-                        uploadFallbackTexture(slot->image);
-                        m_hasRemoteFrame = true;
-                    }
+                    uploadFallbackTexture(slot->image);
+                    m_useFallbackTexture = true;
+                    m_hasRemoteFrame = true;
 
                     // 同步纹理尺寸（回退路径也需更新）
                     const QSize imgSize(slot->image.width(), slot->image.height());
@@ -436,8 +417,8 @@ void GLTextureViewport::paintGL() {
         static int s_renderCount = 0;
         ++s_renderCount;
 
-        // 选择纹理：回退纹理优先，否则使用 GpuDecodeTarget
-        GLuint texId = (m_fallbackTexture != 0) ? m_fallbackTexture
+        // 选择最近一次成功上传的帧来源，支持 CPU/GPU 路径切换。
+        GLuint texId = m_useFallbackTexture ? m_fallbackTexture
                                                  : (m_decodeTarget ? m_decodeTarget->displayTexture() : 0);
 
         if ( s_renderCount <= 3 || s_renderCount % 30 == 0 )

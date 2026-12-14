@@ -262,6 +262,7 @@ bool DecodeWorker::processOneFrame() {
 
 bool DecodeWorker::initializeGL() {
     if (!m_decodeTarget || !m_decodeTarget->isReady()) {
+        m_glInitFailed = true;
         qCWarning(lcClient) << "DecodeWorker::initializeGL() — decode target not ready";
         return false;
     }
@@ -270,7 +271,7 @@ bool DecodeWorker::initializeGL() {
     // GpuDecodeTarget 的 ensureWorkerContext() 会在首次调用的线程上创建上下文，
     // 此处主动触发避免 Main 线程的 paintGL 回退路径抢先创建
     if (!m_decodeTarget->ensureWorkerContext()) {
-        qCCritical(lcClient) << "DecodeWorker::initializeGL() — failed to create worker GL context";
+        qCWarning(lcClient) << "DecodeWorker::initializeGL() — failed to create worker GL context";
         m_glInitFailed = true;
         return false;
     }
@@ -280,7 +281,7 @@ bool DecodeWorker::initializeGL() {
 
     // 激活上下文——后续所有 GL 操作依赖此调用
     if (!m_glContext->makeCurrent(m_glSurface)) {
-        qCCritical(lcClient) << "DecodeWorker::initializeGL() — failed to make GL context current";
+        qCWarning(lcClient) << "DecodeWorker::initializeGL() — failed to make GL context current";
 
         // GL 上下文激活失败 → 显式标记，使后续 start() 跳过 GPU 路径退化为 CPU 解码
         m_glInitFailed = true;

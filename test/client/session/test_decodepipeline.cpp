@@ -1,6 +1,16 @@
-#include <QtTest>
+#include <memory>
 
+#include <QtCore/QBuffer>
+#include <QtCore/QString>
+#include <QtGui/QColor>
+#include <QtGui/QImage>
+#include <QtTest/QSignalSpy>
+#include <QtTest/QTest>
+#include <QtWidgets/QApplication>
+
+#include "client/decode/GpuDecodeTarget.h"
 #include "client/session/DecodePipeline.h"
+#include "client/window/GLTextureViewport.h"
 
 /// DecodePipeline 重启机制：GL 上下文重建后管线必须可经 stop() → start() 重启
 /// （RemoteDesktopSession 的 glContextReady 处理器依赖此重启路径恢复解码）
@@ -8,7 +18,71 @@ class DecodePipelineRestartTest : public QObject {
     Q_OBJECT
 private slots:
     void startStopStartCycleRestartsPipeline();
+    void decodedJpegReachesViewport_data();
+    void decodedJpegReachesViewport();
 };
+
+void DecodePipelineRestartTest::decodedJpegReachesViewport_data() {
+    QTest::addColumn<bool>("workerUpload");
+    QTest::addColumn<bool>("unavailableTarget");
+    QTest::newRow("worker-gl-upload") << true << false;
+    QTest::newRow("cpu-gui-upload") << false << false;
+    QTest::newRow("unavailable-gl-target") << true << true;
+}
+
+void DecodePipelineRestartTest::decodedJpegReachesViewport() {
+    QFETCH(bool, workerUpload);
+    QFETCH(bool, unavailableTarget);
+    if (QApplication::platformName() == QStringLiteral("offscreen")
+        || QApplication::platformName() == QStringLiteral("minimal")) {
+        QSKIP("当前 Qt 平台插件不支持 QOpenGLWidget");
+    }
+    std::unique_ptr<GpuDecodeTarget> failedTarget;
+    DecodePipeline pipeline(QStringLiteral("render-test"));
+    GLTextureViewport viewport;
+    viewport.setAttribute(Qt::WA_DontShowOnScreen);
+    viewport.resize(128, 64);
+    connect(&viewport, &GLTextureViewport::glResourcesAboutToBeDestroyed,
+            &pipeline, &DecodePipeline::stop);
+    viewport.show();
+    QTRY_VERIFY(viewport.isValid());
+    viewport.attachFrameBuffer(pipeline.frameBuffer());
+    pipeline.setGLViewport(&viewport);
+    if (workerUpload) {
+        if (unavailableTarget) {
+            failedTarget = std::make_unique<GpuDecodeTarget>(nullptr);
+            QVERIFY(!failedTarget->initialize());
+        }
+        pipeline.setDecodeTarget(unavailableTarget ? failedTarget.get() : viewport.decodeTarget());
+        pipeline.notifyGLReady();
+    }
+    QSignalSpy errors(&pipeline, &DecodePipeline::decodeError);
+
+    const QColor expected(32, 96, 192);
+    QImage source(64, 32, QImage::Format_RGB888);
+    source.fill(expected);
+    ScreenData data;
+    QBuffer buffer(&data.imageData);
+    QVERIFY(buffer.open(QIODevice::WriteOnly));
+    QVERIFY(source.save(&buffer, "JPEG", 95));
+    data.width = 64;
+    data.height = 32;
+    data.dataSize = static_cast<quint32>(data.imageData.size());
+
+    pipeline.start();
+    QTRY_VERIFY(pipeline.enqueueFrame(data, source.size()));
+    const auto renderedExpectedColor = [&]() {
+        const QImage rendered = viewport.grabFramebuffer();
+        if (rendered.isNull()) return false;
+        const QColor actual = rendered.pixelColor(rendered.width() / 2, rendered.height() / 2);
+        return qAbs(actual.red() - expected.red()) <= 4
+            && qAbs(actual.green() - expected.green()) <= 4
+            && qAbs(actual.blue() - expected.blue()) <= 4;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(renderedExpectedColor(), 3000);
+    QCOMPARE(errors.count(), 0);
+    pipeline.stop();
+}
 
 void DecodePipelineRestartTest::startStopStartCycleRestartsPipeline() {
     DecodePipeline pipeline(QStringLiteral("restart-test"));

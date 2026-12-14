@@ -83,6 +83,13 @@ bool GpuDecodeTarget::ensureWorkerContext() {
         return false;
     }
 
+    if (!QOpenGLContext::areSharing(m_shareContext, m_workerContext)) {
+        qCWarning(lcClientGL) << "GpuDecodeTarget: GL 上下文未共享，回退 GUI 线程上传";
+        delete m_workerContext;
+        m_workerContext = nullptr;
+        return false;
+    }
+
     // m_offSurface 已在构造中预创建（GUI 线程），此处仅需绑定上下文
     if (!m_offSurface) {
         qCCritical(lcClientGL) << "GpuDecodeTarget: QOffscreenSurface 未预创建";
@@ -91,7 +98,12 @@ bool GpuDecodeTarget::ensureWorkerContext() {
         return false;
     }
 
-    m_workerContext->makeCurrent(m_offSurface);
+    if (!m_workerContext->makeCurrent(m_offSurface)) {
+        qCWarning(lcClientGL) << "GpuDecodeTarget: 工作线程 GL 上下文激活失败，回退 GUI 线程上传";
+        delete m_workerContext;
+        m_workerContext = nullptr;
+        return false;
+    }
     initializeOpenGLFunctions();
     m_workerContext->doneCurrent();
 
@@ -100,8 +112,8 @@ bool GpuDecodeTarget::ensureWorkerContext() {
 }
 
 void GpuDecodeTarget::cleanup() {
-    if (!m_workerContext || !m_offSurface) return;
     m_ready = false;
+    if (!m_workerContext || !m_offSurface) return;
 
     qCDebug(lcClientGL) << "GpuDecodeTarget::cleanup() — context thread:" << m_workerContext->thread()
                           << "current thread:" << QThread::currentThread();
@@ -227,9 +239,7 @@ GLsync GpuDecodeTarget::uploadPixels(const unsigned char* data,
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height,
                         GL_RGB, GL_UNSIGNED_BYTE, data);
 
-        // 使用当前上下文（Main GL context）创建 fence，而非 Worker context。
-        // uploadPixels() 从 paintGL 调用时，当前线程的 GL 上下文是 Main context，
-        // Worker context 未 makeCurrent，extraFunctions() 会触发断言。
+        // PBO 映射失败时，直接上传与 fence 创建都使用当前解码上下文。
         auto* ctx = QOpenGLContext::currentContext();
         auto* f = ctx ? ctx->extraFunctions() : nullptr;
         if (!f) return nullptr;

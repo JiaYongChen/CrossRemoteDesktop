@@ -539,7 +539,8 @@ add_rd_test(TARGET test_decodepipeline  NAME DecodePipelineRestartTest
         ../src/common/network/ProtocolImpl.cpp
         ../src/common/network/MessageCodec.cpp
     LIBRARIES Qt6::Core Qt6::Test Qt6::Gui Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets common_test_core LibJpegTurbo::turbojpeg $<$<BOOL:${WIN32}>:Cuda::cudart> $<$<BOOL:${WIN32}>:Cuda::nvjpeg>
-    TIMEOUT 30  LABELS unit client decode)
+    TIMEOUT 30  LABELS unit client decode
+    EXTRA_ENV ${_render_test_env})
 
 add_rd_test(TARGET test_connectionlifecycle  NAME ConnectionLifecycleTest
     SOURCES client/window/test_connectionlifecycle.cpp

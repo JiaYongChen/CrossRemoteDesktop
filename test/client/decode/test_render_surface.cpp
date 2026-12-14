@@ -149,6 +149,26 @@ private slots:
         frames.commitWrite(nextIndex);
         QCOMPARE(vp.paintOverColor(Qt::magenta, QPoint(80, 64)), QColor(Qt::yellow));
         QCOMPARE(vp.paintOverColor(Qt::green, QPoint(8, 64)), QColor(Qt::black));
+
+        if (!workerUpload) {
+            // CPU 回退后恢复共享纹理，再退回 CPU 时，必须使用最近一帧的来源。
+            remoteFrame.fill(Qt::red);
+            const int gpuIndex = frames.acquireWrite(slot);
+            QVERIFY(target->workerContext()->makeCurrent(target->offscreenSurface()));
+            slot->image = QImage();
+            slot->uploadFence = target->uploadPixels(remoteFrame.constBits(), 32, 64);
+            QVERIFY(slot->uploadFence);
+            target->workerContext()->doneCurrent();
+            frames.commitWrite(gpuIndex);
+            QCOMPARE(vp.paintOverColor(Qt::magenta, QPoint(80, 64)), QColor(Qt::red));
+
+            remoteFrame.fill(Qt::green);
+            const int cpuIndex = frames.acquireWrite(slot);
+            slot->image = remoteFrame;
+            slot->uploadFence = nullptr;
+            frames.commitWrite(cpuIndex);
+            QCOMPARE(vp.paintOverColor(Qt::magenta, QPoint(80, 64)), QColor(Qt::green));
+        }
     }
 
 private:
