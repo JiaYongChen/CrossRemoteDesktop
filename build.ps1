@@ -112,6 +112,7 @@ function Show-Help {
 说明:
   Visual Studio 默认使用 x64；可用 -cmake-argument '-A','ARM64' 显式选择架构。
   自动检测需要 Visual Studio Installer 自带的 vswhere 和已安装的 C++ 工具。
+  Qt 自动搜索各盘符的 Qt*、Program Files/Qt* 及用户目录，优先使用 -qt-root 指定的套件。
   缓存与所选工具链不兼容时，先检测可用工具链，再清理当前配置的 CMake 缓存并重新配置。
   -skip-configure 不执行缓存清理；缓存不兼容时请去掉该选项后重试。
   PowerShell 参数不区分大小写，旧的驼峰参数名继续兼容。

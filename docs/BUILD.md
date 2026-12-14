@@ -73,6 +73,8 @@ Windows 需要 CMake 3.21+。PowerShell 构建脚本使用 Visual Studio Install
 
 使用 **VS 2026 时需要 CMake 4.2+**，因为 `Visual Studio 18 2026` 生成器从该版本才开始提供（见 [CMake 官方说明](https://cmake.org/cmake/help/latest/generator/Visual%20Studio%2018%202026.html)）。如果已经安装 VS 2026，但 PATH 中仍是 CMake 3.x，需升级 CMake，并使用 `Get-Command cmake -All` 确认脚本实际调用的路径和 `cmake --version` 的版本。脚本会区分“缺少 C++20 工具链”和“已安装工具链，但 CMake 不支持其生成器”。
 
+Qt SDK 会自动从各盘符根目录、`Program Files`、`Program Files (x86)` 和用户目录下的 `Qt*` 目录查找，支持 `Qt/<版本>/<MSVC套件>` 和 `Qt<版本>/<MSVC套件>` 布局。例如 `D:/Qt/6.9.1/msvc2022_64`、`E:/Qt/6.9.1/msvc2022_64` 及 `E:/Program Files/Qt/6.9.1/msvc2022_64` 均可自动发现。搜索按目标架构筛选 MSVC 套件，并检查 `Qt6Config.cmake`；不会递归扫描整盘。显式 `-qt-root` / `CMAKE_PREFIX_PATH` 和 `Qt6_DIR`、`QTDIR` 环境提示优先于自动搜索结果，自定义布局仍可用 `-qt-root` 指定。
+
 ```powershell
 ./build.ps1
 ./build.ps1 -configuration Release -jobs 8
@@ -96,6 +98,7 @@ cmake --build build/debug --config Debug
 pwsh -NoProfile -File test/scripts/test_buildscript.ps1
 # 也支持 Windows PowerShell 5.1：
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File test/scripts/test_buildscript.ps1
+cmake -P test/scripts/test_windows_qt_discovery.cmake
 ```
 
 ### macOS

@@ -108,7 +108,7 @@ OpenSSL 使用公共头目录加平台头目录：项目目标应优先链接 `O
 
 ### CMake 模块结构
 
-`cmake/` 包含 11 个模块化 `.cmake` 文件。根 `CMakeLists.txt` 引入前 10 个，`test/CMakeLists.txt` 引入测试辅助模块：
+`cmake/` 包含 12 个模块化 `.cmake` 文件。根 `CMakeLists.txt` 引入平台与依赖模块，`SetupQt6.cmake` 在 Windows 引入 Qt 搜索辅助模块，`test/CMakeLists.txt` 引入测试辅助模块：
 
 ```
 cmake/
@@ -120,6 +120,7 @@ cmake/
 ├── SetupVaApi.cmake          # Linux VA-API（当前显式禁用）
 ├── PlatformDetect.cmake      # OS/架构自动识别
 ├── SetupQt6.cmake            # Qt6 路径搜索 + 架构验证
+├── FindWindowsQt.cmake       # Windows 各盘符常见 Qt SDK 目录搜索
 ├── FilterAppleOpenGL.cmake   # macOS AGL/OpenGL 过滤
 ├── DeployWindowsDlls.cmake   # Windows 运行时 DLL 部署
 └── TestHelpers.cmake         # 测试目录使用的 add_rd_test() 辅助函数
