@@ -114,6 +114,7 @@ QByteArray VersionExchange::encode() const {
     writePrefixedString(ds, appVersion, ProtocolConstants::MaxAppVersionLength);
     writePrefixedString(ds, clientName, ProtocolConstants::MaxHostnameLength);
     writePrefixedString(ds, clientOS, ProtocolConstants::MaxHostnameLength);
+    ds << quint8(viewOnly) << quint8(userInitiated);
     return bytes;
 }
 
@@ -123,7 +124,12 @@ bool VersionExchange::decode(const QByteArray& bytes) {
     appVersion = readPrefixedString(ds, ProtocolConstants::MaxAppVersionLength);
     clientName = readPrefixedString(ds, ProtocolConstants::MaxHostnameLength);
     clientOS = readPrefixedString(ds, ProtocolConstants::MaxHostnameLength);
-    return decodeFinished(ds);
+    quint8 view = 0, initiated = 0;
+    ds >> view >> initiated;
+    if (!decodeFinished(ds) || view > 1 || initiated > 1) return false;
+    viewOnly = view != 0;
+    userInitiated = initiated != 0;
+    return true;
 }
 
 // VersionExchangeResponse 序列化和反序列化实现

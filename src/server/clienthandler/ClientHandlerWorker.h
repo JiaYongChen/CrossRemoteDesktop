@@ -65,6 +65,7 @@ public:
     QString clientId() const;
     bool isConnected() const;
     bool isAuthenticated() const;
+    bool isViewOnly() const { return m_viewOnly.load(); }
 
     // 统计信息获取方法（线程安全）
     quint64 bytesReceived() const;
@@ -385,6 +386,7 @@ private:
     quint16 m_clientPort;                 ///< 客户端端口
     QString m_clientId;                   ///< 客户端ID
     bool m_isAuthenticated;               ///< 是否已认证
+    std::atomic<bool> m_viewOnly{true};
     bool m_versionExchangeProcessed = false;    ///< 版本交换是否已处理（幂等守卫：阻止重复版本交换重设 AuthHandler）
 
     // 认证（委托给 AuthHandler）

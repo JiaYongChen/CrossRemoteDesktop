@@ -3,6 +3,7 @@
 
 #include <QtCore/QStandardPaths>
 #include <QtCore/QTimer>
+#include <QtNetwork/QTcpSocket>
 
 #include "common/clipboard/ClipboardManager.h"
 #include "common/config/SettingsManager.h"
@@ -140,11 +141,15 @@ bool ServerService::start(quint16 port)
     if (!encryptedPwd.isEmpty() && !m_serverUsername.isEmpty()) {
         m_serverPassword = PasswordCrypto::decrypt(m_serverUsername, encryptedPwd);
         if (m_serverPassword.isEmpty()) {
-            qCWarning(lcServer) << "ServerService: 密码解密失败——认证已禁用！"
-                                << "加密数据可能已损坏，请重新设置密码";
+            qCCritical(lcServer) << "ServerService: 认证配置无效，拒绝启动";
+            m_state = State::Stopped;
+            return false;
         } else {
             qCInfo(lcServer) << "ServerService: 密码认证已启用，用户名:" << m_serverUsername;
         }
+    } else if (!encryptedPwd.isEmpty() || !m_serverUsername.isEmpty()) {
+        m_state = State::Stopped;
+        return false;
     } else {
         qCInfo(lcServer) << "ServerService: 无密码认证模式";
     }
@@ -296,6 +301,12 @@ void ServerService::onNewConnection(qintptr socketDescriptor)
     QString encryptedPwd = m_settingsManager->getString("Server/password");
     if (!encryptedPwd.isEmpty() && !username.isEmpty()) {
         password = PasswordCrypto::decrypt(username, encryptedPwd);
+    }
+    if ((!encryptedPwd.isEmpty() || !username.isEmpty()) && password.isEmpty()) {
+        QTcpSocket rejected;
+        if (rejected.setSocketDescriptor(socketDescriptor)) rejected.abort();
+        qCWarning(lcServer) << "认证配置无效，拒绝连接";
+        return;
     }
 
     auto session = std::make_unique<ServerSession>(socketDescriptor, cert, key,

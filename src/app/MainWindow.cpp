@@ -371,6 +371,15 @@ void MainWindow::newConnection() {
 
 
 void MainWindow::startServer() {
+#ifdef Q_OS_WIN
+    // 服务安装期间禁用用户态监听器，避免服务停机时回退到普通访问策略。
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\UltraDesktopService",
+                     L"ImagePath", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
+                     nullptr, nullptr, nullptr) == ERROR_SUCCESS) {
+        qCInfo(lcServer) << "UltraDesktopService owns the listener";
+        return;
+    }
+#endif
     if (m_serverService->isRunning()) {
         QMessageBox::information(this, tr("服务器状态"),
                                  tr("服务器已经在运行中。"));

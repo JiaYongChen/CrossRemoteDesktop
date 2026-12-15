@@ -466,6 +466,42 @@
 <context>
     <name>RemoteDesktopSession</name>
     <message>
+        <source>正在检查 Windows 会话…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>正在登录 Windows…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>正在解锁 Windows…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>其他用户正在使用此电脑，无法接管桌面。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>自动登录已暂停，请在受控电脑检查账户绑定。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>需要手动登录 Windows 或重新发起连接。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>控制台会话不可用，请检查远程桌面连接。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Windows 已登录，正在等待画面…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Windows 已登录，暂时无法获取桌面画面。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>认证失败</source>
         <translation type="unfinished"></translation>
     </message>

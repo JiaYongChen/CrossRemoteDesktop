@@ -470,6 +470,42 @@ Do not proceed unless you confirm the server was recently reinstalled.</translat
 <context>
     <name>RemoteDesktopSession</name>
     <message>
+        <source>正在检查 Windows 会话…</source>
+        <translation>Checking the Windows session…</translation>
+    </message>
+    <message>
+        <source>正在登录 Windows…</source>
+        <translation>Signing in to Windows…</translation>
+    </message>
+    <message>
+        <source>正在解锁 Windows…</source>
+        <translation>Unlocking Windows…</translation>
+    </message>
+    <message>
+        <source>其他用户正在使用此电脑，无法接管桌面。</source>
+        <translation>Another user is using this computer. Their desktop is unavailable.</translation>
+    </message>
+    <message>
+        <source>自动登录已暂停，请在受控电脑检查账户绑定。</source>
+        <translation>Automatic sign-in is paused. Check the account binding on the remote PC.</translation>
+    </message>
+    <message>
+        <source>需要手动登录 Windows 或重新发起连接。</source>
+        <translation>Sign in to Windows manually or start a new connection.</translation>
+    </message>
+    <message>
+        <source>控制台会话不可用，请检查远程桌面连接。</source>
+        <translation>The console session is unavailable. Check for a Remote Desktop connection.</translation>
+    </message>
+    <message>
+        <source>Windows 已登录，正在等待画面…</source>
+        <translation>Signed in to Windows. Waiting for the desktop…</translation>
+    </message>
+    <message>
+        <source>Windows 已登录，暂时无法获取桌面画面。</source>
+        <translation>Signed in to Windows. The desktop image is temporarily unavailable.</translation>
+    </message>
+    <message>
         <source>认证失败</source>
         <translation>Authentication Failed</translation>
     </message>

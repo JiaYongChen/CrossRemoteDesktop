@@ -43,6 +43,7 @@ public:
 
     // 连接状态
     bool isConnected() const;
+    [[nodiscard]] bool isPaired() const { return m_pairPin.size() == 32; }
 
     /// 获取对端证书（TLS 握手完成后有效；未加密或握手失败返回 null）
     QSslCertificate peerCertificate() const;
@@ -82,6 +83,7 @@ private:
     // 网络
     QSslSocket* m_socket;
     QByteArray m_receiveBuffer;
+    QByteArray m_pairPin;
     std::optional<QSslCertificate> m_savedCert;   ///< 受信服务端证书（注入后以 VerifyPeer 验证）
 
     // 连接状态（原子变量，跨线程安全读取）

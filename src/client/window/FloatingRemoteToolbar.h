@@ -19,6 +19,7 @@ public:
 
     /// 同步仅查看按钮图标
     void setViewOnly(bool viewOnly);
+    void restrictToViewing() { m_toggleViewOnlyBtn->setEnabled(false); }
 
     void showAnimated();
     void hideAnimated();

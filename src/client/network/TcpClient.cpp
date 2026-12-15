@@ -11,6 +11,9 @@
 #include "common/config/NetworkConstants.h"
 #include "common/error/RdError.h"
 #include "common/logging/LoggingCategories.h"
+#ifdef Q_OS_WIN
+#include "common/platform/DeviceIdentity.h"
+#endif
 
 TcpClient::TcpClient(QObject* parent)
     : QObject(parent)
@@ -76,9 +79,31 @@ void TcpClient::connectToHost(const QString& hostName, quint16 port) {
 
     m_isConnected.store(false, std::memory_order_release);
 
+#ifdef Q_OS_WIN
+    // 只向已在本机配对的服务端出示设备证书。
+    QSslConfiguration clientConfig = QSslConfiguration::defaultConfiguration();
+    clientConfig.setProtocol(QSsl::TlsV1_2OrLater);
+    m_pairPin = Unattended::serverPin(hostName, port);
+    if (!m_pairPin.isEmpty()) {
+        QSslCertificate device;
+        QSslKey privateKey;
+        if (m_pairPin.size() != 32 || !Unattended::loadIdentity(device, privateKey)) {
+            emit errorOccurred(RdError(ErrorCode::NetworkTlsError,
+                QStringLiteral("UltraDesktop device identity unavailable"), "TcpClient"));
+            return;
+        }
+        clientConfig.setLocalCertificate(device);
+        clientConfig.setPrivateKey(privateKey);
+        clientConfig.setSslOption(QSsl::SslOptionDisableSessionSharing, true);
+    }
+    m_socket->setSslConfiguration(clientConfig);
+#endif
+
     // 已注入受信证书 → 以其为 CA 执行 VerifyPeer 服务端身份验证
     // 未注入（首次连接/测试场景）→ 维持 VerifyNone，由上层完成 TOFU 后注入证书再重连
-    if ( m_savedCert.has_value() ) {
+    if (!m_pairPin.isEmpty()) {
+        m_socket->setPeerVerifyMode(QSslSocket::VerifyPeer);
+    } else if ( m_savedCert.has_value() ) {
         QSslConfiguration sslConfig = m_socket->sslConfiguration();
         sslConfig.addCaCertificate(m_savedCert.value());
         sslConfig.setPeerVerifyMode(QSslSocket::VerifyPeer);
@@ -157,6 +182,15 @@ void TcpClient::sendMessage(MessageType type, const IMessageCodec& message) {
 }
 
 void TcpClient::onEncrypted() {
+    const auto peer = m_socket->peerCertificate();
+    if (!m_pairPin.isEmpty() && (peer.isNull() || peer.digest(QCryptographicHash::Sha256) != m_pairPin
+        || peer.expiryDate() < QDateTime::currentDateTimeUtc()
+        || peer.effectiveDate() > QDateTime::currentDateTimeUtc())) {
+        m_socket->abort();
+        emit errorOccurred(RdError(ErrorCode::NetworkTlsError,
+            QStringLiteral("UltraDesktop paired server certificate mismatch"), "TcpClient"));
+        return;
+    }
     qCInfo(lcClient) << "TcpClient::onEncrypted - TLS handshake completed successfully";
 
     m_isConnected.store(true, std::memory_order_release);
@@ -183,6 +217,16 @@ void TcpClient::configureSsl() {
 }
 
 void TcpClient::onSslErrors(const QList<QSslError>& errors) {
+    if (!m_pairPin.isEmpty()) {
+        if (m_socket->peerCertificate().digest(QCryptographicHash::Sha256) != m_pairPin) return;
+        for (const auto& error : errors)
+            if (error.error() != QSslError::HostNameMismatch
+                && error.error() != QSslError::CertificateUntrusted
+                && error.error() != QSslError::SelfSignedCertificate
+                && error.error() != QSslError::SelfSignedCertificateInChain) return;
+        m_socket->ignoreSslErrors(errors);
+        return;
+    }
     // 证书链验证失败一律视为致命错误（防 MITM 攻击）。
     // 提前上报后再忽略：抑制 Qt 随后自动生成的 SslHandshakeFailedError
     QStringList errorStrings;

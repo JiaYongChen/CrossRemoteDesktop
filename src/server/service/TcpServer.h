@@ -21,6 +21,11 @@ public:
     void stopServer();
     void stopServer(bool synchronous);
     bool isRunning() const;
+    [[nodiscard]] bool generateSelfSignedCertificate();
+    void setIdentity(const QSslCertificate& cert, const QSslKey& key) {
+        m_sslCertificate = cert;
+        m_sslPrivateKey = key;
+    }
 
     // 服务器信息
     quint16 serverPort() const;
@@ -39,7 +44,6 @@ protected:
     void incomingConnection(qintptr socketDescriptor) override;
 
 private:
-    bool generateSelfSignedCertificate();
 
     // 服务器状态
     bool m_isRunning;

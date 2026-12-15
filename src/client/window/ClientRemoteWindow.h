@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QtCore/QString>
+#include <QtWidgets/QLabel>
 #include <QtWidgets/QWidget>
 
 class ClipboardManager;
@@ -35,6 +36,8 @@ public:
 
     // View-only mode (delegates to overlay + ConnectionLifecycle)
     void setViewOnly(bool enabled);
+    void restrictToViewing();
+    void setDesktopStatus(const QString& text);
 
     /// 运行时切换仅查看模式（供全屏工具栏调用）
     void toggleViewOnly();
@@ -91,6 +94,8 @@ private:
 
     // View-only overlay (icon + text container)
     QWidget* m_viewOnlyOverlay = nullptr;
+    QLabel* m_status = nullptr;
+    bool m_restricted = false;
 
     // GL texture viewport — sole render surface, fills entire widget
     GLTextureViewport* m_glViewport = nullptr;

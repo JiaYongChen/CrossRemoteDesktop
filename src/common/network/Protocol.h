@@ -26,6 +26,8 @@ enum class MessageType : quint32 {
     AUTHENTICATION_RESPONSE     = 0x0004,
     ENCODE_PREFS                = 0x0005,   // 编码偏好（编码参数）单向通知：客户端 → 服务端
 
+    DESKTOP_STATE               = 0x0006,
+
     // 屏幕数据 (0x10xx)
     SCREEN_DATA             = 0x1001,
     CURSOR_SHAPE            = 0x1002,
@@ -113,11 +115,18 @@ struct BaseMessage : public IMessageCodec {
     [[nodiscard]] bool decode(const QByteArray& dataBuffer);
 };
 
-// 版本交换请求数据（身份/应用版本，不含协商参数）
+enum class DesktopState : quint8 {
+    Waiting, SigningIn, Unlocking, Manual, OtherUser, CaptureUnavailable,
+    Ready, BindingInvalid, SessionUnavailable, CaptureStarting
+};
+
+// 连接意图只能缩小权限，授权来自服务端。
 struct VersionExchange : public IMessageCodec {
     QString appVersion;   // 应用版本（"x.y.z"，服务端校验与本机完全相等）
     QString clientName;
     QString clientOS;
+    bool viewOnly = false;
+    bool userInitiated = false;
 
     // 将当前结构体序列化为QByteArray（小端）
     [[nodiscard]] QByteArray encode() const;

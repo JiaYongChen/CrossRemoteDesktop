@@ -104,6 +104,21 @@ private slots:
 
     // ── VersionExchange（身份/应用版本/OS）──
     void versionExchange_roundtrip() {
+        for (bool view : {false, true}) {
+            for (bool active : {false, true}) {
+                VersionExchange hello;
+                hello.viewOnly = view;
+                hello.userInitiated = active;
+                auto encoded = hello.encode();
+                VersionExchange received;
+                QVERIFY(received.decode(encoded));
+                QCOMPARE(received.viewOnly, view);
+                QCOMPARE(received.userInitiated, active);
+                QVERIFY(!received.decode(encoded.chopped(1)));
+                encoded[encoded.size() - 2] = 2;
+                QVERIFY(!received.decode(encoded));
+            }
+        }
         VersionExchange src;
         src.appVersion = QStringLiteral("1.0.0");
         src.clientName = QStringLiteral("UltraDesktop Client");

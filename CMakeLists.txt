@@ -8,7 +8,7 @@ if((CMAKE_HOST_APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         "Minimum macOS deployment target")
 endif()
 
-project(CrossRemoteDesktop VERSION 2.0.5 LANGUAGES CXX C)
+project(CrossRemoteDesktop VERSION 3.0.0 LANGUAGES CXX C)
 
 # Objective-C++ 仅供 macOS 平台实现使用，Linux/Windows 不要求该编译器。
 if(APPLE)
@@ -186,7 +186,8 @@ endif()
 
 # ── Windows: D3D11 + DXGI + 子系统 + DLL 部署 ──
 if(WIN32)
-    target_link_libraries(CrossRemoteDesktop PRIVATE d3d11.lib dxgi.lib dwmapi.lib gdi32.lib user32.lib wtsapi32.lib)
+    target_link_libraries(CrossRemoteDesktop PRIVATE d3d11.lib dxgi.lib dwmapi.lib gdi32.lib user32.lib wtsapi32.lib crypt32 advapi32)
+    add_subdirectory(windows/unattended)
     target_link_options(CrossRemoteDesktop PRIVATE
         $<$<AND:$<CONFIG:Debug>,$<CXX_COMPILER_ID:MSVC>>:/SUBSYSTEM:CONSOLE>
     )

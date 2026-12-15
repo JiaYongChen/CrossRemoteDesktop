@@ -230,7 +230,7 @@ bool ServerSession::isAuthenticated() const {
 }
 
 void ServerSession::sendClipboardData(const QByteArray& encodedMessage) {
-    if (m_shuttingDown || !m_clientHandler) return;
+    if (m_shuttingDown || !m_clientHandler || m_clientHandler->isViewOnly()) return;
     QMetaObject::invokeMethod(m_clientHandler,
                               &ClientHandlerWorker::sendEncodedMessage,
                               Qt::QueuedConnection,
@@ -239,7 +239,7 @@ void ServerSession::sendClipboardData(const QByteArray& encodedMessage) {
 
 void ServerSession::sendEncodedFileMessage(MessageType type, const QByteArray& encoded) {
     Q_UNUSED(type);
-    if (m_shuttingDown || !m_clientHandler) return;
+    if (m_shuttingDown || !m_clientHandler || m_clientHandler->isViewOnly()) return;
     QMetaObject::invokeMethod(m_clientHandler,
                               &ClientHandlerWorker::sendEncodedMessage,
                               Qt::QueuedConnection,

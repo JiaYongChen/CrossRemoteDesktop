@@ -350,6 +350,7 @@ void SettingsDialog::saveAuthConfig()
 {
 	const QString username = ui->usernameEdit->text().trimmed();
 	const QString password = ui->passwordEdit->text();
+	if (username.isEmpty() != password.isEmpty()) return;
 
 	if (username.isEmpty()) {
 		// 用户名为空 → 完全禁用认证
@@ -357,15 +358,14 @@ void SettingsDialog::saveAuthConfig()
 		m_settings->remove("Server/password");
 		m_cachedPassword.clear();
 	} else {
-		m_settings->setString("Server/username", username);
-		if (password.isEmpty()) {
-			m_settings->remove("Server/password");
-			m_cachedPassword.clear();
-		} else {
-			const QString encrypted = PasswordCrypto::encrypt(username, password);
-			m_settings->setString("Server/password", encrypted);
-			m_cachedPassword = password;
+		const QString encrypted = PasswordCrypto::encrypt(username, password);
+		if (encrypted.isEmpty()) {
+			qCCritical(lcUISettingsDialog) << "无法保存认证配置";
+			return;
 		}
+		m_settings->setString("Server/username", username);
+		m_settings->setString("Server/password", encrypted);
+		m_cachedPassword = password;
 	}
 
 	qCDebug(lcUISettingsDialog) << "SettingsDialog: auth config saved";

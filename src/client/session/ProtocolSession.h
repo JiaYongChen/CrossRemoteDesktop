@@ -56,6 +56,7 @@ public slots:
     void disconnectFromHost();
 
 signals:
+    void desktopStateChanged(DesktopState state, bool viewOnly);
     // → CursorManager (Main 线程，直接连接)
     void cursorUpdated(const CursorMessage& msg);
     void remoteScreenSizeChanged(QSize sz);

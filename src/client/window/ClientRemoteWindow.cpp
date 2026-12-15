@@ -103,7 +103,33 @@ void ClientRemoteWindow::changeEvent(QEvent* event) {
     QWidget::changeEvent(event);
 }
 
+void ClientRemoteWindow::restrictToViewing() {
+    m_restricted = true;
+    m_floatingToolbar->restrictToViewing();
+    setInputEnabled(false);
+    setViewOnly(true);
+    if (m_clipboardManager) m_clipboardManager->setEnabled(false);
+}
+
+void ClientRemoteWindow::setDesktopStatus(const QString& text) {
+    if (!m_status) {
+        m_status = new QLabel(this);
+        m_status->setAlignment(Qt::AlignCenter);
+        m_status->setTextFormat(Qt::PlainText);
+        m_status->setStyleSheet("background: #181818; color: #eeeeee; font-size: 16px;");
+        m_status->setWordWrap(true);
+        m_status->setAttribute(Qt::WA_TransparentForMouseEvents);
+    }
+    m_status->setGeometry(rect());
+    m_status->setText(text);
+    m_status->setVisible(!text.isEmpty());
+    m_status->raise();
+    m_viewOnlyOverlay->raise();
+    m_floatingToolbar->raise();
+}
+
 void ClientRemoteWindow::toggleViewOnly() {
+    if (m_restricted) return;
     bool currentlyViewOnly = !isInputEnabled();
     bool newViewOnly = !currentlyViewOnly;
     setInputEnabled(!newViewOnly);
@@ -120,7 +146,7 @@ void ClientRemoteWindow::toggleViewOnly() {
 
 void ClientRemoteWindow::setInputEnabled(bool enabled) {
     if (m_inputForwarder) {
-        m_inputForwarder->setEnabled(enabled);
+        m_inputForwarder->setEnabled(enabled && !m_restricted);
     }
 }
 
@@ -243,6 +269,7 @@ void ClientRemoteWindow::repositionToolbar() {
 
 void ClientRemoteWindow::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
+    if (m_status) m_status->setGeometry(rect());
 
     if (m_glViewport) {
         m_glViewport->setGeometry(rect());

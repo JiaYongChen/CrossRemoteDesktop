@@ -106,6 +106,9 @@ qt_add_library(common_test_core STATIC
     ../src/common/crypto/PasswordCrypto.cpp
 )
 target_link_libraries(common_test_core PUBLIC Qt6::Core OpenSSL::SSL OpenSSL::Crypto)
+if(WIN32)
+    target_link_libraries(common_test_core PUBLIC crypt32)
+endif()
 
 qt_add_library(threading_test_core STATIC
     ../src/common/threading/Worker.cpp
@@ -348,6 +351,21 @@ add_rd_test(TARGET test_clienthandlerworker  NAME ClientHandlerWorkerTest
     TIMEOUT 60  LABELS unit server worker network)
 
 # unit / server auth
+if(WIN32)
+    add_rd_test(TARGET test_unattended NAME UnattendedTest
+        SOURCES ../windows/unattended/test_unattended.cpp
+        EXTRA_SOURCES
+            ../src/client/network/ConnectionManager.cpp
+            ../src/client/network/TcpClient.cpp
+            ../src/client/network/ServerTrustStore.cpp
+        LIBRARIES Qt6::Core Qt6::Network Qt6::Test ud_tls
+        TIMEOUT 90 LABELS integration server auth)
+    add_dependencies(test_unattended UltraDesktopCredentialProvider)
+    target_compile_definitions(test_unattended PRIVATE UD_TEST_IDENTITY
+        UD_PROVIDER_PATH="$<TARGET_FILE:UltraDesktopCredentialProvider>")
+    target_link_libraries(test_unattended PRIVATE ole32 uuid)
+endif()
+
 add_rd_test(TARGET test_authhandler  NAME AuthHandlerTest
     SOURCES server/clienthandler/test_authhandler.cpp
     EXTRA_SOURCES ../src/server/clienthandler/AuthHandler.cpp

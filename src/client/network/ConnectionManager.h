@@ -45,10 +45,12 @@ public:
 
     // 状态查询
     virtual bool isConnected() const;
+    [[nodiscard]] bool isPaired() const;
     virtual bool isAuthenticated() const;
 
     /// 预设认证凭证（在 connectToHost 前调用），不触发认证流程
     void setCredentials(const QString& username, const QString& password);
+    void setViewOnly(bool value) { m_viewOnly = value; }
 
     /// 更新凭据（用于认证失败后重试，跨线程安全）
     Q_INVOKABLE void updateCredentials(const QString& username, const QString& password);
@@ -150,6 +152,8 @@ private:
     /// onTcpDisconnected 消费后清零。connectToHost 在 abort 后二次清零。
     /// 不持久化——不会被 onTcpError/onConnectionTimeout 读取或修改。
     bool m_userInitiatedDisconnect = false;
+    bool m_viewOnly = false;
+    bool m_userInitiated = false;
 
     /// 会话认证状态：认证成功后置 true，断连自动复位。仅服务于 isAuthenticated() 查询
     bool m_authenticated = false;

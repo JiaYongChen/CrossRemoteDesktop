@@ -1,6 +1,7 @@
 #include <QtCore/QCoreApplication>
 #include <QtTest/QtTest>
 #include <QtWidgets/QApplication>
+#include <QtWidgets/QLabel>
 #include <QtWidgets/QWidget>
 #include <QtGui/QPainter>
 #include <QtGui/QPixmap>
@@ -30,6 +31,22 @@ private slots:
 
     void testDefaultWindowSize();
     void testWindowTitleUpdate();
+    void testRestrictedDesktopState() {
+        m_window->restrictToViewing();
+        m_window->setInputEnabled(true);
+        QVERIFY(!m_window->isInputEnabled());
+        const auto text = QStringLiteral("Waiting for Windows");
+        m_window->setDesktopStatus(text);
+        QLabel* status = nullptr;
+        for (auto* label : m_window->findChildren<QLabel*>()) {
+            if (label->text() == text) status = label;
+        }
+        QVERIFY(status && !status->isHidden());
+        QCOMPARE(status->geometry(), m_window->rect());
+        m_window->setDesktopStatus(QString());
+        QVERIFY(status->isHidden());
+        QVERIFY(!m_window->isInputEnabled());
+    }
 
 private:
     QApplication *m_app = nullptr;

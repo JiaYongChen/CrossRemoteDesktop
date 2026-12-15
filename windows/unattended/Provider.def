@@ -1,0 +1,4 @@
+LIBRARY UltraDesktopCredentialProvider
+EXPORTS
+    DllGetClassObject PRIVATE
+    DllCanUnloadNow PRIVATE

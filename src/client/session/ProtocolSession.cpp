@@ -50,6 +50,11 @@ bool ProtocolSession::isConnected() const {
 
 void ProtocolSession::onMessageReceived(MessageType type, const QByteArray& data) {
     switch (type) {
+        case MessageType::DESKTOP_STATE:
+            if (m_connectionManager && m_connectionManager->isAuthenticated() && data.size() == 2
+                && quint8(data[0]) <= quint8(DesktopState::CaptureStarting) && quint8(data[1]) <= 1)
+                emit desktopStateChanged(static_cast<DesktopState>(quint8(data[0])), data[1] != 0);
+            break;
         case MessageType::SCREEN_DATA:
             if (m_connectionManager && m_connectionManager->isConnected()) {
                 handleScreenData(data);

@@ -653,6 +653,10 @@ void ClientHandlerWorker::checkHeartbeat() {
 }
 
 void ClientHandlerWorker::processMessage(const MessageHeader& header, const QByteArray& payload) {
+    if (isViewOnly() && header.type != MessageType::VERSION_EXCHANGE
+        && header.type != MessageType::AUTHENTICATION_REQUEST
+        && header.type != MessageType::HEARTBEAT_RESPONSE
+        && header.type != MessageType::ENCODE_PREFS) return;
     switch ( header.type ) {
         case MessageType::VERSION_EXCHANGE:
             handleVersionExchange(payload);
@@ -734,6 +738,7 @@ void ClientHandlerWorker::handleVersionExchange(const QByteArray& data) {
         return;
     }
     m_versionExchangeProcessed = true;
+    m_viewOnly = request.viewOnly;
 
     // 同步配置认证（无密码直通 / 有密码惰性 PBKDF2 派生）后下发版本交换响应。
     // 派生在本线程阻塞 ~1.7s：每连接独立线程，且版本交换期间客户端等待响应、

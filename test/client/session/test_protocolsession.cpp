@@ -39,6 +39,29 @@ class TestProtocolSession : public QObject {
     Q_OBJECT
 
 private slots:
+    void desktopState_requiresAuthenticationAndValidPayload() {
+        MockConnectionManager mock;
+        ProtocolSession session(&mock, nullptr);
+        int events = 0;
+        connect(&session, &ProtocolSession::desktopStateChanged, this,
+                [&](DesktopState state, bool readOnly) {
+            QCOMPARE(state, DesktopState::Unlocking);
+            QVERIFY(readOnly);
+            ++events;
+        });
+        QByteArray bytes(2, char(1));
+        bytes[0] = static_cast<char>(DesktopState::Unlocking);
+        mock.injectMessage(MessageType::DESKTOP_STATE, bytes);
+        mock.mockAuthenticated = true;
+        mock.injectMessage(MessageType::DESKTOP_STATE, bytes.left(1));
+        mock.injectMessage(MessageType::DESKTOP_STATE, bytes + 'x');
+        mock.injectMessage(MessageType::DESKTOP_STATE, QByteArray::fromHex("ff01"));
+        mock.injectMessage(MessageType::DESKTOP_STATE, QByteArray::fromHex("0102"));
+        QCOMPARE(events, 0);
+        mock.injectMessage(MessageType::DESKTOP_STATE, bytes);
+        QCOMPARE(events, 1);
+    }
+
     /// 会话未激活时输入事件不得发送到网络层
     void inactiveSession_dropsInputEvents() {
         MockConnectionManager mock;

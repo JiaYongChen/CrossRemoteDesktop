@@ -57,6 +57,7 @@ RemoteDesktopSession::~RemoteDesktopSession() {
 void RemoteDesktopSession::createNetworkComponents() {
     // ConnectionManager 构造函数内部创建 TcpClient（Qt 父子关系）
     m_connectionManager = new ConnectionManager(this, m_settings);
+    m_connectionManager->setViewOnly(m_params.viewOnly);
 
     // ── 预设认证凭证（在 connectToHost 前，handleHandshakeResponse 会自动使用）──
     m_connectionManager->setCredentials(m_params.username, m_params.password);
@@ -167,6 +168,7 @@ void RemoteDesktopSession::createWindow() {
 
     // 仅查看模式 → 叠加层角标 + 标题后缀
     m_window->setViewOnly(m_params.viewOnly);
+    if (m_params.viewOnly) m_window->restrictToViewing();
 
     // 剪贴板共享标志（供 toggleViewOnly 恢复时使用）
     m_window->setShareClipboard(m_params.shareClipboard);
@@ -190,6 +192,25 @@ void RemoteDesktopSession::createWindow() {
 
 void RemoteDesktopSession::wireSignals() {
     ConnectionLifecycle* lifecycle = m_window->connectionLifecycle();
+    connect(m_protocolSession, &ProtocolSession::desktopStateChanged, m_window,
+            [this](DesktopState state, bool viewOnly) {
+        if (!m_window) return;
+        if (viewOnly) m_window->restrictToViewing();
+        QString status;
+        switch (state) {
+        case DesktopState::Waiting: status = tr("正在检查 Windows 会话…"); break;
+        case DesktopState::SigningIn: status = tr("正在登录 Windows…"); break;
+        case DesktopState::Unlocking: status = tr("正在解锁 Windows…"); break;
+        case DesktopState::OtherUser: status = tr("其他用户正在使用此电脑，无法接管桌面。"); break;
+        case DesktopState::BindingInvalid: status = tr("自动登录已暂停，请在受控电脑检查账户绑定。"); break;
+        case DesktopState::Manual: status = tr("需要手动登录 Windows 或重新发起连接。"); break;
+        case DesktopState::SessionUnavailable: status = tr("控制台会话不可用，请检查远程桌面连接。"); break;
+        case DesktopState::CaptureStarting: status = tr("Windows 已登录，正在等待画面…"); break;
+        case DesktopState::CaptureUnavailable: status = tr("Windows 已登录，暂时无法获取桌面画面。"); break;
+        case DesktopState::Ready: break;
+        }
+        m_window->setDesktopStatus(status);
+    });
 
     // 窗口销毁时置空裸指针：session 存活至 deleteLater 期间若迟到事件，
     // 其 lambda 中 m_window 访问不悬垂
@@ -211,7 +232,12 @@ void RemoteDesktopSession::wireSignals() {
                 if ( !m_window ) return;
                 m_protocolSession->startSession();
                 if (ClipboardManager* clipboardMgr = m_window->findChild<ClipboardManager*>()) {
-                    clipboardMgr->resync();
+                    if (m_connectionManager->isPaired()) {
+                        m_window->setShareClipboard(false);
+                        clipboardMgr->setEnabled(false);
+                    } else if (clipboardMgr->isEnabled()) {
+                        clipboardMgr->resync();
+                    }
                 }
                 emit authenticated(m_connectionId, m_connectionManager->username(),
                                    m_connectionManager->password());

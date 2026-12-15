@@ -77,6 +77,7 @@ void ConnectionManager::connectToHost(const QString& host, int port) {
     m_authenticated = false;
 
     emit connecting();
+    m_userInitiated = true;
     startConnection(host, port);
 }
 
@@ -193,7 +194,7 @@ void ConnectionManager::onTcpConnected() {
 
     // TOFU 首连证书记录：VerifyNone 成功时 TcpClient 持有对端证书，
     // 但尚未注入 CA → 记录后下次经 VerifyPeer 自动验证
-    if ( m_trustStore && m_tcpClient ) {
+    if ( m_trustStore && m_tcpClient && !isPaired() ) {
         const QSslCertificate peerCert = m_tcpClient->peerCertificate();
         if ( !peerCert.isNull() && !m_trustStore->storedCertificate(
                  ServerTrustStore::endpointFor(m_currentHost, static_cast<quint16>(m_currentPort)) ) ) {
@@ -278,6 +279,7 @@ void ConnectionManager::onConnectionTimeout() {
 }
 
 void ConnectionManager::onReconnectTimer() {
+    m_userInitiated = false;
     if ( m_currentHost.isEmpty() || m_currentPort <= 0 ) {
         return;
     }
@@ -317,6 +319,10 @@ bool ConnectionManager::mayProcessServerMessages() const {
 }
 
 void ConnectionManager::onTcpMessageReceived(MessageType type, const QByteArray& payload) {
+    if (isPaired() && type != MessageType::VERSION_EXCHANGE_RESPONSE
+        && type != MessageType::AUTHENTICATION_RESPONSE
+        && !(m_authenticated && (type == MessageType::DESKTOP_STATE || type == MessageType::SCREEN_DATA)))
+        return;
     // 管道就绪守卫：仅在 TCP+TLS 已建立时处理 RDCP 消息
     if ( !mayProcessServerMessages() ) {
         qCDebug(lcClient) << "onTcpMessageReceived: 忽略消息（管道未就绪），type:" << static_cast<int>(type);
@@ -449,6 +455,9 @@ void ConnectionManager::sendVersionExchange() {
     request.appVersion = QCoreApplication::applicationVersion();
     request.clientName = QStringLiteral("UltraDesktop Client");
     request.clientOS = getClientOS();
+    request.viewOnly = m_viewOnly;
+    request.userInitiated = m_userInitiated;
+    m_userInitiated = false;
     m_tcpClient->sendMessage(MessageType::VERSION_EXCHANGE, request);
 }
 
@@ -478,7 +487,13 @@ QString ConnectionManager::getClientOS() {
 #endif
 }
 
+bool ConnectionManager::isPaired() const {
+    return m_tcpClient && m_tcpClient->isPaired();
+}
+
 void ConnectionManager::sendMessage(MessageType type, const IMessageCodec& message) {
+    if (isPaired() && type != MessageType::MOUSE_EVENT && type != MessageType::KEYBOARD_EVENT)
+        return;
     if ( m_tcpClient ) {
         m_tcpClient->sendMessage(type, message);
     }
