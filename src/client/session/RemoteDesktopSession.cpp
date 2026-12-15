@@ -27,6 +27,9 @@
 #include "common/logging/LoggingCategories.h"
 #include "common/network/Protocol.h"
 #include "core/transfer/FileTransferManager.h"
+#ifdef Q_OS_WIN
+#include "WindowsLogin.h"
+#endif
 
 RemoteDesktopSession::RemoteDesktopSession(const ConnectionParams& params,
                                            const QString& connectionId,
@@ -191,6 +194,9 @@ void RemoteDesktopSession::createWindow() {
 }
 
 void RemoteDesktopSession::wireSignals() {
+#ifdef Q_OS_WIN
+    new WindowsLogin(m_connectionManager, m_window, m_params.host, static_cast<quint16>(m_params.port));
+#endif
     ConnectionLifecycle* lifecycle = m_window->connectionLifecycle();
     connect(m_protocolSession, &ProtocolSession::desktopStateChanged, m_window,
             [this](DesktopState state, bool viewOnly) {
@@ -202,7 +208,7 @@ void RemoteDesktopSession::wireSignals() {
         case DesktopState::SigningIn: status = tr("正在登录 Windows…"); break;
         case DesktopState::Unlocking: status = tr("正在解锁 Windows…"); break;
         case DesktopState::OtherUser: status = tr("其他用户正在使用此电脑，无法接管桌面。"); break;
-        case DesktopState::BindingInvalid: status = tr("自动登录已暂停，请在受控电脑检查账户绑定。"); break;
+        case DesktopState::LoginFailed: status = tr("Windows 登录未完成，请检查凭据后重新连接。"); break;
         case DesktopState::Manual: status = tr("需要手动登录 Windows 或重新发起连接。"); break;
         case DesktopState::SessionUnavailable: status = tr("控制台会话不可用，请检查远程桌面连接。"); break;
         case DesktopState::CaptureStarting: status = tr("Windows 已登录，正在等待画面…"); break;

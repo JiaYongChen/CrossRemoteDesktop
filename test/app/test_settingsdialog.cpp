@@ -62,6 +62,22 @@ private slots:
         m_tempFile = nullptr;
     }
 
+#ifdef Q_OS_WIN
+    void unattended_defaultsAndPersistence()
+    {
+        auto* box = m_dlg->findChild<QCheckBox*>("unattendedCheckBox");
+        QVERIFY(box && box->isChecked());
+        QSignalSpy spy(m_dlg, &SettingsDialog::unattendedChanged);
+        box->setChecked(false);
+        QCOMPARE(spy.count(), 1);
+        QVERIFY(!m_settings->getBool("Server/unattended", true));
+        SettingsDialog reloaded(m_settings, m_autoStart);
+        QVERIFY(!reloaded.findChild<QCheckBox*>("unattendedCheckBox")->isChecked());
+        m_dlg->setUnattendedChecked(true);
+        QCOMPARE(spy.count(), 1);
+    }
+#endif
+
     void portChange_persistsToSettings()
     {
         auto* portSpin = m_dlg->findChild<QSpinBox*>("listenPortSpinBox");

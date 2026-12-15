@@ -20,8 +20,6 @@ add_library(ud_tls STATIC
 target_link_libraries(ud_tls PUBLIC ud_wire Qt6::Network OpenSSL::SSL OpenSSL::Crypto crypt32 advapi32)
 set_target_properties(ud_tls PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/lib")
 
-add_executable(UltraDesktopAccess Access.cpp)
-target_link_libraries(UltraDesktopAccess PRIVATE ud_tls)
 
 add_executable(UltraDesktopAgent Agent.cpp
     ${root}/server/capture/windows/WindowsDesktopCapture.cpp
@@ -41,4 +39,11 @@ set_property(TARGET UltraDesktopCredentialProvider PROPERTY MSVC_RUNTIME_LIBRARY
 add_executable(UltraDesktopService Service.cpp Vault.cpp)
 target_compile_definitions(UltraDesktopService PRIVATE APP_VERSION_STR="${PROJECT_VERSION}")
 target_link_libraries(UltraDesktopService PRIVATE ud_tls wtsapi32 userenv netapi32)
-add_dependencies(CrossRemoteDesktop UltraDesktopAccess UltraDesktopAgent UltraDesktopService UltraDesktopCredentialProvider)
+add_dependencies(CrossRemoteDesktop UltraDesktopAgent UltraDesktopService UltraDesktopCredentialProvider)
+add_custom_target(ud_unattended_script
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:UltraDesktopService>"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/Manage-Unattended.ps1"
+        "$<TARGET_FILE_DIR:UltraDesktopService>/Manage-Unattended.ps1"
+    VERBATIM)
+add_dependencies(UltraDesktopService ud_unattended_script)

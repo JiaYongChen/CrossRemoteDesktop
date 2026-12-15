@@ -4,18 +4,22 @@
 
 namespace Unattended {
 
-struct Binding {
-    Request data;
-    wchar_t sid[192]{};
-    bool enabled = false;
-    bool suspended = false;
+// 仅保存 UltraDesktop 的通信配置和授权设备。Windows 登录凭据不属于持久化格式。
+struct AccessSettings {
+    DWORD version = ProtocolVersion;
+    Mode mode{};
+    DWORD port{};
+    wchar_t appUser[129]{};
+    Secret appSecret;
+    BYTE device[32]{};
+    // 仅限制已解锁桌面的共享范围。登录目标由每次连接提供。
+    BYTE desktopGrant[32]{};
+    bool viewOnly = false;
 };
 
-// 仅服务进程调用，整条绑定记录作为单个 DPAPI 密文原子更新。
-[[nodiscard]] DWORD saveBinding(const Binding& value);
-[[nodiscard]] DWORD readBinding(Binding& value);
-[[nodiscard]] DWORD deleteBinding();
-[[nodiscard]] DWORD verifyAccount(const Request& request, Binding& value);
-[[nodiscard]] bool accountMatches(const Binding& value);
+[[nodiscard]] DWORD saveSettings(const AccessSettings& settings);
+[[nodiscard]] DWORD readSettings(AccessSettings& settings);
+[[nodiscard]] bool validSettings(const AccessSettings& settings);
+[[nodiscard]] std::wstring localSid(const wchar_t* account);
 
 }

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <atomic>
 #include <functional>
 
@@ -14,6 +15,7 @@
 #include "AgentChannel.h"
 #include "ControlPipe.h"
 #include "Peer.h"
+#include "LoginEnvelope.h"
 
 namespace Unattended {
 namespace {
@@ -59,169 +61,220 @@ class Service final : public QObject {
     Target target;
     QElapsedTimer lastQuery;
     QElapsedTimer firstFrame;
-    std::wstring sid;
-    bool enabled = false;
-    bool suspended = false;
+    AccessSettings config;
+    Peer* applicant{};
+    Peer* owner{};
+    quint64 approval{};
+    quint64 nonce{};
+    QElapsedTimer approvalTimeout;
+    QElapsedTimer timeout;
+    QElapsedTimer lastSubmit;
+    LoginEnvelope envelope;
+    LoginFields fields;
+    QByteArray challenge;
+    Target requested;
+    std::wstring requestedSid;
+    bool reported = false;
+    bool failed = false;
     bool streaming = false;
-    QByteArray devicePin;
-    bool pendingAttempt = false;
-    bool wasLocked = false;
 
+    static QByteArray bytes(const BYTE* p) {
+        return QByteArray(reinterpret_cast<const char*>(p), 32);
+    }
+    QByteArray grant(const std::wstring& sid) const {
+        return QCryptographicHash::hash(bytes(config.device) + QString::fromStdWString(sid).toUtf8(),
+                                        QCryptographicHash::Sha256);
+    }
+    bool permitted(const Target& current) const {
+        return !current.sid.empty() && current.state == Console::Unlocked
+            && grant(current.sid) == bytes(config.desktopGrant);
+    }
     void publish(DesktopState state) {
         const auto snapshot = peers;
         for (auto* peer : snapshot) peer->report(state);
     }
-    void disconnectAll() {
-        for (auto* peer : std::as_const(peers)) {
+    void finish(LoginOutcome outcome = LoginOutcome::Interrupted) {
+        auto* recipient = std::exchange(owner, nullptr);
+        const auto result = challenge + static_cast<char>(outcome);
+        envelope.clear();
+        challenge.clear();
+        fields = {};
+        coordinator = {};
+        requestedSid.clear();
+        nonce = 0;
+        reported = false;
+        failed = outcome != LoginOutcome::Success;
+        lastQuery.invalidate();
+        if (recipient) recipient->notify(MessageType::LOGIN_RESULT, result);
+    }
+    void disconnectAll(Peer* keep = nullptr) {
+        owner = nullptr;
+        applicant = nullptr;
+        finish();
+        failed = false;
+        const auto snapshot = peers;
+        for (auto* peer : snapshot) {
+            if (peer == keep) continue;
             peer->disconnect(this);
+            peers.removeOne(peer);
             peer->abort();
             peer->deleteLater();
         }
-        peers.clear();
         agent.stop();
         streaming = false;
-        coordinator = {};
         target = {};
-        pendingAttempt = false;
-        lastQuery.invalidate();
     }
-    void load(const Binding& binding) {
-        sid = binding.sid;
-        devicePin = QByteArray(reinterpret_cast<const char*>(binding.data.device), 32);
-        enabled = binding.enabled;
-        suspended = binding.suspended;
-    }
-    void suspend(quint64 nonce) {
-        coordinator.fail(nonce);
-        suspended = true;
-        pendingAttempt = false;
-        publish(DesktopState::BindingInvalid);
+    DWORD configure(const Request& request) {
+        AccessSettings next;
+        next.mode = request.mode;
+        next.port = request.port;
+        std::copy_n(request.appUser, 129, next.appUser);
+        next.appSecret = request.appSecret;
+        if (!validSettings(next)) return ERROR_INVALID_PARAMETER;
+        if (config.mode != next.mode || config.port != next.port
+            || wcscmp(config.appUser, next.appUser)
+            || wcscmp(config.appSecret.password, next.appSecret.password)) {
+            const auto error = saveSettings(next);
+            if (error) return error;
+            disconnectAll();
+            listener.stopServer(true);
+            config = next;
+            throttle = {};
+        }
+        if (!listener.isRunning() && !listener.startServer(static_cast<quint16>(config.port)))
+            return ERROR_ADDRESS_NOT_ASSOCIATED;
+        return ERROR_SUCCESS;
     }
     void manage(HANDLE pipe, const Request& request, Reply& reply) {
-        if (request.command == Command::Query && coordinator.phase() != Phase::Pending) {
-            reply.error = ERROR_NO_MORE_ITEMS;
+        if (stopping) return;
+        if (request.command == Command::Configure || request.command == Command::Poll
+            || request.command == Command::Approve || request.command == Command::Deny) {
+            if (!localConsoleCaller(pipe)) return;
+            if (request.command == Command::Configure) {
+                reply.error = configure(request);
+                return;
+            }
+            if (!applicant || !approval || approvalTimeout.hasExpired(90000)) {
+                reply.error = ERROR_NO_MORE_ITEMS;
+                return;
+            }
+            const auto digest = applicant->peerCertificate().digest(QCryptographicHash::Sha256);
+            const auto server = listener.sslCertificate().digest(QCryptographicHash::Sha256);
+            if (digest.size() != 32 || server.size() != 32) return;
+            if (request.command == Command::Poll) {
+                reply.nonce = approval;
+                memcpy(reply.device, digest.constData(), 32);
+                memcpy(reply.server, server.constData(), 32);
+                reply.error = ERROR_SUCCESS;
+                return;
+            }
+            if (request.nonce != approval || bytes(request.device) != digest) return;
+            auto* accepted = std::exchange(applicant, nullptr);
+            const auto current = consoleTarget();
+            if (request.command == Command::Deny || current.state != Console::Unlocked || changed) {
+                accepted->abort();
+                if (request.command == Command::Deny) reply.error = ERROR_SUCCESS;
+                return;
+            }
+            const auto previous = config;
+            memcpy(config.device, digest.constData(), 32);
+            memcpy(config.desktopGrant, grant(current.sid).constData(), 32);
+            reply.error = saveSettings(config);
+            if (reply.error) { config = previous; accepted->abort(); return; }
+            disconnectAll(accepted);
+            if (!accepted->authorize(config)) accepted->abort();
             return;
         }
-        Binding binding;
-        auto result = readBinding(binding);
-        switch (request.command) {
-        case Command::Bind: {
-            Binding updated;
-            result = verifyAccount(request, updated);
-            if (!result) result = saveBinding(updated);
-            if (!result) binding = updated;
-            break;
-        }
-        case Command::Disable:
-        case Command::Enable:
-            if (!result) {
-                binding.enabled = request.command == Command::Enable;
-                if (binding.enabled && binding.suspended) result = ERROR_INVALID_PASSWORD;
-                else result = saveBinding(binding);
-            }
-            break;
-        case Command::Unbind:
-            result = deleteBinding();
-            if (result == ERROR_FILE_NOT_FOUND || result == ERROR_PATH_NOT_FOUND) result = ERROR_SUCCESS;
-            binding = {};
-            break;
-        case Command::Status:
-            if (result == ERROR_FILE_NOT_FOUND || result == ERROR_PATH_NOT_FOUND) result = ERROR_SUCCESS;
-            break;
-        case Command::Query:
-        case Command::Redeem:
-        case Command::Failed: {
-            if (result || stopping || !enabled || !binding.enabled
-                || !verifiedLogonUI(pipe, WTSGetActiveConsoleSessionId())) return;
-            if (request.command == Command::Failed) {
-                if (coordinator.phase() == Phase::Submitted && request.nonce == submittedNonce)
-                    suspend(request.nonce);
-                reply.error = ERROR_SUCCESS;
-                return;
-            }
-            if (suspended || binding.suspended || sid != binding.sid || changed) return;
-            const auto current = consoleTarget(sid);
-            const auto now = Clock::now();
-            const auto nonce = coordinator.available(current, now);
-            if (!nonce) { reply.error = ERROR_NO_MORE_ITEMS; return; }
-            reply.nonce = nonce;
-            wcscpy_s(reply.sid, binding.sid);
-            if (request.command == Command::Query) {
-                reply.error = ERROR_SUCCESS;
-                return;
-            }
-            if (!coordinator.consume(request.nonce, current, now)) return;
-            if (!accountMatches(binding)) {
-                binding.suspended = true;
-                (void)saveBinding(binding);
-                suspend(request.nonce);
-                return;
-            }
-            // 先持久化禁止重试状态。服务或 LogonUI 在验证期间退出也不会重复提交。
-            binding.suspended = true;
-            if (saveBinding(binding) || changed || stopping || consoleTarget(sid) != current) {
-                suspend(request.nonce);
-                return;
-            }
-            pendingAttempt = true;
-            submittedNonce = nonce;
-            confirmedSession = MAXDWORD;
-            wcscpy_s(reply.account, binding.data.account);
-            reply.secret = binding.data.secret;
+        if (!owner || !nonce || !verifiedLogonUI(pipe, requested.session)) return;
+        if (request.command == Command::Failed || request.command == Command::Succeeded) {
+            if (request.nonce != nonce || coordinator.phase() != Phase::Submitted) return;
+            if (request.command == Command::Failed) finish(LoginOutcome::Rejected);
+            else reported = true;
             reply.error = ERROR_SUCCESS;
             return;
         }
-        default: return;
+        if (changed || coordinator.phase() != Phase::Pending) return;
+        const auto now = Clock::now();
+        const auto current = consoleTarget();
+        if (!coordinator.available(current, now) || localSid(fields.user) != requestedSid) return;
+        wcscpy_s(reply.sid, requestedSid.c_str());
+        reply.nonce = nonce;
+        if (request.command == Command::Query) {
+            reply.error = ERROR_SUCCESS;
+            return;
         }
-
-        if (result) { reply.error = result; return; }
-        if (request.command != Command::Status) {
-            disconnectAll();
-            load(binding);
-            throttle = {};
-        }
-        wcscpy_s(reply.account, binding.data.account);
-        const auto hash = listener.sslCertificate().digest(QCryptographicHash::Sha256).toHex();
-        wcscpy_s(reply.sid, QString::fromLatin1(hash).toStdWString().c_str());
-        reply.enabled = binding.enabled && !binding.suspended;
-        reply.suspended = binding.suspended;
-        reply.mode = binding.data.mode;
-        reply.viewOnly = binding.data.viewOnly;
+        if (request.command != Command::Redeem || changed || stopping
+            || !coordinator.consume(request.nonce, current, now)) return;
+        confirmedSession = MAXDWORD;
+        wcscpy_s(reply.account, fields.user);
+        reply.secret = fields.secret;
+        fields = {};
+        lastSubmit.start();
         reply.error = ERROR_SUCCESS;
     }
-    quint64 submittedNonce{};
-
+    void receive(Peer* peer, const QByteArray& data) {
+        if (owner != peer || nonce) return;
+        const auto current = consoleTarget();
+        nonce = QRandomGenerator::system()->generate64();
+        if (changed || stopping || current != requested || timeout.hasExpired(90000)
+            || !envelope.openOnce(data, fields)
+            || !coordinator.begin(peer->access, peer->id, current, nonce, Clock::now())) {
+            finish();
+            return;
+        }
+        requestedSid = localSid(fields.user);
+        if (!coordinator.selectAccount(requestedSid)) {
+            finish(LoginOutcome::Rejected);
+            return;
+        }
+        timeout.start();
+        lastQuery.invalidate();
+    }
     void accept(qintptr descriptor) {
-        if (stopping || !enabled || peers.size() >= 8) {
+        if (stopping || peers.size() >= 8) {
             QTcpSocket rejected;
             if (rejected.setSocketDescriptor(descriptor)) rejected.abort();
             return;
         }
         auto* peer = new Peer(this, &throttle);
         peers.append(peer);
+        peer->onPair = [this, peer](const QByteArray&) {
+            if (applicant || consoleTarget().state != Console::Unlocked) return false;
+            approval = QRandomGenerator::system()->generate64();
+            applicant = peer;
+            approvalTimeout.start();
+            return true;
+        };
         peer->onAuthorized = [this, peer] {
-            const auto current = consoleTarget(sid);
-            coordinator.reconcile(current, Clock::now());
-            if (!suspended && !pendingAttempt && !changed && !stopping
-                && coordinator.begin(peer->access, peer->id, current,
-                                     QRandomGenerator::system()->generate64(), Clock::now()))
-                wasLocked = current.state == Console::Locked;
-            peer->access.userInitiated = false;
             peer->report(DesktopState::Waiting);
             lastQuery.invalidate();
+            const auto current = consoleTarget();
+            if (!peer->access.maySignIn() || owner || changed || stopping
+                || (current.state != Console::Locked && current.state != Console::SignedOut)) return;
+            if (lastSubmit.isValid() && !lastSubmit.hasExpired(30000)) { failed = true; return; }
+            challenge = envelope.issue();
+            if (challenge.isEmpty()) { failed = true; return; }
+            requested = current;
+            owner = peer;
+            failed = false;
+            timeout.start();
+            peer->notify(MessageType::LOGIN_CHALLENGE, challenge);
         };
+        peer->onEnvelope = [this, peer](const QByteArray& data) { receive(peer, data); };
         peer->onInput = [this](const QByteArray& packet) {
-            if (streaming && !changed && !stopping && target.state == Console::Unlocked
-                && consoleTarget(sid) == target) agent.sendInput(packet);
+            if (streaming && !changed && !stopping && permitted(target)
+                && consoleTarget() == target) agent.sendInput(packet);
         };
         connect(peer, &QSslSocket::disconnected, this, [this, peer] {
-            coordinator.disconnect(peer->id);
+            if (peer == owner) { owner = nullptr; finish(); }
+            if (peer == applicant) applicant = nullptr;
             peers.removeOne(peer);
             peer->deleteLater();
         });
-        if (!peer->start(descriptor, listener.sslCertificate(), listener.sslPrivateKey(), devicePin,
-                         [this](Binding& record) {
-                             return !stopping && enabled && !readBinding(record) && sid == record.sid;
+        if (!peer->start(descriptor, listener.sslCertificate(), listener.sslPrivateKey(), bytes(config.device),
+                         [this](AccessSettings& record) {
+                             record = config;
+                             return !stopping && validSettings(record);
                          })) {
             peers.removeOne(peer);
             peer->deleteLater();
@@ -229,38 +282,38 @@ class Service final : public QObject {
     }
     void refresh(bool event) {
         lastQuery.start();
-        if (sid.empty() || !enabled) return;
-        const auto current = consoleTarget(sid);
+        if (peers.isEmpty()) return;
+        const auto current = consoleTarget();
         if (event || target != current) {
             agent.stop();
             streaming = false;
             firstFrame.invalidate();
             target = current;
         }
-        coordinator.reconcile(current, Clock::now(), confirmedSession.load());
-        if (pendingAttempt && coordinator.phase() == Phase::Suspended) suspend(submittedNonce);
-        if (pendingAttempt && current.state == Console::Unlocked && coordinator.phase() == Phase::Idle) {
-            Binding fresh;
-            if (readBinding(fresh) || fresh.sid != sid || !fresh.enabled) {
-                suspend(submittedNonce);
-                return;
+        if (owner) {
+            if (timeout.hasExpired(nonce ? 60000 : 90000)
+                || (coordinator.phase() != Phase::Submitted && current != requested)) {
+                finish();
+            } else if (reported && coordinator.phase() == Phase::Submitted) {
+                coordinator.reconcile(current, Clock::now(), confirmedSession.load());
+                if (coordinator.phase() == Phase::Idle) {
+                    auto updated = config;
+                    memcpy(updated.desktopGrant, grant(current.sid).constData(), 32);
+                    if (!saveSettings(updated)) config = updated;
+                    finish(permitted(current) ? LoginOutcome::Success : LoginOutcome::Interrupted);
+                }
             }
-            fresh.suspended = false;
-            if (saveBinding(fresh)) { suspend(submittedNonce); return; }
-            pendingAttempt = false;
         }
-        if (current.state == Console::Unlocked && !pendingAttempt) {
+        if (owner) publish(requested.state == Console::Locked ? DesktopState::Unlocking : DesktopState::SigningIn);
+        else if (permitted(current)) {
             if (!streaming) {
                 if (!firstFrame.isValid()) firstFrame.start();
                 publish(firstFrame.hasExpired(5000) ? DesktopState::CaptureUnavailable
                                                     : DesktopState::CaptureStarting);
             }
-        } else if (current.state == Console::OtherUser) publish(DesktopState::OtherUser);
+        } else if (current.state == Console::Unlocked) publish(DesktopState::OtherUser);
         else if (current.state == Console::Unavailable) publish(DesktopState::SessionUnavailable);
-        else if (suspended) publish(DesktopState::BindingInvalid);
-        else if (coordinator.phase() == Phase::Pending || pendingAttempt)
-            publish(wasLocked ? DesktopState::Unlocking : DesktopState::SigningIn);
-        else publish(DesktopState::Manual);
+        else publish(failed ? DesktopState::LoginFailed : DesktopState::Manual);
     }
     void poll() {
         if (stopping) { disconnectAll(); QCoreApplication::quit(); return; }
@@ -274,14 +327,14 @@ class Service final : public QObject {
         const bool event = changed.exchange(false);
         if (event || !lastQuery.isValid() || lastQuery.hasExpired(250)) refresh(event);
         local.poll([this](HANDLE pipe, const Request& in, Reply& out) { manage(pipe, in, out); });
-        if (!viewing || target.state != Console::Unlocked || pendingAttempt || changed) {
+        if (!viewing || !permitted(target) || owner || changed) {
             if (agent.running()) agent.stop();
             streaming = false;
             return;
         }
         const auto frame = agent.receive(target);
         if (!agent.running()) { streaming = false; return; }
-        if (frame.isEmpty() || changed || consoleTarget(sid) != target) return;
+        if (frame.isEmpty() || changed || consoleTarget() != target) return;
         streaming = true;
         const auto viewers = peers;
         for (auto* peer : viewers) peer->present(frame);
@@ -289,8 +342,8 @@ class Service final : public QObject {
 public:
     bool start() {
         if (!local.start()) return false;
-        Binding binding;
-        if (!readBinding(binding)) load(binding);
+        AccessSettings saved;
+        if (!readSettings(saved)) config = saved;
         QSslCertificate cert;
         QSslKey key;
         if (!loadIdentity(cert, key)) {
@@ -298,7 +351,8 @@ public:
                 || !saveIdentity(listener.sslCertificate(), listener.sslPrivateKey())) return false;
         } else listener.setIdentity(cert, key);
         connect(&listener, &TcpServer::newClientConnection, this, &Service::accept);
-        if (!listener.startServer(NetworkConstants::DefaultServerPort)) return false;
+        if (validSettings(config) && !listener.startServer(static_cast<quint16>(config.port)))
+            qCWarning(lcServer) << "Unattended listener unavailable";
         connect(&timer, &QTimer::timeout, this, &Service::poll);
         timer.start(10);
         return true;

@@ -42,6 +42,10 @@
 #include "server/dataflow/QueueManager.h"
 #include "server/service/ServerService.h"
 #include "SettingsDialog.h"
+#ifdef Q_OS_WIN
+#include "UnattendedController.h"
+#include "client/network/ServerTrustStore.h"
+#endif
 #include "common/platform/AutoStartManager.h"
 
 
@@ -118,7 +122,16 @@ MainWindow::MainWindow(SettingsManager *settings, QWidget *parent)
     retranslateUi();
 
     // 延迟启动服务器
+#ifdef Q_OS_WIN
+    auto* unattended = new UnattendedController(this, m_settings, m_settingsDialog, m_serverService);
+    connect(unattended, &UnattendedController::ordinaryServerRequested, this, &MainWindow::startServer);
+    QTimer::singleShot(500, unattended, &UnattendedController::start);
+    connect(m_connectionPanel, &ConnectionPanel::entryDeleted, this, [this](const QString& host, int port) {
+        ServerTrustStore(*m_settings).forget(ServerTrustStore::endpointFor(host, static_cast<quint16>(port)));
+    });
+#else
     QTimer::singleShot(500, this, &MainWindow::startServer);
+#endif
 }
 
 MainWindow::~MainWindow() {

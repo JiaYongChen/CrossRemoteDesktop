@@ -27,6 +27,10 @@ enum class MessageType : quint32 {
     ENCODE_PREFS                = 0x0005,   // 编码偏好（编码参数）单向通知：客户端 → 服务端
 
     DESKTOP_STATE               = 0x0006,
+    LOGIN_CHALLENGE             = 0x0007,
+    LOGIN_ENVELOPE              = 0x0008,
+    LOGIN_RESULT                = 0x0009,
+    DEVICE_APPROVAL             = 0x000A,
 
     // 屏幕数据 (0x10xx)
     SCREEN_DATA             = 0x1001,
@@ -117,7 +121,7 @@ struct BaseMessage : public IMessageCodec {
 
 enum class DesktopState : quint8 {
     Waiting, SigningIn, Unlocking, Manual, OtherUser, CaptureUnavailable,
-    Ready, BindingInvalid, SessionUnavailable, CaptureStarting
+    Ready, LoginFailed, SessionUnavailable, CaptureStarting
 };
 
 // 连接意图只能缩小权限，授权来自服务端。

@@ -27,6 +27,7 @@ public:
     /// 无记录或记录损坏（PEM 空/不可解析）返回 std::nullopt
     [[nodiscard]] std::optional<QSslCertificate> storedCertificate(const QString& endpoint) const;
     /// 写入或覆盖信任（首连记录 / 用户确认变更后更新）；同步写穿落盘
+    void forget(const QString& endpoint);
     void recordTrust(const QString& endpoint, const QSslCertificate& cert);
 
 private:

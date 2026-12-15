@@ -22,6 +22,11 @@ public:
 	                        AutoStartManager *autoStartMgr,
 	                        QWidget *parent = nullptr);
 	~SettingsDialog();
+	void setUnattendedChecked(bool enabled);
+
+signals:
+	void unattendedChanged(bool enabled);
+	void serverSettingsSaved();
 
 protected:
 	void changeEvent(QEvent* event) override;

@@ -415,6 +415,25 @@
               <number>15</number>
              </property>
              <item>
+              <widget class="QGroupBox" name="unattendedGroup">
+               <property name="title">
+                <string>无人值守访问</string>
+               </property>
+               <layout class="QVBoxLayout" name="unattendedLayout">
+                <item>
+                 <widget class="QCheckBox" name="unattendedCheckBox">
+                  <property name="text">
+                   <string>启用无人值守访问（默认开启）</string>
+                  </property>
+                  <property name="checked">
+                   <bool>true</bool>
+                  </property>
+                 </widget>
+                </item>
+               </layout>
+              </widget>
+             </item>
+             <item>
               <widget class="QGroupBox" name="loggingGroup">
                <property name="title">
                 <string>日志设置</string>

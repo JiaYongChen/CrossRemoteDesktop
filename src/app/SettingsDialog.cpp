@@ -10,6 +10,7 @@
 #include "common/config/SettingsManager.h"
 #include "common/platform/AutoStartManager.h"
 #include <QtCore/QEvent>
+#include <QtCore/QSignalBlocker>
 #include <QtGui/QCloseEvent>
 #include <QtGui/QHideEvent>
 #include <QtCore/QVariant>
@@ -85,6 +86,16 @@ void SettingsDialog::setupConnections()
 	connect(ui->passwordEdit, &QLineEdit::editingFinished,
 			this, &SettingsDialog::onPasswordChanged);
 
+#ifdef Q_OS_WIN
+	connect(ui->unattendedCheckBox, &QCheckBox::toggled, this, [this](bool enabled) {
+		m_settings->setBool("Server/unattended", enabled);
+		m_settings->save();
+		emit unattendedChanged(enabled);
+	});
+#else
+	ui->unattendedGroup->hide();
+#endif
+
 	// 高级 — 日志级别
 	connect(ui->logLevelComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged),
 			this, &SettingsDialog::onLogLevelChanged);
@@ -122,6 +133,9 @@ void SettingsDialog::updateLanguageList()
 
 void SettingsDialog::loadSettings()
 {
+#ifdef Q_OS_WIN
+	setUnattendedChecked(m_settings->getBool("Server/unattended", true));
+#endif
 	// 常规 — 开机自启动：以 OS 实际状态为准
 	const bool configAutoStart = m_settings->getBool("General/startWithSystem", false);
 	const bool osAutoStart = m_autoStartMgr->isAutoStartEnabled();
@@ -259,8 +273,17 @@ void SettingsDialog::applyLogRules()
 
 // ===== 按钮槽 =====
 
+void SettingsDialog::setUnattendedChecked(bool enabled)
+{
+	const QSignalBlocker block(ui->unattendedCheckBox);
+	ui->unattendedCheckBox->setChecked(enabled);
+}
+
 void SettingsDialog::onRestoreDefaultsClicked()
 {
+#ifdef Q_OS_WIN
+	ui->unattendedCheckBox->setChecked(true);
+#endif
 	ui->languageComboBox->setCurrentIndex(0);
 	onLanguageChanged(0);
 
@@ -404,5 +427,6 @@ void SettingsDialog::hideEvent(QHideEvent* event)
 	saveAuthConfig();
 	// 立即刷盘所有设置变更
 	m_settings->save();
+	emit serverSettingsSaved();
 	QDialog::hideEvent(event);
 }

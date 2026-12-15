@@ -482,10 +482,6 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>自动登录已暂停，请在受控电脑检查账户绑定。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>需要手动登录 Windows 或重新发起连接。</source>
         <translation type="unfinished"></translation>
     </message>
@@ -536,6 +532,10 @@
     </message>
     <message>
         <source>登录已锁定</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Windows 登录未完成，请检查凭据后重新连接。</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
@@ -673,6 +673,14 @@
         <source>用户名和密码必须同时填写或同时留空以跳过认证。</source>
         <translation type="unfinished"></translation>
     </message>
+    <message>
+        <source>无人值守访问</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>启用无人值守访问（默认开启）</source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 <context>
     <name>TcpClient</name>
@@ -689,6 +697,76 @@
     </message>
     <message>
         <source>服务器启动失败</source>
+        <translation type="unfinished"></translation>
+    </message>
+</context>
+<context>
+    <name>UnattendedController</name>
+    <message>
+        <source>配置读取失败</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>请先修复配置文件。未更改无人值守服务。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无人值守访问</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>系统服务仍已安装，请在设置中确认是否关闭。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无人值守访问默认开启。安装 Windows 服务和登录组件需要管理员批准。仅安装来自可信来源的程序。取消将保留普通桌面模式。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>关闭后将卸载无人值守服务和登录组件，并清除设备授权。是否继续？</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>服务操作未完成。请检查 Release 文件、系统脚本策略和现有服务版本。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法同步通信配置。请在受控电脑的本地桌面确认服务版本、端口和认证设置。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>授权控制端</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>仅在控制端显示相同核对码时允许无人值守访问。授权将替换原有控制端。
+
+%1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>授权已失效，请重新发起连接。</source>
+        <translation type="unfinished"></translation>
+    </message>
+</context>
+<context>
+    <name>WindowsLogin</name>
+    <message>
+        <source>登录远程 Windows</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>请输入 %1 的本地 Windows 用户名和密码（不支持 PIN）。勾选保存后，仅在登录成功时记住凭据。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>确认无人值守设备</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>请与 %1 上显示的核对码比较。两端一致时才允许连接。
+
+%2</source>
         <translation type="unfinished"></translation>
     </message>
 </context>

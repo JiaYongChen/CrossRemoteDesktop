@@ -353,7 +353,7 @@ add_rd_test(TARGET test_clienthandlerworker  NAME ClientHandlerWorkerTest
 # unit / server auth
 if(WIN32)
     add_rd_test(TARGET test_unattended NAME UnattendedTest
-        SOURCES ../windows/unattended/test_unattended.cpp
+        SOURCES ../windows/unattended/test_unattended.cpp ../windows/unattended/Vault.cpp
         EXTRA_SOURCES
             ../src/client/network/ConnectionManager.cpp
             ../src/client/network/TcpClient.cpp
@@ -363,7 +363,8 @@ if(WIN32)
     add_dependencies(test_unattended UltraDesktopCredentialProvider)
     target_compile_definitions(test_unattended PRIVATE UD_TEST_IDENTITY
         UD_PROVIDER_PATH="$<TARGET_FILE:UltraDesktopCredentialProvider>")
-    target_link_libraries(test_unattended PRIVATE ole32 uuid)
+    target_link_libraries(test_unattended PRIVATE ole32 uuid credui netapi32 wtsapi32)
+    target_include_directories(test_unattended PRIVATE "${PROJECT_SOURCE_DIR}/windows/unattended")
 endif()
 
 add_rd_test(TARGET test_authhandler  NAME AuthHandlerTest

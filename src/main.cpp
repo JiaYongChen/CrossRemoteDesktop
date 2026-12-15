@@ -246,7 +246,8 @@ int main(int argc, char* argv[]) {
         try {
             // 1. 创建 SettingsManager（最先——后续所有组件依赖它）
             SettingsManager settings(QCoreApplication::applicationDirPath() + "/config.json");
-            settings.load();  // 加载 JSON 或从旧 QSettings 迁移
+            const bool configLoaded = settings.load();
+            app.setProperty("settingsLoadFailed", !configLoaded);
 
             // 2. 初始化日志（读取 Logging/level, Logging/rules）
             initializeLogging(settings);

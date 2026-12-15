@@ -1,4 +1,7 @@
 #include "ConnectionPanel.h"
+#ifdef Q_OS_WIN
+#include "client/session/WindowsLogin.h"
+#endif
 #include "ui_ConnectionPanel.h"
 #include "ConnectionCard.h"
 #include "common/logging/LoggingCategories.h"
@@ -189,6 +192,10 @@ QVBoxLayout *ConnectionPanel::cardLayout() const
         msgBox.setDefaultButton(QMessageBox::No);
 
         if (msgBox.exec() == QMessageBox::Yes) {
+#ifdef Q_OS_WIN
+            WindowsLogin::forget(capturedHost, static_cast<quint16>(capturedPort));
+            emit entryDeleted(capturedHost, capturedPort);
+#endif
             removeEntry(capturedHost, capturedPort);
             emit contentChanged();
         }

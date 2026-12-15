@@ -36,6 +36,13 @@ std::optional<QSslCertificate> ServerTrustStore::storedCertificate(const QString
     return cert;
 }
 
+void ServerTrustStore::forget(const QString& endpoint) {
+    auto entries = m_settings.value(kTrustedCertsKey).toJsonObject();
+    entries.remove(endpoint);
+    m_settings.setValue(kTrustedCertsKey, entries);
+    if (!m_settings.save()) qCWarning(lcClient) << "Unable to persist peer removal";
+}
+
 void ServerTrustStore::recordTrust(const QString& endpoint, const QSslCertificate& cert) {
     QJsonObject certs = m_settings.value(kTrustedCertsKey).toJsonObject();
     certs.insert(endpoint, QString::fromLatin1(cert.toPem()));

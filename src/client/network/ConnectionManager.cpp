@@ -98,10 +98,12 @@ void ConnectionManager::disconnectFromHost() {
 }
 
 void ConnectionManager::startConnection(const QString& host, int port) {
+    m_waitingForTrust = false;
+    m_approvalRequest = false;
     m_currentHost = host;
     m_currentPort = port;
 
-    m_connectionTimer->start();
+    m_connectionTimer->start(m_connectionTimeout);
     m_tcpClient->connectToHost(host, port);
 }
 
@@ -319,6 +321,39 @@ bool ConnectionManager::mayProcessServerMessages() const {
 }
 
 void ConnectionManager::onTcpMessageReceived(MessageType type, const QByteArray& payload) {
+    if (type == MessageType::DEVICE_APPROVAL || type == MessageType::LOGIN_CHALLENGE
+        || type == MessageType::LOGIN_RESULT || type == MessageType::LOGIN_ENVELOPE) {
+        if (!mayProcessServerMessages()) return;
+        if (!m_manualConnection) {
+            if (type == MessageType::DEVICE_APPROVAL && isPaired() && !m_authenticated
+                && payload == QByteArray(1, char(1))) acknowledgeDevice();
+            return;
+        }
+        if (type == MessageType::DEVICE_APPROVAL) {
+            if (m_authenticated || payload.size() != 1 || (payload[0] != 0 && payload[0] != 1)) return;
+#ifdef Q_OS_WIN
+            if (!isPaired() && !m_waitingForTrust) {
+                if (deviceDigest().size() != 32 || peerDigest().size() != 32) {
+                    disconnectFromHost();
+                    return;
+                }
+                m_waitingForTrust = true;
+                m_connectionTimer->start(95000);
+            }
+#endif
+            m_approvalRequest = payload[0] == 1;
+            if (!payload[0]) {
+                m_tcpClient->pauseHeartbeat();
+                m_connectionTimer->start(95000);
+            } else {
+                m_tcpClient->resumeHeartbeat();
+            }
+            if (isPaired() && m_approvalRequest) acknowledgeDevice();
+        } else if (!m_authenticated || type == MessageType::LOGIN_ENVELOPE) return;
+        emit loginMessage(type, payload);
+        return;
+    }
+    if (m_waitingForTrust) return;
     if (isPaired() && type != MessageType::VERSION_EXCHANGE_RESPONSE
         && type != MessageType::AUTHENTICATION_RESPONSE
         && !(m_authenticated && (type == MessageType::DESKTOP_STATE || type == MessageType::SCREEN_DATA)))
@@ -456,7 +491,8 @@ void ConnectionManager::sendVersionExchange() {
     request.clientName = QStringLiteral("UltraDesktop Client");
     request.clientOS = getClientOS();
     request.viewOnly = m_viewOnly;
-    request.userInitiated = m_userInitiated;
+    m_manualConnection = m_userInitiated;
+    request.userInitiated = m_manualConnection;
     m_userInitiated = false;
     m_tcpClient->sendMessage(MessageType::VERSION_EXCHANGE, request);
 }
@@ -487,11 +523,41 @@ QString ConnectionManager::getClientOS() {
 #endif
 }
 
+#ifdef Q_OS_WIN
+QByteArray ConnectionManager::deviceDigest() const {
+    return m_tcpClient->deviceDigest();
+}
+QByteArray ConnectionManager::peerDigest() const {
+    const auto cert = m_tcpClient->peerCertificate();
+    return cert.isNull() ? QByteArray{} : cert.digest(QCryptographicHash::Sha256);
+}
+bool ConnectionManager::trustPeer(const QByteArray& digest) {
+    if (!m_manualConnection || !m_waitingForTrust || !isConnected()
+        || !m_tcpClient->pinPeer(m_currentHost, static_cast<quint16>(m_currentPort), digest)) return false;
+    m_waitingForTrust = false;
+    if (m_approvalRequest) acknowledgeDevice();
+    return true;
+}
+#endif
+
+void ConnectionManager::acknowledgeDevice() {
+    m_connectionTimer->start(95000);
+    m_approvalRequest = false;
+    BaseMessage ack;
+    ack.data = QByteArray(1, char(2));
+    m_tcpClient->sendMessage(MessageType::DEVICE_APPROVAL, ack);
+}
+
 bool ConnectionManager::isPaired() const {
     return m_tcpClient && m_tcpClient->isPaired();
 }
 
 void ConnectionManager::sendMessage(MessageType type, const IMessageCodec& message) {
+    if (type == MessageType::LOGIN_ENVELOPE) {
+        if (m_manualConnection && m_authenticated && isPaired() && isConnected())
+            m_tcpClient->sendMessage(type, message);
+        return;
+    }
     if (isPaired() && type != MessageType::MOUSE_EVENT && type != MessageType::KEYBOARD_EVENT)
         return;
     if ( m_tcpClient ) {

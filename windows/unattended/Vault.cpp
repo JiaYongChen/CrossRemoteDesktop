@@ -12,28 +12,27 @@
 
 namespace Unattended {
 namespace {
-constexpr wchar_t Record[] = L"Binding1";
+constexpr wchar_t Record[] = L"Access2";
 template<size_t N>
 bool present(const wchar_t (&field)[N]) {
     return field[0] && wmemchr(field, 0, N);
 }
 
-bool validRequest(const Request& request) {
-    if (request.version != ProtocolVersion || request.command != Command::Bind
-        || !present(request.account) || !present(request.secret.password)
-        || wcspbrk(request.account, L"\\/@") || request.viewOnly > 1
-        || std::all_of(std::begin(request.device), std::end(request.device),
-                       [](BYTE byte) { return byte == 0; })) return false;
-    if (request.mode == Mode::Passwordless)
-        return !request.appUser[0] && !request.appSecret.password[0];
-    if (request.mode != Mode::Password || !present(request.appUser)
-        || !present(request.appSecret.password)) return false;
-    const auto username = QString::fromWCharArray(request.appUser);
-    return !username.isEmpty() && username == username.trimmed()
+}
+
+bool validSettings(const AccessSettings& value) {
+    if (value.version != ProtocolVersion || !value.port || value.port > 65535) return false;
+    if (value.mode == Mode::Passwordless)
+        return !value.appUser[0] && !value.appSecret.password[0];
+    if (value.mode != Mode::Password || !present(value.appUser) || !present(value.appSecret.password))
+        return false;
+    const auto username = QString::fromWCharArray(value.appUser);
+    return username == username.trimmed()
         && username.toUtf8().size() <= ProtocolConstants::MaxUsernameLength;
 }
 
 std::wstring localSid(const wchar_t* account) {
+    if (!account || !*account || wcspbrk(account, L"\\/@")) return {};
     USER_INFO_4* info{};
     if (NetUserGetInfo(nullptr, account, 4, reinterpret_cast<LPBYTE*>(&info)) != NERR_Success)
         return {};
@@ -48,30 +47,10 @@ std::wstring localSid(const wchar_t* account) {
     NetApiBufferFree(info);
     return sid;
 }
-}
 
-bool accountMatches(const Binding& value) {
-    return validRequest(value.data) && present(value.sid)
-        && localSid(value.data.account) == value.sid;
-}
-
-DWORD verifyAccount(const Request& request, Binding& value) {
-    if (!validRequest(request)) return ERROR_INVALID_PARAMETER;
-    const auto expected = localSid(request.account);
-    if (expected.empty()) return ERROR_NO_SUCH_USER;
-    Handle token;
-    if (!LogonUserW(request.account, L".", request.secret.password, LOGON32_LOGON_INTERACTIVE,
-                    LOGON32_PROVIDER_DEFAULT, &token.value)) return GetLastError();
-    if (tokenSid(token.value) != expected) return ERROR_INVALID_ACCOUNT_NAME;
-    value.data = request;
-    if (wcscpy_s(value.sid, expected.c_str())) return ERROR_INVALID_SID;
-    value.enabled = true;
-    value.suspended = false;
-    return ERROR_SUCCESS;
-}
-
-DWORD saveBinding(const Binding& value) {
-    DATA_BLOB plain{sizeof(value), reinterpret_cast<BYTE*>(const_cast<Binding*>(&value))};
+DWORD saveSettings(const AccessSettings& value) {
+    if (!validSettings(value)) return ERROR_INVALID_PARAMETER;
+    DATA_BLOB plain{sizeof(value), reinterpret_cast<BYTE*>(const_cast<AccessSettings*>(&value))};
     DATA_BLOB encrypted{};
     if (!CryptProtectData(&plain, L"UltraDesktop", nullptr, nullptr, nullptr,
                           CRYPTPROTECT_UI_FORBIDDEN, &encrypted)) return GetLastError();
@@ -93,7 +72,7 @@ DWORD saveBinding(const Binding& value) {
     return error;
 }
 
-DWORD readBinding(Binding& value) {
+DWORD readSettings(AccessSettings& value) {
     BYTE buffer[16384]{};
     DWORD count = sizeof(buffer);
     DWORD result = RegGetValueW(HKEY_LOCAL_MACHINE, Registry, Record, RRF_RT_REG_BINARY,
@@ -102,17 +81,14 @@ DWORD readBinding(Binding& value) {
     DATA_BLOB encrypted{count, buffer}, plain{};
     if (!CryptUnprotectData(&encrypted, nullptr, nullptr, nullptr, nullptr,
                             CRYPTPROTECT_UI_FORBIDDEN, &plain)) return GetLastError();
-    if (plain.cbData == sizeof(Binding)) {
+    if (plain.cbData == sizeof(AccessSettings)) {
         // 只接受同一服务保护的固定版本记录。
         CopyMemory(&value, plain.pbData, sizeof(value));
-        if (!validRequest(value.data) || !present(value.sid)) result = ERROR_INVALID_DATA;
+        if (!validSettings(value)) result = ERROR_INVALID_DATA;
     } else result = ERROR_REVISION_MISMATCH;
     SecureZeroMemory(plain.pbData, plain.cbData);
     LocalFree(plain.pbData);
     return result;
 }
 
-DWORD deleteBinding() {
-    return RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, Registry, Record);
-}
 }

@@ -46,6 +46,12 @@ public:
     // 状态查询
     virtual bool isConnected() const;
     [[nodiscard]] bool isPaired() const;
+#ifdef Q_OS_WIN
+    [[nodiscard]] QByteArray deviceDigest() const;
+    [[nodiscard]] QByteArray peerDigest() const;
+    [[nodiscard]] bool trustPeer(const QByteArray& digest);
+    [[nodiscard]] bool manualConnection() const { return m_manualConnection; }
+#endif
     virtual bool isAuthenticated() const;
 
     /// 预设认证凭证（在 connectToHost 前调用），不触发认证流程
@@ -83,6 +89,7 @@ signals:
 
     // 会话事件（版本交换/认证的预期结果，非系统故障）
     void authenticated();
+    void loginMessage(MessageType type, const QByteArray& payload);
     void authenticationFailed(AuthResult result, const QString& message);
     void versionMismatched(const QString& serverVer, const QString& localVer);
 
@@ -154,6 +161,10 @@ private:
     bool m_userInitiatedDisconnect = false;
     bool m_viewOnly = false;
     bool m_userInitiated = false;
+    bool m_manualConnection = false;
+    bool m_waitingForTrust = false;
+    bool m_approvalRequest = false;
+    void acknowledgeDevice();
 
     /// 会话认证状态：认证成功后置 true，断连自动复位。仅服务于 isAuthenticated() 查询
     bool m_authenticated = false;

@@ -45,6 +45,7 @@ signals:
     void connectRequested(const QString &host, int port, const QString &hostname);
     void editRequested(const QString &host, int port);
     void contentChanged();
+    void entryDeleted(const QString& host, int port);
 
 private slots:
     void onSearchTextChanged(const QString &text);

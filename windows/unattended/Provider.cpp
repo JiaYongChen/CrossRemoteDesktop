@@ -157,7 +157,16 @@ public:
                                 CREDENTIAL_PROVIDER_STATUS_ICON* icon) override {
         if (text) *text = nullptr;
         if (icon) *icon = CPSI_NONE;
-        if (status < 0 && submitted) failed();
+        if (submitted) {
+            if (status < 0) failed();
+            else if (status == 0) {
+                Request request;
+                request.command = Command::Succeeded;
+                request.nonce = nonce;
+                Reply reply;
+                Unattended::exchange(request, reply);
+            }
+        }
         return S_OK;
     }
 };

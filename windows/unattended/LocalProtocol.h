@@ -17,11 +17,11 @@
 
 namespace Unattended {
 inline constexpr wchar_t ServiceName[] = L"UltraDesktopService";
-inline constexpr wchar_t Channel[] = LR"(\\.\pipe\UltraDesktop.Logon.v1)";
+inline constexpr wchar_t Channel[] = LR"(\\.\pipe\UltraDesktop.Logon.v2)";
 inline constexpr wchar_t Registry[] = LR"(SOFTWARE\UltraDesktop\Unattended)";
 inline constexpr wchar_t ProviderGuid[] = L"{E2B0B0F2-B052-47F9-B038-F46FB063A1B9}";
-inline constexpr DWORD ProtocolVersion = 1;
-enum class Command : DWORD { Bind = 1, Disable, Unbind, Status, Query, Redeem, Failed, Enable };
+inline constexpr DWORD ProtocolVersion = 2;
+enum class Command : DWORD { Configure = 1, Poll, Approve, Deny, Query, Redeem, Failed, Succeeded };
 enum class Mode : DWORD { None, Passwordless, Password };
 
 struct Secret {
@@ -33,13 +33,11 @@ struct Request {
     DWORD version = ProtocolVersion;
     Command command{};
     std::uint64_t nonce{};
-    wchar_t account[257]{};
-    Secret secret;
     Mode mode{};
     wchar_t appUser[129]{};
     Secret appSecret;
+    DWORD port{};
     BYTE device[32]{};
-    DWORD viewOnly{};
 };
 
 struct Reply {
@@ -48,10 +46,8 @@ struct Reply {
     wchar_t sid[192]{};
     wchar_t account[257]{};
     Secret secret;
-    DWORD enabled{};
-    DWORD suspended{};
-    Mode mode{};
-    DWORD viewOnly{};
+    BYTE device[32]{};
+    BYTE server[32]{};
 };
 
 struct Handle {

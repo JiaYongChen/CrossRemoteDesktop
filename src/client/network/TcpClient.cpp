@@ -80,14 +80,14 @@ void TcpClient::connectToHost(const QString& hostName, quint16 port) {
     m_isConnected.store(false, std::memory_order_release);
 
 #ifdef Q_OS_WIN
-    // 只向已在本机配对的服务端出示设备证书。
+    // 首次配对也需要设备证书；只有请求客户端证书的 TLS 服务才能收到它。
     QSslConfiguration clientConfig = QSslConfiguration::defaultConfiguration();
     clientConfig.setProtocol(QSsl::TlsV1_2OrLater);
     m_pairPin = Unattended::serverPin(hostName, port);
-    if (!m_pairPin.isEmpty()) {
+    if (!m_pairPin.isEmpty() || QFile::exists(Unattended::identityPath())) {
         QSslCertificate device;
         QSslKey privateKey;
-        if (m_pairPin.size() != 32 || !Unattended::loadIdentity(device, privateKey)) {
+        if ((!m_pairPin.isEmpty() && m_pairPin.size() != 32) || !Unattended::loadIdentity(device, privateKey)) {
             emit errorOccurred(RdError(ErrorCode::NetworkTlsError,
                 QStringLiteral("UltraDesktop device identity unavailable"), "TcpClient"));
             return;
@@ -377,6 +377,28 @@ void TcpClient::handleHeartbeat() {
 
     qCDebug(lcClient) << "收到服务端心跳请求，已发送响应";
 }
+
+#ifdef Q_OS_WIN
+QByteArray TcpClient::deviceDigest() const {
+    const auto cert = m_socket->localCertificate();
+    return cert.isNull() ? QByteArray{} : cert.digest(QCryptographicHash::Sha256);
+}
+
+bool TcpClient::pinPeer(const QString& host, quint16 port, const QByteArray& digest) {
+    const auto cert = peerCertificate();
+    const auto now = QDateTime::currentDateTimeUtc();
+    if (!m_socket->isEncrypted() || digest.size() != 32 || cert.isNull()
+        || cert.digest(QCryptographicHash::Sha256) != digest || cert.effectiveDate() > now
+        || cert.expiryDate() < now || deviceDigest().isEmpty()) return false;
+    const auto saved = Unattended::serverPin(host, port);
+    if (saved.isEmpty()) {
+        QSaveFile file(Unattended::pinFile(host, port));
+        if (!file.open(QIODevice::WriteOnly) || file.write(digest) != 32 || !file.commit()) return false;
+    } else if (saved != digest) return false;
+    m_pairPin = digest;
+    return true;
+}
+#endif
 
 void TcpClient::pauseHeartbeat() {
     m_heartbeatCheckTimer->stop();

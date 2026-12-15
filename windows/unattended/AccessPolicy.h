@@ -34,7 +34,7 @@ struct Target {
     bool operator==(const Target&) const = default;
 };
 
-// 一个服务实例仅有一个当前绑定。每次更新或停用都会销毁所有连接和待处理操作。
+// 一次请求只允许一个已认证连接向目标会话提交一次。
 class AutoLoginCoordinator {
 public:
     using Clock = std::chrono::steady_clock;
@@ -44,15 +44,23 @@ public:
     [[nodiscard]] bool begin(const Access& access, Id connection, const Target& target,
                              Id nonce, Clock::time_point now) {
         if (!access.maySignIn() || !connection || !nonce || phase_ != Phase::Idle
-            || target.session == 0 || target.session == UINT32_MAX || target.sid.empty()
+            || target.session == 0 || target.session == UINT32_MAX || (target.state == Console::Locked && target.sid.empty())
             || (target.state != Console::SignedOut && target.state != Console::Locked)) return false;
         target_ = target;
+        requestedSid_ = target.sid;
         owner_ = connection;
         nonce_ = nonce;
         expires_ = now + std::chrono::seconds(60);
         phase_ = Phase::Pending;
         return true;
     }
+    [[nodiscard]] bool selectAccount(const std::wstring& sid) {
+        if (phase_ != Phase::Pending || sid.empty()
+            || (!target_.sid.empty() && sid != target_.sid)) return false;
+        requestedSid_ = sid;
+        return true;
+    }
+    [[nodiscard]] Id owner() const { return owner_; }
     [[nodiscard]] Id available(const Target& current, Clock::time_point now) const {
         return phase_ == Phase::Pending && now < expires_ && current == target_ ? nonce_ : 0;
     }
@@ -69,7 +77,7 @@ public:
             phase_ = Phase::Idle;
         if (phase_ == Phase::Submitted) {
             if (now >= expires_) phase_ = Phase::Suspended;
-            else if (confirmed == target_.session && current.session == confirmed && current.sid == target_.sid
+            else if (confirmed == target_.session && current.session == confirmed && !requestedSid_.empty() && current.sid == requestedSid_
                 && current.state == Console::Unlocked) phase_ = Phase::Idle;
         }
     }
@@ -81,6 +89,7 @@ public:
 private:
     Phase phase_ = Phase::Idle;
     Target target_;
+    std::wstring requestedSid_;
     Id owner_ = 0;
     Id nonce_ = 0;
     Clock::time_point expires_{};

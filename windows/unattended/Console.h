@@ -6,9 +6,9 @@
 
 namespace Unattended {
 
-inline Target consoleTarget(const std::wstring& sid) {
+inline Target consoleTarget() {
     const DWORD session = WTSGetActiveConsoleSessionId();
-    if (!session || session == MAXDWORD || sid.empty()) return {};
+    if (!session || session == MAXDWORD) return {};
     LPWSTR raw{};
     DWORD bytes{};
     if (!WTSQuerySessionInformationW(nullptr, session, WTSSessionInfoEx, &raw, &bytes))
@@ -20,13 +20,13 @@ inline Target consoleTarget(const std::wstring& sid) {
     WTSFreeMemory(raw);
     if (info.SessionId != session || (info.SessionState != WTSActive
         && info.SessionState != WTSConnected)) return {};
-    Target target{session, sid, Console::Unavailable, static_cast<std::uint64_t>(info.LogonTime.QuadPart)};
+    Target target{session, {}, Console::Unavailable, static_cast<std::uint64_t>(info.LogonTime.QuadPart)};
     Handle token;
     if (WTSQueryUserToken(session, &token.value)) {
         const auto current = tokenSid(token.value);
         if (current.empty()) return {};
-        if (current != sid) target.state = Console::OtherUser;
-        else if (info.SessionFlags == WTS_SESSIONSTATE_LOCK) target.state = Console::Locked;
+        target.sid = current;
+        if (info.SessionFlags == WTS_SESSIONSTATE_LOCK) target.state = Console::Locked;
         else if (info.SessionFlags == WTS_SESSIONSTATE_UNLOCK) target.state = Console::Unlocked;
     } else if (GetLastError() == ERROR_NO_TOKEN && !info.UserName[0]) {
         target.state = Console::SignedOut;
@@ -48,6 +48,19 @@ inline Target consoleTarget(const std::wstring& sid) {
         WTSFreeMemory(list);
     }
     return target;
+}
+
+// 管理操作只允许未锁定的物理控制台用户，远程命名管道与其他会话均被拒绝。
+inline bool localConsoleCaller(HANDLE pipe) {
+    ULONG session{};
+    if (!GetNamedPipeClientSessionId(pipe, &session)) return false;
+    const auto current = consoleTarget();
+    if (current.state != Console::Unlocked || current.session != session) return false;
+    if (!ImpersonateNamedPipeClient(pipe)) return false;
+    Handle token;
+    const BOOL opened = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token.value);
+    if (!RevertToSelf()) TerminateProcess(GetCurrentProcess(), ERROR_ACCESS_DENIED);
+    return opened && tokenSid(token.value) == current.sid;
 }
 
 inline bool verifiedLogonUI(HANDLE pipe, DWORD session) {

@@ -23,7 +23,7 @@
 
 namespace Unattended {
 
-// 每台受控电脑仅绑定一个设备，所有连接共享失败计数。
+// 所有连接共享同一组 UltraDesktop 认证失败计数。
 class LoginThrottle {
     using Clock = std::chrono::steady_clock;
     Clock::time_point blockedUntil{};
@@ -49,6 +49,8 @@ class Peer final : public QSslSocket {
     QString username;
     Mode mode = Mode::None;
     bool exchanged = false;
+    bool waitingForAck = false;
+    QByteArray pendingHello;
     QElapsedTimer active;
     QElapsedTimer heartbeat;
     DesktopState lastState = DesktopState::Waiting;
@@ -72,8 +74,38 @@ class Peer final : public QSslSocket {
         heartbeat.start();
         onAuthorized();
     }
+    void drain() {
+        if (!access.paired) return;
+        while (!buffer.isEmpty() && state() == ConnectedState) {
+            MessageHeader header;
+            QByteArray payload;
+            const auto size = Protocol::parseMessage(buffer, header, payload);
+            if (size < 0) break;
+            if (!size || size > 8192) { abort(); return; }
+            buffer.remove(0, size);
+            process(header.type, payload);
+        }
+    }
     void process(MessageType type, const QByteArray& payload) {
         if (!isEncrypted() || !access.paired) { abort(); return; }
+        if (waitingForAck) {
+            if (type == MessageType::VERSION_EXCHANGE && pendingHello.isEmpty() && !payload.isEmpty()) {
+                pendingHello = payload;
+                return;
+            }
+            if (type != MessageType::DEVICE_APPROVAL || payload != QByteArray(1, char(2))) {
+                abort();
+                return;
+            }
+            waitingForAck = false;
+            active.restart();
+            if (!pendingHello.isEmpty()) {
+                const auto hello = pendingHello;
+                pendingHello.clear();
+                process(MessageType::VERSION_EXCHANGE, hello);
+            }
+            return;
+        }
         if (!exchanged) {
             VersionExchange hello;
             if (type != MessageType::VERSION_EXCHANGE || !hello.decode(payload)
@@ -106,6 +138,10 @@ class Peer final : public QSslSocket {
             authenticate(allowed ? Authentication::PasswordVerified : Authentication::Refused);
             return;
         }
+        if (type == MessageType::LOGIN_ENVELOPE && onEnvelope) {
+            onEnvelope(payload);
+            return;
+        }
         if (type == MessageType::HEARTBEAT_RESPONSE) { active.restart(); return; }
         if (access.mayControl() && lastState == DesktopState::Ready
             && (type == MessageType::KEYBOARD_EVENT || type == MessageType::MOUSE_EVENT)) {
@@ -114,18 +150,18 @@ class Peer final : public QSslSocket {
             onInput(Protocol::createMessage(type, input));
         }
     }
-    bool prepare(const Binding& binding) {
-        if (!binding.enabled) return false;
-        mode = binding.data.mode;
-        access.allowLogin = !binding.suspended;
-        access.allowControl = !binding.data.viewOnly;
+    bool prepare(const AccessSettings& config) {
+        if (!validSettings(config)) return false;
+        mode = config.mode;
+        access.allowLogin = true;
+        access.allowControl = !config.viewOnly;
         if (mode == Mode::Passwordless) return true;
         if (mode != Mode::Password) return false;
-        username = QString::fromWCharArray(binding.data.appUser).trimmed();
-        if (username.isEmpty() || !binding.data.appSecret.password[0]) return false;
+        username = QString::fromWCharArray(config.appUser).trimmed();
+        if (username.isEmpty() || !config.appSecret.password[0]) return false;
         salt.resize(32);
         if (RAND_bytes(reinterpret_cast<unsigned char*>(salt.data()), 32) != 1) return false;
-        auto secret = QString::fromWCharArray(binding.data.appSecret.password);
+        auto secret = QString::fromWCharArray(config.appSecret.password);
         auto input = secret.toUtf8();
         input.append(username.toUtf8());
         secret.fill(QChar());
@@ -140,11 +176,31 @@ public:
     const quint64 id = QRandomGenerator::system()->generate64();
     std::function<void()> onAuthorized;
     std::function<void(const QByteArray&)> onInput;
+    std::function<void(const QByteArray&)> onEnvelope;
+    std::function<bool(const QByteArray&)> onPair;
+    bool pendingApproval = false;
+    void notify(MessageType type, const QByteArray& data) {
+        BaseMessage message;
+        message.data = data;
+        send(type, message);
+    }
+    bool authorize(const AccessSettings& record) {
+        if (!isEncrypted() || !prepare(record)
+            || peerCertificate().digest(QCryptographicHash::Sha256)
+                != QByteArray(reinterpret_cast<const char*>(record.device), 32)) return false;
+        pendingApproval = false;
+        access.paired = true;
+        waitingForAck = true;
+        active.restart();
+        notify(MessageType::DEVICE_APPROVAL, QByteArray(1, char(1)));
+        drain();
+        return true;
+    }
     explicit Peer(QObject* parent, LoginThrottle* guard = nullptr) : QSslSocket(parent), throttle(guard) {}
     ~Peer() override { expected.fill(0); }
 
     bool start(qintptr descriptor, const QSslCertificate& certificate, const QSslKey& key,
-               const QByteArray& pin, std::function<bool(Binding&)> loadBinding) {
+               const QByteArray& pin, std::function<bool(AccessSettings&)> loadConfig) {
         if (!setSocketDescriptor(descriptor)) return false;
         active.start();
         setReadBufferSize(32768);
@@ -158,42 +214,39 @@ public:
         config.setSslOption(QSsl::SslOptionDisableSessionSharing, true);
         setSslConfiguration(config);
         connect(this, &QSslSocket::sslErrors, this, [this, pin](const QList<QSslError>& errors) {
-            if (peerCertificate().digest(QCryptographicHash::Sha256) != pin) return;
+            if (!onPair && peerCertificate().digest(QCryptographicHash::Sha256) != pin) return;
             for (const auto& error : errors)
                 if (error.error() != QSslError::SelfSignedCertificate
                     && error.error() != QSslError::SelfSignedCertificateInChain
                     && error.error() != QSslError::CertificateUntrusted) return;
             ignoreSslErrors(errors);
         });
-        connect(this, &QSslSocket::encrypted, this, [this, pin, loadBinding] {
+        connect(this, &QSslSocket::encrypted, this, [this, pin, loadConfig] {
             const auto peer = peerCertificate();
-            if (peer.isNull() || peer.digest(QCryptographicHash::Sha256) != pin
+            if (peer.isNull()
                 || peer.expiryDate() < QDateTime::currentDateTimeUtc()
                 || peer.effectiveDate() > QDateTime::currentDateTimeUtc()) { abort(); return; }
-            Binding record;
-            if (!loadBinding(record) || memcmp(record.data.device, pin.constData(), 32)
-                || !prepare(record)) { abort(); return; }
-            access.paired = true;
+            const auto device = peer.digest(QCryptographicHash::Sha256);
+            if (device != pin) {
+                if (device.size() != 32 || !onPair || !onPair(device)) { abort(); return; }
+                pendingApproval = true;
+                notify(MessageType::DEVICE_APPROVAL, QByteArray(1, char(0)));
+                return;
+            }
+            AccessSettings record;
+            if (!loadConfig(record) || !authorize(record)) abort();
         });
         connect(this, &QSslSocket::readyRead, this, [this] {
             buffer += readAll();
             if (buffer.size() > 65536) { abort(); return; }
-            while (!buffer.isEmpty() && state() == ConnectedState) {
-                MessageHeader header;
-                QByteArray payload;
-                const auto size = Protocol::parseMessage(buffer, header, payload);
-                if (size < 0) break;
-                if (!size || size > 8192) { abort(); return; }
-                buffer.remove(0, size);
-                process(header.type, payload);
-            }
+            drain();
         });
         startServerEncryption();
         return true;
     }
 
     void tick() {
-        if (active.hasExpired(NetworkConstants::HeartbeatTimeout)) { abort(); return; }
+        if (active.hasExpired((pendingApproval || waitingForAck) ? 90000 : NetworkConstants::HeartbeatTimeout)) { abort(); return; }
         if (access.mayView() && heartbeat.hasExpired(NetworkConstants::HeartbeatInterval)) {
             send(MessageType::HEARTBEAT, BaseMessage{});
             heartbeat.restart();

@@ -21,7 +21,7 @@ $destination = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'UltraDe
 $providerFile = Join-Path $destination 'UltraDesktopCredentialProvider.dll'
 $executable = '"' + (Join-Path $destination 'UltraDesktopService.exe') + '"'
 $files = @(
-    'UltraDesktopAccess.exe', 'UltraDesktopService.exe', 'UltraDesktopAgent.exe',
+    'UltraDesktopService.exe', 'UltraDesktopAgent.exe',
     'UltraDesktopCredentialProvider.dll', 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Network.dll',
     'libcrypto-3-x64.dll', 'libssl-3-x64.dll', 'turbojpeg.dll',
     'tls\qopensslbackend.dll', 'tls\qcertonlybackend.dll', 'tls\qschannelbackend.dll'
@@ -110,7 +110,7 @@ if ($Action -eq 'Install') {
         New-Item -Path $serverKey -Value $providerFile | Out-Null
         New-ItemProperty -LiteralPath $serverKey -Name ThreadingModel -PropertyType String -Value Apartment | Out-Null
         New-Item -Path $providerKey -Value 'UltraDesktop' | Out-Null
-        Write-Output "Installed. No account is bound. Use $destination\UltraDesktopAccess.exe to bind."
+        Write-Output 'Installed. Start UltraDesktop to configure access.'
     } catch {
         if ($createdRegistration) { Remove-ProviderRegistration }
         if ($createdService) { Remove-LocalService }
@@ -141,6 +141,10 @@ if ((Test-Path -LiteralPath $bindingKey) -and
     $null -ne (Get-Item -LiteralPath $bindingKey).GetValue('Binding1')) {
     Remove-ItemProperty -LiteralPath $bindingKey -Name Binding1
 }
+if ((Test-Path -LiteralPath $bindingKey) -and
+    $null -ne (Get-Item -LiteralPath $bindingKey).GetValue('Access2')) {
+    Remove-ItemProperty -LiteralPath $bindingKey -Name Access2
+}
 if (Test-Path -LiteralPath $serviceKey) { Remove-LocalService }
 Remove-InstalledFiles
-Write-Output 'Removed unattended access and its account binding.'
+Write-Output 'Removed unattended access and its device authorization.'

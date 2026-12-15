@@ -3,7 +3,7 @@
 
 namespace Unattended {
 
-// 单线程维护本机管理通道。DACL 只允许管理员和 SYSTEM，禁止远程管道访问。
+// 本机交互用户可提交管理请求，服务还须校验控制台会话和调用者令牌。
 // 客户端在读完答复后关闭连接，先等待 EOF 再 Disconnect，避免丢失答复。
 class ControlPipe {
     Pipe pipe;
@@ -11,7 +11,7 @@ class ControlPipe {
     bool replied = false;
 public:
     bool start() {
-        return pipe.open(Channel, L"D:P(A;;GA;;;SY)(A;;GRGW;;;BA)", 16384);
+        return pipe.open(Channel, L"D:P(A;;GA;;;SY)(A;;GRGW;;;IU)(A;;GRGW;;;BA)", 16384);
     }
     template<typename Callback>
     void poll(Callback callback) {
