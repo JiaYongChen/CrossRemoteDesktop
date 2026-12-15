@@ -1,6 +1,7 @@
 #include "GpuDecodeTarget.h"
 
 #include <cstring>
+#include <limits>
 
 #include <QtCore/QMetaObject>
 #include <QtCore/QThread>
@@ -103,6 +104,7 @@ bool GpuDecodeTarget::ensureWorkerContext() {
 
 void GpuDecodeTarget::cleanup() {
     m_ready = false;
+    m_uploadFailed = false;
     if (!m_workerContext || !m_offSurface) return;
 
     qCDebug(lcClientGL) << "GpuDecodeTarget::cleanup() — context thread:" << m_workerContext->thread()
@@ -145,11 +147,16 @@ void GpuDecodeTarget::cleanup() {
 // ════════════════ mapWriteBuffer ════════════════
 
 unsigned char* GpuDecodeTarget::mapWriteBuffer(int width, int height) {
-    if (!m_ready) return nullptr;
-    if (!ensureWorkerContext()) return nullptr;
+    if (!m_ready || m_uploadFailed || !ensureWorkerContext()) return nullptr;
+    if (QOpenGLContext::currentContext() != m_workerContext) return nullptr;
+    const qint64 bytes = static_cast<qint64>(width) * height * GuiConstants::RgbChannels;
+    if (width <= 0 || height <= 0 || bytes > std::numeric_limits<int>::max()) return nullptr;
 
     ensureTextureSize(width, height);
-    if (!ensurePboSize(width, height)) return nullptr;
+    if (!ensurePboSize(width, height)) {
+        m_uploadFailed = true;
+        return nullptr;
+    }
 
     m_pendingWidth = width;
     m_pendingHeight = height;
@@ -171,13 +178,18 @@ unsigned char* GpuDecodeTarget::mapWriteBuffer(int width, int height) {
         GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
     pbo.release();
 
+    if (!mapped) {
+        m_uploadFailed = true;
+        qCWarning(lcClientGL) << "GpuDecodeTarget: PBO 映射失败，切换到 GUI 线程上传";
+    }
     return static_cast<unsigned char*>(mapped);
 }
 
 // ════════════════ commitWriteBuffer ════════════════
 
 GLsync GpuDecodeTarget::commitWriteBuffer() {
-    if (!m_ready) return nullptr;
+    if (!m_ready || m_uploadFailed || !m_workerContext
+        || QOpenGLContext::currentContext() != m_workerContext) return nullptr;
 
     auto* f = m_workerContext->extraFunctions();
     if (!f) return nullptr;
@@ -190,6 +202,12 @@ GLsync GpuDecodeTarget::commitWriteBuffer() {
 
     const int targetIdx = 1 - m_displayTexIndex.load();
 
+    // IDecodeTarget 的 RGB 缓冲为紧密排列，不继承其他上传操作的行布局。
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+
     if (m_usePersistent && m_persistentPboId[m_pboWriteIdx]) {
         // 持久映射路径：PBO 始终处于映射状态，直接 glTexSubImage2D
         f->glBindBuffer(GL_PIXEL_UNPACK_BUFFER, m_persistentPboId[m_pboWriteIdx]);
@@ -201,7 +219,12 @@ GLsync GpuDecodeTarget::commitWriteBuffer() {
         // 标准 PBO 路径：解除映射 → glTexSubImage2D
         QOpenGLBuffer& pbo = m_pbo[m_pboWriteIdx];
         if (!pbo.bind()) return nullptr;
-        f->glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
+        if (!f->glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER)) {
+            pbo.release();
+            m_uploadFailed = true;
+            qCWarning(lcClientGL) << "GpuDecodeTarget: PBO 数据失效，切换到 GUI 线程上传";
+            return nullptr;
+        }
 
         glBindTexture(GL_TEXTURE_2D, m_textureId[targetIdx]);
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height,
@@ -209,10 +232,27 @@ GLsync GpuDecodeTarget::commitWriteBuffer() {
         pbo.release();
     }
 
-    GLsync fence = f->glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-    f->glFlush();
+    GLsync fence = finishUpload();
+    if (fence) m_pboWriteIdx = (m_pboWriteIdx + 1) % GuiConstants::PboCount;
+    return fence;
+}
 
-    m_pboWriteIdx = (m_pboWriteIdx + 1) % GuiConstants::PboCount;
+GLsync GpuDecodeTarget::finishUpload() {
+    const GLenum error = glGetError();
+    if (error != GL_NO_ERROR) {
+        m_uploadFailed = true;
+        qCWarning(lcClientGL) << "GpuDecodeTarget: 纹理上传失败，切换到 GUI 线程上传，GL 错误:"
+                             << Qt::hex << error;
+        return nullptr;
+    }
+    auto* f = m_workerContext->extraFunctions();
+    GLsync fence = f->glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!fence) {
+        m_uploadFailed = true;
+        qCWarning(lcClientGL) << "GpuDecodeTarget: 上传同步对象创建失败，切换到 GUI 线程上传";
+        return nullptr;
+    }
+    f->glFlush();
     return fence;
 }
 
@@ -221,22 +261,7 @@ GLsync GpuDecodeTarget::commitWriteBuffer() {
 GLsync GpuDecodeTarget::uploadPixels(const unsigned char* data,
                                       int width, int height) {
     unsigned char* dst = mapWriteBuffer(width, height);
-    if (!dst) {
-        // PBO 映射失败 → 降级到直接 glTexSubImage2D（CPU 拷贝）
-        ensureTextureSize(width, height);
-        const int targetIdx = 1 - m_displayTexIndex.load();
-        glBindTexture(GL_TEXTURE_2D, m_textureId[targetIdx]);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height,
-                        GL_RGB, GL_UNSIGNED_BYTE, data);
-
-        // PBO 映射失败时，直接上传与 fence 创建都使用当前解码上下文。
-        auto* ctx = QOpenGLContext::currentContext();
-        auto* f = ctx ? ctx->extraFunctions() : nullptr;
-        if (!f) return nullptr;
-        GLsync fence = f->glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-        f->glFlush();
-        return fence;
-    }
+    if (!dst) return nullptr;
 
     const int totalBytes = width * height * GuiConstants::RgbChannels;
     std::memcpy(dst, data, static_cast<size_t>(totalBytes));
@@ -272,7 +297,7 @@ bool GpuDecodeTarget::ensureTextureSize(int width, int height) {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8,
                      width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, nullptr);
     }

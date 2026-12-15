@@ -1,6 +1,9 @@
 #include "TurboJpegDecoder.h"
 
+#include <cstring>
+
 #include "client/decode/IDecodeTarget.h"
+#include "common/config/GuiConstants.h"
 #include "common/logging/LoggingCategories.h"
 
 TurboJpegDecoder::TurboJpegDecoder() {
@@ -47,9 +50,11 @@ bool TurboJpegDecoder::decode(
         m_buffer = QImage(w, h, QImage::Format_RGB888);
     }
 
-    // 3. CPU 解码
+    if (m_buffer.isNull()) return false;
+
+    // 3. CPU 解码使用 QImage 的实际行跨度。
     if (tjDecompress2(m_handle, src, srcSize, m_buffer.bits(),
-                      w, 0, h, TJPF_RGB, TJFLAG_FASTDCT) != 0) {
+                      w, static_cast<int>(m_buffer.bytesPerLine()), h, TJPF_RGB, TJFLAG_FASTDCT) != 0) {
         qCWarning(lcClient) << "TurboJpegDecoder: tjDecompress2 failed:"
                             << tjGetErrorStr2(m_handle);
         return false;
@@ -60,7 +65,18 @@ bool TurboJpegDecoder::decode(
 
     // 4. 通过 target 上传到 GL 纹理（如果可用）
     if (m_target) {
-        *outFence = m_target->uploadPixels(m_buffer.bits(), w, h);
+        const qsizetype packedStride = static_cast<qsizetype>(w) * GuiConstants::RgbChannels;
+        if (m_buffer.bytesPerLine() == packedStride) {
+            *outFence = m_target->uploadPixels(m_buffer.constBits(), w, h);
+        } else {
+            m_packedPixels.resize(packedStride * h);
+            for (int row = 0; row < h; ++row) {
+                std::memcpy(m_packedPixels.data() + packedStride * row,
+                            m_buffer.constScanLine(row), static_cast<size_t>(packedStride));
+            }
+            *outFence = m_target->uploadPixels(
+                reinterpret_cast<const unsigned char*>(m_packedPixels.constData()), w, h);
+        }
     } else {
         *outFence = nullptr;
     }

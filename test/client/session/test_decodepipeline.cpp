@@ -25,14 +25,19 @@ private slots:
 void DecodePipelineRestartTest::decodedJpegReachesViewport_data() {
     QTest::addColumn<bool>("workerUpload");
     QTest::addColumn<bool>("unavailableTarget");
-    QTest::newRow("worker-gl-upload") << true << false;
-    QTest::newRow("cpu-gui-upload") << false << false;
-    QTest::newRow("unavailable-gl-target") << true << true;
+    QTest::addColumn<QSize>("sourceSize");
+    for (const QSize& size : {QSize(64, 32), QSize(1365, 33), QSize(1366, 768), QSize(1367, 35)}) {
+        const QByteArray prefix = QStringLiteral("%1x%2-").arg(size.width()).arg(size.height()).toUtf8();
+        QTest::newRow((prefix + "worker-gl-upload").constData()) << true << false << size;
+        QTest::newRow((prefix + "cpu-gui-upload").constData()) << false << false << size;
+        QTest::newRow((prefix + "unavailable-gl-target").constData()) << true << true << size;
+    }
 }
 
 void DecodePipelineRestartTest::decodedJpegReachesViewport() {
     QFETCH(bool, workerUpload);
     QFETCH(bool, unavailableTarget);
+    QFETCH(QSize, sourceSize);
     if (QApplication::platformName() == QStringLiteral("offscreen")
         || QApplication::platformName() == QStringLiteral("minimal")) {
         QSKIP("当前 Qt 平台插件不支持 QOpenGLWidget");
@@ -59,14 +64,14 @@ void DecodePipelineRestartTest::decodedJpegReachesViewport() {
     QSignalSpy errors(&pipeline, &DecodePipeline::decodeError);
 
     const QColor expected(32, 96, 192);
-    QImage source(64, 32, QImage::Format_RGB888);
+    QImage source(sourceSize, QImage::Format_RGB888);
     source.fill(expected);
     ScreenData data;
     QBuffer buffer(&data.imageData);
     QVERIFY(buffer.open(QIODevice::WriteOnly));
     QVERIFY(source.save(&buffer, "JPEG", 95));
-    data.width = 64;
-    data.height = 32;
+    data.width = static_cast<quint16>(source.width());
+    data.height = static_cast<quint16>(source.height());
     data.dataSize = static_cast<quint32>(data.imageData.size());
 
     pipeline.start();

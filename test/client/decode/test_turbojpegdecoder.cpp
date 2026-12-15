@@ -1,8 +1,28 @@
+#include <cstring>
+
 #include <QtCore/QBuffer>
+#include <QtCore/QByteArray>
 #include <QtGui/QImage>
 #include <QtTest/QTest>
 
+#include "client/decode/IDecodeTarget.h"
 #include "client/decode/TurboJpegDecoder.h"
+
+// 上传器按无填充 RGB 接收数据；返回空 fence 以验证同帧 CPU 回退。
+class RecordingDecodeTarget : public IDecodeTarget {
+public:
+    QByteArray pixels;
+    unsigned char* mapWriteBuffer(int, int) override { return nullptr; }
+    GLsync commitWriteBuffer() override { return nullptr; }
+    GLsync uploadPixels(const unsigned char* data, int width, int height) override {
+        pixels = QByteArray(reinterpret_cast<const char*>(data), width * height * 3);
+        return nullptr;
+    }
+    void swapDisplay() override {}
+    GLuint displayTexture() const override { return 0; }
+    int textureWidth() const override { return 0; }
+    int textureHeight() const override { return 0; }
+};
 
 /**
  * @brief TurboJpegDecoder 单元测试
@@ -47,6 +67,54 @@ private slots:
         QVERIFY(!outImage.isNull());
         QCOMPARE(outImage.width(), 32);
         QCOMPARE(outImage.height(), 24);
+    }
+
+    void decode_oddWidthPreservesRows_data()
+    {
+        QTest::addColumn<int>("width");
+        QTest::newRow("one-padding-byte") << 1365;
+        QTest::newRow("two-padding-bytes") << 1366;
+        QTest::newRow("three-padding-bytes") << 1367;
+    }
+
+    void decode_oddWidthPreservesRows()
+    {
+        QFETCH(int, width);
+        QImage source(width, 33, QImage::Format_RGB888);
+        for (int row = 0; row < source.height(); ++row) {
+            for (int col = 0; col < source.width(); ++col) {
+                source.setPixelColor(col, row, QColor((row * 7 + col / 16) % 256,
+                                                     (row * 3 + 80) % 256, 192));
+            }
+        }
+        QByteArray jpeg;
+        QBuffer buffer(&jpeg);
+        QVERIFY(buffer.open(QIODevice::WriteOnly));
+        QVERIFY(source.save(&buffer, "JPEG", 95));
+        const QImage reference = QImage::fromData(jpeg).convertToFormat(QImage::Format_RGB888);
+        QVERIFY(!reference.isNull());
+
+        TurboJpegDecoder decoder;
+        RecordingDecodeTarget target;
+        decoder.setDecodeTarget(&target);
+        int w = 0, h = 0;
+        GLsync fence = nullptr;
+        QImage fallback;
+        QVERIFY(decoder.decode(jpeg, &w, &h, &fence, &fallback));
+        QVERIFY(fence == nullptr);
+        QCOMPARE(fallback.size(), source.size());
+        QCOMPARE(target.pixels.size(), width * source.height() * 3);
+        for (int row = 0; row < h; ++row) {
+            for (const int col : {0, width / 2, width - 1}) {
+                const QColor actual = fallback.pixelColor(col, row);
+                const QColor expected = reference.pixelColor(col, row);
+                QVERIFY(qAbs(actual.red() - expected.red()) <= 4);
+                QVERIFY(qAbs(actual.green() - expected.green()) <= 4);
+                QVERIFY(qAbs(actual.blue() - expected.blue()) <= 4);
+            }
+            QCOMPARE(std::memcmp(target.pixels.constData() + row * width * 3,
+                                 fallback.constScanLine(row), static_cast<size_t>(width) * 3), 0);
+        }
     }
 
     void decode_invalidData_returnsFalse()

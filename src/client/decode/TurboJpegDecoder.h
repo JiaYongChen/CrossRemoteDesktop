@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QtCore/QByteArray>
 #include <QtGui/QImage>
 
 #include "IDecoder.h"
@@ -28,4 +29,5 @@ public:
 private:
     tjhandle m_handle = nullptr;
     QImage   m_buffer;  ///< CPU 解码缓冲复用
+    QByteArray m_packedPixels;  ///< 上传用紧密排列 RGB，排除 QImage 行填充
 };

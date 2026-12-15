@@ -1,8 +1,11 @@
+#include <cstring>
+
 #include <QtCore/QCoreApplication>
 #include <QtGui/QColor>
 #include <QtGui/QImage>
 #include <QtGui/QOpenGLContext>
 #include <QtGui/QOpenGLFunctions>
+#include <QtGui/QOpenGLExtraFunctions>
 #include <QtTest/QTest>
 #include <QtWidgets/QApplication>
 
@@ -81,6 +84,45 @@ private slots:
         QCOMPARE(vp.paintOverColor(Qt::magenta, QPoint(64, 64)), QColor(Qt::black));
         vp.forceRepaint();
         QCOMPARE(vp.paintOverColor(Qt::green, QPoint(64, 64)), QColor(Qt::black));
+    }
+
+    void testUploadErrorFallsBackToCpuImage()
+    {
+        if (QApplication::platformName() == QStringLiteral("offscreen")
+            || QApplication::platformName() == QStringLiteral("minimal")) {
+            QSKIP("当前 Qt 平台插件不支持 QOpenGLWidget");
+        }
+        TestViewport viewport;
+        viewport.setAttribute(Qt::WA_DontShowOnScreen);
+        viewport.resize(128, 64);
+        viewport.show();
+        QTRY_VERIFY(viewport.isValid());
+        auto* target = viewport.decodeTarget();
+        QVERIFY(target->ensureWorkerContext());
+        QVERIFY(target->workerContext()->makeCurrent(target->offscreenSurface()));
+        QImage image(64, 32, QImage::Format_RGB888);
+        image.fill(Qt::cyan);
+        unsigned char* pixels = target->mapWriteBuffer(image.width(), image.height());
+        QVERIFY(pixels);
+        std::memcpy(pixels, image.constBits(), static_cast<size_t>(image.width() * image.height() * 3));
+
+        // 缩小后台纹理，制造真实的上传范围错误，验证失败不能返回有效 fence。
+        auto* gl = target->workerContext()->extraFunctions();
+        gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, 1, 1, 0, GL_RGB, GL_UNSIGNED_BYTE, nullptr);
+        QCOMPARE(gl->glGetError(), GLenum(GL_NO_ERROR));
+        QVERIFY(target->commitWriteBuffer() == nullptr);
+        QCOMPARE(gl->glGetError(), GLenum(GL_NO_ERROR));
+        QVERIFY(target->mapWriteBuffer(image.width(), image.height()) == nullptr);
+        target->workerContext()->doneCurrent();
+
+        TripleBuffer<FrameSlot> frames;
+        viewport.attachFrameBuffer(&frames);
+        FrameSlot* slot = nullptr;
+        const int index = frames.acquireWrite(slot);
+        slot->image = image;
+        slot->remoteSize = image.size();
+        frames.commitWrite(index);
+        QCOMPARE(viewport.paintOverColor(Qt::magenta, QPoint(64, 32)), QColor(Qt::cyan));
     }
 
     void testRepaintWithoutNewFrame_data()

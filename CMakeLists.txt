@@ -8,7 +8,7 @@ if((CMAKE_HOST_APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         "Minimum macOS deployment target")
 endif()
 
-project(CrossRemoteDesktop VERSION 2.0.4 LANGUAGES CXX C)
+project(CrossRemoteDesktop VERSION 2.0.5 LANGUAGES CXX C)
 
 # Objective-C++ 仅供 macOS 平台实现使用，Linux/Windows 不要求该编译器。
 if(APPLE)

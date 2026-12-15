@@ -51,6 +51,7 @@ public:
     [[nodiscard]] bool ensureWorkerContext();
 
 private:
+    GLsync finishUpload();
     bool ensureTextureSize(int width, int height);
     bool ensurePboSize(int width, int height);
     void createPersistentPBOs(int size);
@@ -75,5 +76,6 @@ private:
     int                m_pendingWidth = 0;
     int                m_pendingHeight = 0;
     bool               m_ready = false;
+    bool               m_uploadFailed = false;
 };
 

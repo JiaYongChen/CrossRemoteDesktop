@@ -37,6 +37,8 @@
 
 Windows 使用系统远程桌面（RDP）时，应在要共享的 RDP 登录会话内运行服务端。程序捕获其所在会话的桌面，不会跨 Windows 登录会话采集。RDP 会话使用 GDI 捕获；从本地桌面切入 RDP 时也会自动切换。
 
+当前普通桌面模式尚未支持 Windows 锁屏/登录界面远控；常驻服务、会话采集 Agent 与远程登录的实施方案见 [Windows 锁屏与登录界面远控方案](docs/WINDOWS_LOCK_SCREEN.md)。
+
 **RDP 窗口最小化导致黑屏**：Windows 的 mstsc 客户端默认可能暂停远端桌面绘制；此时即使网络连接正常，服务端也可能无法获取有效画面。先将 mstsc 恢复到非最小化状态确认。需要保持最小化时，在**发起 mstsc 连接的电脑**上运行以下 PowerShell 命令，仅修改当前用户的 RDP 客户端设置，然后关闭并重新建立 mstsc 连接：
 
 ```powershell

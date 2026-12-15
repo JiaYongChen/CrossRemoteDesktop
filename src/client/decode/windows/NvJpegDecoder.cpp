@@ -277,6 +277,7 @@ bool NvJpegDecoder::decodeGpu(const QByteArray& jpegData,
 
     // 6. 提交 PBO 写入
     *outFence = m_target->commitWriteBuffer();
+    if (!*outFence) return false;
     *outWidth = w;
     *outHeight = h;
     return true;
