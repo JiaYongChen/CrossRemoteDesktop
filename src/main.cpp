@@ -3,7 +3,6 @@
 #include <unistd.h>
 #endif
 
-#include <QtCore/QCommandLineOption>
 #include <QtCore/QCommandLineParser>
 #include <QtCore/QDir>
 #include <QtCore/QStandardPaths>
@@ -16,6 +15,7 @@
 
 #include "app/ConnectionDialog.h"
 #include "app/MainWindow.h"
+#include "app/TerminalCommand.h"
 #include "common/config/NetworkConstants.h"
 #include "common/config/ProtocolConstants.h"
 #include "common/config/SettingsManager.h"
@@ -222,6 +222,8 @@ void applyStyles(QApplication& app) {
 }
 
 int main(int argc, char* argv[]) {
+    // 查询和帮助必须在图形平台、日志、配置迁移以及服务管理之前退出。
+    if (TerminalCommand::requested(argc, argv)) return TerminalCommand::run(argc, argv);
     int result = 0;
 
     // ── QApplication 内层作用域：离开时正常析构以清理主线程 QThreadStorage ──
@@ -235,14 +237,7 @@ int main(int argc, char* argv[]) {
         qCInfo(lcApp) << "setQuitOnLastWindowClosed(false) applied to prevent auto-quit when closing last window";
 
         QCommandLineParser parser;
-        parser.setApplicationDescription("UltraDesktop - 跨平台远程桌面应用程序");
-        parser.addHelpOption();
-        parser.addVersionOption();
-
-        QCommandLineOption connectOption(QStringList() << "c" << "connect",
-            "自动连接到指定的主机", "host:port");
-        parser.addOption(connectOption);
-
+        TerminalCommand::addOptions(parser);
         parser.process(app);
 
         try {
@@ -269,8 +264,8 @@ int main(int argc, char* argv[]) {
                 window.show();
             }
 
-            if ( parser.isSet(connectOption) ) {
-                QString connectTo = parser.value(connectOption);
+            if (parser.isSet("connect")) {
+                QString connectTo = parser.value("connect");
                 QString host;
                 int port = 0;
                 ConnectionDialog::parseHostPort(connectTo.trimmed(), NetworkConstants::DefaultServerPort, host, port);

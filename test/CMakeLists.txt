@@ -102,6 +102,7 @@ list(APPEND _TEST_BASE_ENV
 qt_add_library(common_test_core STATIC
     ../src/common/logging/LoggingCategories.cpp
     ../src/common/config/SettingsManager.cpp
+    ../src/common/config/LocalAccessCode.cpp
     ../src/common/config/ConnectionHistory.cpp
     ../src/common/crypto/PasswordCrypto.cpp
 )
@@ -356,6 +357,24 @@ add_rd_test(TARGET test_clienthandlerworker  NAME ClientHandlerWorkerTest
     SOURCES server/clienthandler/test_clienthandlerworker.cpp
     LIBRARIES Qt6::Core Qt6::Test common_test_core
     TIMEOUT 60  LABELS unit server worker network)
+
+# Windows 终端查询。替身使用真实参数解析与输出路径，隔离存储，绝不进入应用启动流程。
+if(WIN32)
+    qt_add_executable(access_code_cli_fixture WIN32
+        app/access_code_cli_fixture.cpp ../src/app/TerminalCommand.cpp)
+    target_compile_definitions(access_code_cli_fixture PRIVATE APP_VERSION_STR="${CrossRemoteDesktop_VERSION}")
+    target_link_libraries(access_code_cli_fixture PRIVATE Qt6::Core common_test_core)
+    target_link_options(access_code_cli_fixture PRIVATE
+        $<$<AND:$<CONFIG:Debug>,$<CXX_COMPILER_ID:MSVC>>:/SUBSYSTEM:CONSOLE>)
+    add_rd_test(TARGET test_access_code_cli NAME AccessCodeCliTest
+        SOURCES app/test_access_code_cli.cpp
+        LIBRARIES Qt6::Core Qt6::Test common_test_core advapi32
+        TIMEOUT 60 LABELS integration app config)
+    target_compile_definitions(test_access_code_cli PRIVATE
+        ACCESS_CODE_CLI_FIXTURE="$<TARGET_FILE:access_code_cli_fixture>"
+        APP_VERSION_STR="${CrossRemoteDesktop_VERSION}")
+    add_dependencies(test_access_code_cli access_code_cli_fixture)
+endif()
 
 # unit / server auth
 if(WIN32)

@@ -1,0 +1,239 @@
+#include <windows.h>
+#include <sddl.h>
+
+#include <QtCore/QCoreApplication>
+#include <QtCore/QCryptographicHash>
+#include <QtCore/QDateTime>
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QJsonArray>
+#include <QtCore/QJsonDocument>
+#include <QtCore/QJsonObject>
+#include <QtCore/QProcess>
+#include <QtCore/QScopeGuard>
+#include <QtCore/QStandardPaths>
+#include <QtCore/QTemporaryDir>
+#include <QtTest/QTest>
+
+#include "common/config/LocalAccessCode.h"
+#include "common/config/RemoteAccessSettings.h"
+#include "common/config/SettingsManager.h"
+#include "common/crypto/PasswordCrypto.h"
+
+namespace {
+const auto program = QStringLiteral(ACCESS_CODE_CLI_FIXTURE);
+const auto query = QStringLiteral("--show-access-code");
+const auto consoleValue = QStringLiteral("ConsoleTest234");
+
+bool put(const QString& path, const QByteArray& bytes)
+{
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.flush();
+}
+
+// 输出与期望值只在内存中比较，任何失败都不能让 QtTest 打印原值。
+QByteArray snapshot(const QDir& dir)
+{
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    for (const auto& info : dir.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden)) {
+        hash.addData(info.fileName().toUtf8());
+        hash.addData(QByteArray::number(info.lastModified().toMSecsSinceEpoch()));
+        QFile file(info.filePath());
+        if (file.open(QIODevice::ReadOnly)) hash.addData(file.readAll());
+    }
+    return hash.result();
+}
+
+// 在单独的隐藏控制台中启动替身，不传标准句柄，覆盖 Release 的 AttachConsole 路径。
+int runInConsole()
+{
+    const auto output = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (output == INVALID_HANDLE_VALUE) return 91;
+    const auto closeOutput = qScopeGuard([&] { CloseHandle(output); });
+    CONSOLE_SCREEN_BUFFER_INFO info{};
+    if (!GetConsoleScreenBufferInfo(output, &info)) return 92;
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION child{};
+    auto command = ('"' + QDir::toNativeSeparators(program) + "\" " + query).toStdWString();
+    if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &child))
+        return 93;
+    const auto closeChild = qScopeGuard([&] { CloseHandle(child.hThread); CloseHandle(child.hProcess); });
+    DWORD code = 1;
+    if (WaitForSingleObject(child.hProcess, 5000) != WAIT_OBJECT_0
+        || !GetExitCodeProcess(child.hProcess, &code) || code != 0) return 94;
+    wchar_t line[64]{};
+    DWORD count = 0;
+    if (!ReadConsoleOutputCharacterW(output, line, static_cast<DWORD>(consoleValue.size()),
+                                     info.dwCursorPosition, &count)) return 95;
+    return QString::fromWCharArray(line, count) == consoleValue ? 0 : 96;
+}
+} // namespace
+
+class AccessCodeCliTest : public QObject {
+    Q_OBJECT
+private:
+    static void check(const QDir& dir, int status, const QByteArray& expected = {},
+                      const QStringList& arguments = {query}, bool console = false)
+    {
+        const auto before = snapshot(dir);
+        QProcess process;
+        process.setWorkingDirectory(dir.path());
+        if (console) {
+            process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) {
+                args->flags = (args->flags & ~DWORD(CREATE_NO_WINDOW)) | CREATE_NEW_CONSOLE;
+                // 让隐藏父进程的默认句柄指向新控制台。否则 Debug 子进程会沿用
+                // QProcess 创建的管道，把输出写回测试进程而非 CONOUT$。
+                args->startupInfo->dwFlags &= ~DWORD(STARTF_USESTDHANDLES);
+                args->startupInfo->dwFlags |= STARTF_USESHOWWINDOW;
+                args->startupInfo->wShowWindow = SW_HIDE;
+            });
+            process.start(QCoreApplication::applicationFilePath(), {"--hidden-console"});
+        } else {
+            process.start(program, arguments);
+        }
+        QVERIFY(process.waitForFinished(10000));
+        QCOMPARE(process.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(process.exitCode(), status);
+        const auto out = process.readAllStandardOutput();
+        const auto err = process.readAllStandardError();
+        if (status) {
+            QVERIFY(out.isEmpty());
+            QVERIFY(!err.trimmed().isEmpty());
+        } else {
+            QVERIFY(err.isEmpty());
+            const bool matches = arguments.contains("--help")
+                ? out.contains("--show-access-code") && out.contains("--connect")
+                : out == expected;
+            QVERIFY(matches);
+        }
+        QVERIFY(before == snapshot(dir));
+    }
+
+private slots:
+    void helpAndVersion()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        QVERIFY(put(tmp.filePath("cli-test.marker"), {}));
+        QVERIFY(put(tmp.filePath("fixture.json"), "{broken"));
+        const QDir dir(tmp.path());
+        check(dir, 0, {}, {"--help"});
+        check(dir, 0, QByteArrayLiteral("UltraDesktop " APP_VERSION_STR "\n"), {"--version"});
+    }
+
+    void matchesGui()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        QVERIFY(put(tmp.filePath("cli-test.marker"), {}));
+        const QDir dir(tmp.path());
+        SettingsManager settings(tmp.filePath("fixture.json"));
+        QVERIFY(settings.load());
+        QVERIFY(settings.initializeAccessCode());
+        QVERIFY(settings.accessCodePending());
+        const auto pending = RemoteAccessSettings::load(settings);
+        QVERIFY(pending.has_value());
+        check(dir, 0, pending->toUtf8() + '\n');
+        QVERIFY(settings.accessCodePending());
+        const auto custom = QStringLiteral("  本机 Ω AbC  ");
+        QVERIFY(settings.saveAccessCode(custom));
+        const auto current = RemoteAccessSettings::load(settings);
+        QVERIFY(current.has_value());
+        check(dir, 0, current->toUtf8() + '\n');
+        check(dir, 1, {}, {query, "--connect", "host"});
+        check(dir, 1, {}, {"--unknown", query});
+        check(dir, 1, {}, {query, query});
+        check(dir, 1, {}, {query + "=ignored"});
+        QVERIFY(settings.saveAccessCode(consoleValue));
+        check(dir, 0, {}, {query}, true);
+    }
+
+    void readOnlyLookup_data()
+    {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<int>("status");
+        const auto add = [](const char* name, int status) {
+            QTest::newRow(name) << QString::fromLatin1(name) << status;
+        };
+        add("only-user-record", 0);
+        add("user-record-first", 0);
+        add("empty", 2);
+        add("legacy-enabled", 2);
+        add("history-only", 2);
+        add("legacy-disabled", 3);
+        add("permission-denied", 4);
+        add("invalid-config", 5);
+        add("lost-record", 5);
+        add("broken-record", 6);
+        add("wrong-purpose", 6);
+        add("newline", 7);
+        add("escape", 7);
+    }
+
+    void readOnlyLookup()
+    {
+        QFETCH(QString, name);
+        QFETCH(int, status);
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        QVERIFY(put(tmp.filePath("cli-test.marker"), {}));
+        const auto config = tmp.filePath("fixture.json");
+        const auto record = tmp.filePath("fixture.bin");
+        QString code = RemoteAccessSettings::generate();
+        if (name == "newline") code += '\n';
+        if (name == "escape") code += QChar(27);
+        const auto local = PasswordCrypto::seal(LocalAccessCode::Purpose, 'A' + code);
+        const auto remote = PasswordCrypto::seal("UltraDesktop/history/v1/other/5921",
+                                                  'A' + RemoteAccessSettings::generate());
+        QVERIFY(!local.isEmpty() && !remote.isEmpty());
+        QJsonObject server;
+        if (name == "legacy-enabled" || name == "legacy-disabled") {
+            server["passwordEnabled"] = name == "legacy-enabled";
+            server["username"] = "fixture";
+            server["password"] = PasswordCrypto::encrypt("fixture", code);
+        }
+        if (name == "lost-record") server["accessCodeInitialized"] = true;
+        if (name == "permission-denied" || name == "user-record-first" || name == "broken-record")
+            server["accessCode"] = PasswordCrypto::seal(LocalAccessCode::Purpose, 'A' + RemoteAccessSettings::generate());
+        const QJsonArray history{QJsonObject{{"host", "other"}, {"accessCode", remote}, {"rememberAccessCode", true}},
+                                 QJsonObject{{"host", "legacy"}, {"password", "invalid"}, {"username", "fixture"}}};
+        const QJsonObject data{{"Server", server}, {"ConnectionHistory", history}};
+        if (name == "invalid-config") {
+            QVERIFY(put(config, "{broken"));
+        } else if (name != "empty" && name != "only-user-record") {
+            QVERIFY(put(config, QJsonDocument(data).toJson()));
+        }
+        if (name == "wrong-purpose") {
+            QVERIFY(put(record, remote.toLatin1()));
+        } else if (name == "broken-record") {
+            QVERIFY(put(record, "not-base64!"));
+        } else if (status == 0 || status == 3 || status == 4 || status == 7 || name == "invalid-config") {
+            QVERIFY(put(record, local.toLatin1()));
+        }
+        if (name == "permission-denied") {
+            // 只对本例临时文件拒绝 FILE_READ_DATA，仍保留所有者删除权限。
+            PSECURITY_DESCRIPTOR descriptor = nullptr;
+            QVERIFY(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                L"D:P(D;;0x1;;;WD)(A;;FA;;;OW)", SDDL_REVISION_1, &descriptor, nullptr));
+            const auto release = qScopeGuard([&] { LocalFree(descriptor); });
+            QVERIFY(SetFileSecurityW(QDir::toNativeSeparators(record).toStdWString().c_str(),
+                                     DACL_SECURITY_INFORMATION, descriptor));
+            QFile denied(record);
+            QVERIFY(!denied.open(QIODevice::ReadOnly));
+        }
+        check(QDir(tmp.path()), status, code.toUtf8() + '\n');
+    }
+};
+
+int main(int argc, char* argv[])
+{
+    QStandardPaths::setTestModeEnabled(true);
+    if (argc == 2 && QByteArray(argv[1]) == "--hidden-console") return runInConsole();
+    QCoreApplication app(argc, argv);
+    AccessCodeCliTest test;
+    return QTest::qExec(&test, argc, argv);
+}
+
+#include "test_access_code_cli.moc"

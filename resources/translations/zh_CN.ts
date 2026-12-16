@@ -956,6 +956,57 @@
     </message>
 </context>
 <context>
+    <name>TerminalCommand</name>
+    <message>
+        <source>本机识别码尚未初始化。请先在本机启动 UltraDesktop 完成设置。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>远程访问保护已关闭，不能显示旧识别码。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>权限不足。请使用设置本机识别码的用户账户查询。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法读取本机配置或识别码记录。请检查文件是否完整。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法解密本机识别码。请核对当前用户和加密记录。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>识别码含有终端控制字符，请在应用界面查看。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法输出识别码，请在终端中运行此命令。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>UltraDesktop 跨平台远程桌面</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>自动连接到指定的主机</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>仅显示当前用户的本机识别码并退出。请单独使用，注意保护终端输出。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>命令行参数无效。请单独使用 --show-access-code 或 --help。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法确定当前用户的本地数据目录。</source>
+        <translation type="unfinished"></translation>
+    </message>
+</context>
+<context>
     <name>UnattendedController</name>
     <message>
         <source>配置读取失败</source>

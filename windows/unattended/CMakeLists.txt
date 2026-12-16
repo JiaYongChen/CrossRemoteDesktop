@@ -16,6 +16,7 @@ add_library(ud_tls STATIC
     ${root}/server/clienthandler/AuthHandler.cpp
     ${root}/server/service/TcpServer.cpp
     ${root}/common/config/SettingsManager.cpp
+    ${root}/common/config/LocalAccessCode.cpp
     ${root}/common/config/ConnectionHistory.cpp
     ${root}/common/crypto/SelfSignedCertificate.cpp
     ${root}/common/crypto/PasswordCrypto.cpp)

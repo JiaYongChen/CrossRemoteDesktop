@@ -15,19 +15,18 @@
 #include <QtCore/QMutexLocker>
 #include <QtCore/QSaveFile>
 #include <QtCore/QSettings>
-#include <QtCore/QStandardPaths>
 #include <QtCore/QStringList>
 #include <QtCore/QThread>
 #include <QtCore/QTimer>
 #include <QtCore/QVariant>
 
 #include "common/config/ConnectionHistory.h"
+#include "LocalAccessCode.h"
 #include "common/config/RemoteAccessSettings.h"
 #include "common/crypto/PasswordCrypto.h"
 #include "common/logging/LoggingCategories.h"
 
 namespace {
-const auto CodePurpose = QByteArrayLiteral("UltraDesktop/local/v1");
 
 // 只有未设置旧密码或明确关闭旧密码时才可以首次生成。读取失败不自动覆盖。
 std::optional<QString> legacyCode(const QJsonObject& server)
@@ -63,8 +62,7 @@ SettingsManager::SettingsManager(const QString &filePath, QObject *parent)
 #ifdef Q_OS_WIN
     // Debug、Release 和移动后的程序共用当前用户的识别码。显式指定其他配置时保持隔离。
     if (m_filePath == QCoreApplication::applicationDirPath() + "/config.json") {
-        const auto base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
-        if (!base.isEmpty()) m_codeFile = base + QStringLiteral("/UltraDesktop/access-code.bin");
+        m_codeFile = LocalAccessCode::userFile();
     }
 #endif
 
@@ -192,24 +190,10 @@ std::optional<QString> SettingsManager::codeRecordLocked() const
 {
     const auto field = m_root.value("Server");
     if (m_loadFailed || (!field.isUndefined() && !field.isObject())) return std::nullopt;
-    const auto server = field.toObject();
-    QString ciphertext;
-    if (!m_codeFile.isEmpty() && QFileInfo::exists(m_codeFile)) {
-        QFile file(m_codeFile);
-        if (!file.open(QIODevice::ReadOnly) || file.size() > 16384) return std::nullopt;
-        ciphertext = QString::fromLatin1(file.readAll());
-        if (file.error() != QFileDevice::NoError) return std::nullopt;
-    } else if (server.contains("accessCode")) {
-        ciphertext = server.value("accessCode").toString();
-    } else if (server.contains("accessCodeInitialized")) {
-        return std::nullopt;
-    } else {
-        return QString{};
-    }
-    const auto record = PasswordCrypto::unseal(CodePurpose, ciphertext);
-    if ((!record.startsWith('A') && !record.startsWith('P'))
-        || !RemoteAccessSettings::validCode(record.mid(1))) return std::nullopt;
-    return record;
+    const auto result = LocalAccessCode::readRecord(field.toObject(), m_codeFile);
+    if (result.state == LocalAccessCode::State::Uninitialized) return QString{};
+    if (result.state != LocalAccessCode::State::Available) return std::nullopt;
+    return result.record;
 }
 
 std::optional<QString> SettingsManager::accessCode() const
@@ -277,7 +261,7 @@ bool SettingsManager::commitAccessCode(CodeAction action, const QString &code)
     }
 
     if (!before || record != *before || (!m_codeFile.isEmpty() && !QFileInfo::exists(m_codeFile))) {
-        const auto ciphertext = PasswordCrypto::seal(CodePurpose, record);
+        const auto ciphertext = PasswordCrypto::seal(LocalAccessCode::Purpose, record);
         if (ciphertext.isEmpty()) return false;
         if (m_codeFile.isEmpty()) {
             server["accessCode"] = ciphertext;

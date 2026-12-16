@@ -961,6 +961,57 @@ Remote app %1, RDCP %2</translation>
     </message>
 </context>
 <context>
+    <name>TerminalCommand</name>
+    <message>
+        <source>本机识别码尚未初始化。请先在本机启动 UltraDesktop 完成设置。</source>
+        <translation>The local access code has not been initialized. Start UltraDesktop on this computer to finish setup.</translation>
+    </message>
+    <message>
+        <source>远程访问保护已关闭，不能显示旧识别码。</source>
+        <translation>Remote access protection is disabled. The previous access code cannot be displayed.</translation>
+    </message>
+    <message>
+        <source>权限不足。请使用设置本机识别码的用户账户查询。</source>
+        <translation>Permission denied. Use the account that configured the local access code.</translation>
+    </message>
+    <message>
+        <source>无法读取本机配置或识别码记录。请检查文件是否完整。</source>
+        <translation>Cannot read the local configuration or access code record. Check the files for damage.</translation>
+    </message>
+    <message>
+        <source>无法解密本机识别码。请核对当前用户和加密记录。</source>
+        <translation>Cannot decrypt the local access code. Check the current user account and encrypted record.</translation>
+    </message>
+    <message>
+        <source>识别码含有终端控制字符，请在应用界面查看。</source>
+        <translation>The access code contains terminal control characters. View it in the application.</translation>
+    </message>
+    <message>
+        <source>无法输出识别码，请在终端中运行此命令。</source>
+        <translation>Cannot print the access code. Run this command from a terminal.</translation>
+    </message>
+    <message>
+        <source>UltraDesktop 跨平台远程桌面</source>
+        <translation>UltraDesktop cross-platform remote desktop</translation>
+    </message>
+    <message>
+        <source>自动连接到指定的主机</source>
+        <translation>Connect to the specified host automatically.</translation>
+    </message>
+    <message>
+        <source>仅显示当前用户的本机识别码并退出。请单独使用，注意保护终端输出。</source>
+        <translation>Print the current user's local access code and exit. Use this option alone and keep the output private.</translation>
+    </message>
+    <message>
+        <source>命令行参数无效。请单独使用 --show-access-code 或 --help。</source>
+        <translation>Invalid arguments. Use --show-access-code or --help on its own.</translation>
+    </message>
+    <message>
+        <source>无法确定当前用户的本地数据目录。</source>
+        <translation>Cannot determine the current user's local data directory.</translation>
+    </message>
+</context>
+<context>
     <name>UnattendedController</name>
     <message>
         <source>配置读取失败</source>
