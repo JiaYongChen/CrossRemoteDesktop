@@ -699,12 +699,11 @@ void WINAPI run(DWORD, LPWSTR*) {
 
 int main(int argc, char* argv[]) {
     if (argc >= 2 && std::strcmp(argv[1], "--check-update") == 0) {
-        if (argc > 3) return 1;
+        namespace Health = Unattended::ServiceHealth;
+        if (argc > 3) return static_cast<int>(Health::ProbeExit::InvalidArguments);
         const auto embedded = QString::fromLatin1(APP_VERSION_STR);
         const auto expected = argc == 3 ? QString::fromLatin1(argv[2]) : embedded;
-        if (expected != embedded) return 1;
-        return Unattended::ServiceHealth::matchesUpdate(
-            Unattended::ServiceHealth::query(), embedded, expected) ? 0 : 1;
+        return static_cast<int>(Health::probeUpdate(embedded, expected, Health::readHealth));
     }
     SERVICE_TABLE_ENTRYW table[] = {
         {const_cast<LPWSTR>(Unattended::ServiceName), Unattended::run}, {nullptr, nullptr}

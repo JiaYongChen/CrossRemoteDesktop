@@ -47,12 +47,15 @@ inline bool awaitingUpdate(const QDir& directory) {
 }
 
 template<std::size_t Count>
-inline QByteArray digest(const QDir& directory, const char* const (&files)[Count], bool allowNewFiles = false) {
+inline QByteArray digest(const QDir& directory, const char* const (&files)[Count], bool allowNewFiles = false,
+                         QString* failedItem = nullptr) {
     const QFileInfo root(directory.absolutePath());
+    if (failedItem) *failedItem = directory.absolutePath();
     if (!directory.exists() || root.isSymLink() || root.isJunction()) return {};
     QCryptographicHash package(QCryptographicHash::Sha256);
     for (const char* name : files) {
         const QFileInfo info(directory.filePath(QString::fromLatin1(name)));
+        if (failedItem) *failedItem = info.filePath();
         // 早期版本没有平台插件，切换构建配置时 Qt 文件名也可能变化。
         // 仅安装目录允许补齐这些依赖，服务、代理与登录组件本身必须存在。
         if (allowNewFiles && !info.exists() && !info.isSymLink()
@@ -69,6 +72,7 @@ inline QByteArray digest(const QDir& directory, const char* const (&files)[Count
             || input.error() != QFileDevice::NoError) return {};
         package.addData(hash.result().toHex().toUpper());
     }
+    if (failedItem) failedItem->clear();
     return package.result().toHex();
 }
 

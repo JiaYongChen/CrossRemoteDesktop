@@ -10,7 +10,8 @@ $tokens = $null
 $parseErrors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($managementScript, [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count) { throw ($parseErrors -join [Environment]::NewLine) }
-foreach ($name in 'Get-PackageFiles', 'Assert-LocalItem', 'Test-ReleaseFiles', 'Get-FileDigest',
+foreach ($name in 'Initialize-UpdateDiagnostics', 'Write-UpdateEvent', 'Set-UpdateStage', 'Get-ProbeFailure',
+         'Get-PackageFiles', 'Assert-LocalItem', 'Test-ReleaseFiles', 'Get-FileDigest',
          'Get-VerifiedFrontend', 'Get-VerifiedDigests', 'Copy-NewPackage', 'New-UpdateLock', 'Invoke-ServiceUpdate') {
     $definitions = @($ast.EndBlock.Statements | Where-Object {
         $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq $name
@@ -30,6 +31,8 @@ foreach ($name in 'Get-PackageFiles', 'Assert-LocalItem', 'Test-ReleaseFiles', '
     . ([scriptblock]::Create($definition.Extent.Text))
 }
 
+$script:Diagnostics = $null
+Initialize-UpdateDiagnostics
 $files = @('UltraDesktopService.exe', 'UltraDesktopAgent.exe', 'UltraDesktopCredentialProvider.dll',
            'Qt6Core.dll', 'tls\qopensslbackend.dll', 'tls\qschannelbackend.dll', 'platforms\qwindows.dll')
 $ExpectedVersion = ''
@@ -82,6 +85,7 @@ function Stop-UpdateService {
 
 function Start-UpdateService {
     $script:starts++
+    if ($script:failRestore -and $script:starts -eq 2) { throw 'Simulated restart failure during rollback.' }
     $script:phase = 'Running'
     $script:startedSnapshots += (Get-TestSnapshot $destination)
 }
@@ -90,13 +94,53 @@ function Test-UpdatedService {
     $script:probes++
     $script:probeSawNew = $script:phase -eq 'Running' -and (Get-TestSnapshot $destination) -ceq $script:newSnapshot
     if ($StaleProcess -and $probes -eq 1) { return $false }
+    if ($script:failProbe) { $script:probeFailure = Get-ProbeFailure 7 }
     return ($script:probeSawNew -and !$script:failProbe)
+}
+
+function Read-TestDiagnostics {
+    foreach ($line in ($script:Diagnostics.ToString() -split '\r?\n')) {
+        if ($line) { ConvertFrom-Json -InputObject $line }
+    }
+}
+
+function Test-Diagnostics {
+    Initialize-UpdateDiagnostics
+    $script:Diagnostics = [IO.StringWriter]::new()
+    try {
+        $message = "Mock ""error""`r`n" + [char]0x6d4b
+        $output = @(
+            Set-UpdateStage cleanup 'component.dll'
+            try { throw [ComponentModel.Win32Exception]::new(32, $message) }
+            catch { Write-UpdateEvent warning -Failure $_ }
+            Write-UpdateEvent success -Stage complete -Component ''
+        )
+        if ($output.Count) { throw 'Diagnostics polluted the success stream.' }
+        $events = @(Read-TestDiagnostics)
+        if ($events.Count -ne 3 -or $events[0].kind -ne 'stage' -or $events[0].stage -ne 'cleanup' -or
+            $events[1].kind -ne 'warning' -or $events[1].file -ne 'component.dll' -or
+            $events[1].message -cne $message -or $events[1].code -ne 32 -or $events[1].line -le 0 -or
+            $events[2].kind -ne 'success' -or $events[2].stage -ne 'complete') {
+            throw 'Incorrect diagnostic events or escaped exception text.'
+        }
+        $script:Diagnostics.Dispose()
+        if ((Get-VerifiedFrontend $fixtureRoot '') -ne $frontendDigest) { throw 'Writer failure affected verification.' }
+    } finally {
+        $script:Diagnostics.Dispose()
+        $script:Diagnostics = $null
+    }
+    $reasons = @('listener check failed', 'arguments', 'probe version', 'communicate',
+                 'protocol', 'running service version', 'configured port')
+    for ($code = 1; $code -le $reasons.Count; $code++) {
+        if ((Get-ProbeFailure $code) -notmatch $reasons[$code - 1]) { throw "Missing probe reason: $code" }
+    }
+    Write-Output 'PASS diagnostic stream and probe reasons'
 }
 
 function Test-UpdateCase([string]$CaseName, [string]$InitialPhase = 'Running',
                          [switch]$Identical, [switch]$RejectProbe, [switch]$LockFile,
                          [switch]$Partial, [switch]$CheckDigest, [switch]$WrongDigest, [switch]$Legacy,
-                         [switch]$StaleProcess) {
+                         [switch]$StaleProcess, [switch]$LockProvider, [switch]$RejectRestore) {
     $caseRoot = Join-Path $fixtureRoot $CaseName
     $script:Source = Join-Path $caseRoot 'Release files'
     $script:destination = Join-Path $caseRoot 'Installed files'
@@ -130,9 +174,12 @@ function Test-UpdateCase([string]$CaseName, [string]$InitialPhase = 'Running',
     $script:startedSnapshots = @()
     $script:probeSawNew = $false
     $script:failProbe = $RejectProbe.IsPresent
+    $script:failRestore = $RejectRestore.IsPresent
     $script:lockLast = $LockFile.IsPresent
     $script:heldFile = $null
     $script:lockAcquired = $false
+    Initialize-UpdateDiagnostics
+    $script:Diagnostics = [IO.StringWriter]::new()
     $null = Test-ReleaseFiles
 
     $failure = $null
@@ -142,18 +189,63 @@ function Test-UpdateCase([string]$CaseName, [string]$InitialPhase = 'Running',
         foreach ($path in $unchanged) {
             $readLocks += [IO.File]::Open($path, 'Open', 'Read', 'Read')
         }
+        if ($LockProvider) {
+            $readLocks += [IO.File]::Open((Join-Path $destination $files[2]), 'Open', 'Read', 'Read')
+        }
         try {
-            $null = Invoke-ServiceUpdate
+            $output = @(Invoke-ServiceUpdate)
         } catch {
             $failure = $_
+            # The real entry point also sees exceptions rethrown after rollback.
+            Write-UpdateEvent error -Failure $_
         }
     } finally {
         foreach ($handle in $readLocks) { $handle.Dispose() }
         if ($null -ne $script:heldFile) { $script:heldFile.Dispose() }
+        $events = @(Read-TestDiagnostics)
+        $script:Diagnostics.Dispose()
+        $script:Diagnostics = $null
+    }
+    $errors = @($events | Where-Object { $_.kind -eq 'error' })
+    $rollbacks = @($events | Where-Object { $_.kind -eq 'rollback' })
+    if ($failure) {
+        if ($errors.Count -ne 1 -or !$errors[0].message -or $errors[0].line -le 0) {
+            throw "Expected one detailed failure in $CaseName"
+        }
+        if ($WrongDigest -and $errors[0].stage -ne 'package') { throw 'Incorrect digest stage' }
+        if ($LockProvider -and ($errors[0].stage -ne 'inuse' -or $errors[0].file -ne $files[2] -or
+                               $errors[0].code -ne 32)) {
+            throw 'Incorrect in-use component'
+        }
+        if ($LockFile -and ($errors[0].stage -ne 'replace' -or $errors[0].file -ne $files[-2])) {
+            throw 'Incorrect replacement component'
+        }
+        if ($RejectProbe -and ($errors[0].stage -ne 'health' -or $errors[0].probe -ne 7 -or
+                               $errors[0].message -notlike '*configured port*')) {
+            throw 'Lost the original health check failure'
+        }
+        if ($RejectProbe -or $LockFile) {
+            $expected = if ($RejectRestore) { 'failed' } else { 'succeeded' }
+            if ($rollbacks.Count -ne 1 -or $rollbacks[0].rollback -ne $expected -or
+                [array]::IndexOf($events, $rollbacks[0]) -le [array]::IndexOf($events, $errors[0])) {
+                throw "Incorrect rollback status or event order in $CaseName"
+            }
+        }
+    } elseif ($output.Count -or $errors.Count -or $rollbacks.Count) {
+        throw "Unexpected output or failure reported in $CaseName"
     }
     if ([IO.File]::ReadAllText($sentinel) -cne $marker) { throw "Authorization changed in $CaseName" }
     if ((Get-TestSnapshot $Source) -cne $newSnapshot) { throw "Source was modified in $CaseName" }
-    if ($WrongDigest) {
+    if ($LockProvider) {
+        if (!$failure -or $stops -or $starts -or $probes -or (Get-TestSnapshot $destination) -cne $original) {
+            throw 'A locked provider must block the update before service stop.'
+        }
+    } elseif ($RejectRestore) {
+        if (!$failure -or $failure.Exception.Message -notlike 'Rollback incomplete*' -or
+            $rollbacks[0].message -notlike '*restart failure*' -or ![IO.Directory]::Exists($rollbacks[0].backup)) {
+            throw 'Missing rollback failure or backup directory.'
+        }
+    } elseif ($WrongDigest) {
         if (!$failure -or $failure.Exception.Message -notlike '*differ from the approved build*') {
             throw "Expected release digest rejection in $CaseName"
         }
@@ -229,6 +321,7 @@ try {
     New-TestBinary $frontendPath 2 0
     $frontendDigest = Get-VerifiedFrontend $fixtureRoot ''
     if ((Get-VerifiedFrontend $fixtureRoot $frontendDigest) -ne $frontendDigest) { throw 'Frontend identity mismatch' }
+    Test-Diagnostics
     New-TestBinary $frontendPath 3 0
     $rejected = $false
     try { $null = Get-VerifiedFrontend $fixtureRoot $frontendDigest } catch {
@@ -258,6 +351,8 @@ try {
     Test-UpdateCase 'partial service and TLS update' -Partial -CheckDigest
     Test-UpdateCase 'probe rollback running' -RejectProbe
     Test-UpdateCase 'probe rollback stopped' -InitialPhase Stopped -RejectProbe
+    Test-UpdateCase 'probe rollback restart failed' -RejectProbe -RejectRestore
+    Test-UpdateCase 'locked provider' -LockProvider
     Test-UpdateCase 'locked TLS plugin' -LockFile
 } finally {
     $resolved = (Resolve-Path -LiteralPath $fixtureRoot).ProviderPath

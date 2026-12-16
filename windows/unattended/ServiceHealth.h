@@ -45,17 +45,46 @@ inline constexpr std::uint64_t Signature = 0x5544483100000000ULL | ProtocolVersi
     return parseVersionField(reply);
 }
 
-[[nodiscard]] inline Reply query() {
+[[nodiscard]] inline bool readHealth(Reply& reply) {
     Request request;
     request.command = Command::Health;
+    return exchange(request, reply);
+}
+
+[[nodiscard]] inline Reply query() {
     Reply reply;
-    if (!exchange(request, reply)) return {};
+    if (!readHealth(reply)) return {};
     return reply;
 }
 
+// 仅用于 --check-update 子进程，不改变管道消息。旧探针的 1 仍表示未细分的失败。
+enum class ProbeExit : int {
+    Success = 0,
+    InvalidArguments = 2,
+    TargetVersionMismatch = 3,
+    CommunicationFailed = 4,
+    InvalidResponse = 5,
+    RunningVersionMismatch = 6,
+    ListenerMismatch = 7
+};
+
+[[nodiscard]] inline ProbeExit checkResponse(const Reply& reply, const QString& embedded) {
+    const auto running = version(reply);
+    if (running.isEmpty()) return ProbeExit::InvalidResponse;
+    if (running != embedded) return ProbeExit::RunningVersionMismatch;
+    return reply.error == ERROR_SUCCESS ? ProbeExit::Success : ProbeExit::ListenerMismatch;
+}
+
+[[nodiscard]] inline ProbeExit probeUpdate(const QString& embedded, const QString& expected, auto&& readReply) {
+    if (!AppVersion::parse(expected)) return ProbeExit::InvalidArguments;
+    if (expected != embedded) return ProbeExit::TargetVersionMismatch;
+    Reply reply;
+    if (!readReply(reply)) return ProbeExit::CommunicationFailed;
+    return checkResponse(reply, embedded);
+}
+
 [[nodiscard]] inline bool matchesUpdate(const Reply& reply, const QString& embedded, const QString& expected) {
-    return reply.error == ERROR_SUCCESS && !embedded.isEmpty() && embedded == expected
-        && version(reply) == embedded;
+    return !embedded.isEmpty() && embedded == expected && checkResponse(reply, embedded) == ProbeExit::Success;
 }
 
 } // namespace ServiceHealth

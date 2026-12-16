@@ -391,6 +391,13 @@ if(WIN32)
     add_test(NAME ServiceUpdateTest COMMAND powershell.exe -NoProfile -NonInteractive
         -File "${CMAKE_CURRENT_SOURCE_DIR}/app/test_service_update.ps1")
     set_tests_properties(ServiceUpdateTest PROPERTIES TIMEOUT 60 LABELS "integration;app;update")
+    add_rd_test(TARGET test_service_update_diagnostics NAME ServiceUpdateDiagnosticsTest
+        SOURCES app/test_service_update_diagnostics.cpp
+        EXTRA_SOURCES ../src/app/ServiceUpdateDiagnostics.cpp
+        LIBRARIES Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Test advapi32 wtsapi32
+        TIMEOUT 60 LABELS integration app update gui)
+    target_include_directories(test_service_update_diagnostics PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/../windows/unattended")
     add_rd_test(TARGET test_agentclipboard NAME AgentClipboardTest
         SOURCES ../windows/unattended/test_agentclipboard.cpp
         EXTRA_SOURCES ../src/common/clipboard/ClipboardManager.cpp

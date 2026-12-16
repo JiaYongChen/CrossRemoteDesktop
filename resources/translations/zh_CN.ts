@@ -723,6 +723,217 @@
     </message>
 </context>
 <context>
+    <name>ServiceUpdateDiagnostics</name>
+    <message>
+        <source>检查服务状态</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>校验应用文件</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>校验更新脚本</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>启动 Windows PowerShell</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>检查脚本执行权限</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>加载更新脚本</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>检查服务版本</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>请求管理员权限</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>检查服务注册信息</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>获取更新锁</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>比对已安装组件</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>检查组件占用</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>暂存并备份组件</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>停止服务</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>替换服务组件</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>校验已安装文件</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>启动服务</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>检查服务运行和监听状态</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>登记主程序摘要</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>恢复原有服务</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>安装服务</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>清理临时文件</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>完成服务操作</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>执行服务管理脚本</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>未收到具体错误。请检查 Windows PowerShell 和系统事件日志。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>远程桌面服务安装失败</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>远程桌面服务启动失败</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>远程桌面服务更新失败</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>远程桌面服务不可用</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>回滚未完成。请保留备份并检查服务状态，暂勿重试。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法写入服务更新日志。请检查日志目录的写入权限。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>查看日志</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>服务更新日志</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>关闭</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>重试</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>服务健康检查参数无效。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>健康检查程序与待安装的服务版本不一致。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法与正在运行的服务通信。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>服务返回的健康检查响应不符合当前协议。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>运行中的服务与安装包版本不一致。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>服务未在配置的端口上监听。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>失败阶段</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>涉及文件</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>失败原因</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>错误码</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>脚本退出码</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>回滚结果</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>回滚错误</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>备份目录</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>已恢复原有状态</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无需回滚</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>日志</source>
+        <translation type="unfinished"></translation>
+    </message>
+</context>
+<context>
     <name>SettingsDialog</name>
     <message>
         <source>应用程序设置</source>
@@ -1149,10 +1360,6 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>回滚未完成。请保留服务安装目录中的 .update- 备份文件夹并检查服务状态。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>远程访问设置未生效</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1161,39 +1368,51 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>远程桌面服务不可用</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>无法验证应用目录或已安装的服务。请检查文件完整性和服务注册信息。仍可连接其他电脑。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>远程桌面服务安装失败</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>远程桌面服务启动失败</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>远程桌面服务更新失败</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>已取消管理员授权。仍可连接其他电脑。请重新启动应用并允许授权以启用本机服务。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>请检查应用文件、管理员权限、脚本策略和组件占用情况，然后重新启动应用。仍可连接其他电脑。错误码 %1。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>无法监听端口 %1，已恢复端口 %2。当前识别码仍然有效。</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
         <source>本机识别码与服务不一致，未覆盖服务中的识别码。请使用首次配置服务的 Windows 账户并检查本机识别码记录。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>服务组件与当前构建的摘要不一致。请使用同一构建的完整程序包。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>应用目录中的组件缺失、无法读取或路径不受信任。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法校验当前主程序。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>服务仍在切换状态或已暂停，请稍后重试。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法读取服务注册信息。%1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>已注册的服务路径与预期安装路径不一致。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>已安装的组件缺失、无法读取或路径不受信任。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>更新脚本的路径、大小或摘要与当前构建不符，请使用配套脚本。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法定位 Windows 系统目录。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>已取消管理员授权。仍可连接其他电脑。</source>
         <translation type="unfinished"></translation>
     </message>
 </context>

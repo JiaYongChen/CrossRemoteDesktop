@@ -728,6 +728,217 @@ Remote app %1, RDCP %2</translation>
     </message>
 </context>
 <context>
+    <name>ServiceUpdateDiagnostics</name>
+    <message>
+        <source>检查服务状态</source>
+        <translation>Check service status</translation>
+    </message>
+    <message>
+        <source>校验应用文件</source>
+        <translation>Validate application files</translation>
+    </message>
+    <message>
+        <source>校验更新脚本</source>
+        <translation>Verify update script</translation>
+    </message>
+    <message>
+        <source>启动 Windows PowerShell</source>
+        <translation>Start Windows PowerShell</translation>
+    </message>
+    <message>
+        <source>检查脚本执行权限</source>
+        <translation>Check script permissions</translation>
+    </message>
+    <message>
+        <source>加载更新脚本</source>
+        <translation>Load update script</translation>
+    </message>
+    <message>
+        <source>检查服务版本</source>
+        <translation>Check service version</translation>
+    </message>
+    <message>
+        <source>请求管理员权限</source>
+        <translation>Request administrator privileges</translation>
+    </message>
+    <message>
+        <source>检查服务注册信息</source>
+        <translation>Check service registration</translation>
+    </message>
+    <message>
+        <source>获取更新锁</source>
+        <translation>Acquire update lock</translation>
+    </message>
+    <message>
+        <source>比对已安装组件</source>
+        <translation>Compare installed components</translation>
+    </message>
+    <message>
+        <source>检查组件占用</source>
+        <translation>Check for files in use</translation>
+    </message>
+    <message>
+        <source>暂存并备份组件</source>
+        <translation>Stage and back up components</translation>
+    </message>
+    <message>
+        <source>停止服务</source>
+        <translation>Stop service</translation>
+    </message>
+    <message>
+        <source>替换服务组件</source>
+        <translation>Replace service components</translation>
+    </message>
+    <message>
+        <source>校验已安装文件</source>
+        <translation>Verify installed files</translation>
+    </message>
+    <message>
+        <source>启动服务</source>
+        <translation>Start service</translation>
+    </message>
+    <message>
+        <source>检查服务运行和监听状态</source>
+        <translation>Check service health and listener</translation>
+    </message>
+    <message>
+        <source>登记主程序摘要</source>
+        <translation>Register application digest</translation>
+    </message>
+    <message>
+        <source>恢复原有服务</source>
+        <translation>Restore previous service</translation>
+    </message>
+    <message>
+        <source>安装服务</source>
+        <translation>Install service</translation>
+    </message>
+    <message>
+        <source>清理临时文件</source>
+        <translation>Remove temporary files</translation>
+    </message>
+    <message>
+        <source>完成服务操作</source>
+        <translation>Complete service operation</translation>
+    </message>
+    <message>
+        <source>执行服务管理脚本</source>
+        <translation>Run the service management script</translation>
+    </message>
+    <message>
+        <source>未收到具体错误。请检查 Windows PowerShell 和系统事件日志。</source>
+        <translation>No error details were returned. Check the Windows PowerShell and System event logs.</translation>
+    </message>
+    <message>
+        <source>远程桌面服务安装失败</source>
+        <translation>Remote desktop service installation failed</translation>
+    </message>
+    <message>
+        <source>远程桌面服务启动失败</source>
+        <translation>Remote desktop service failed to start</translation>
+    </message>
+    <message>
+        <source>远程桌面服务更新失败</source>
+        <translation>Remote desktop service update failed</translation>
+    </message>
+    <message>
+        <source>远程桌面服务不可用</source>
+        <translation>Remote desktop service unavailable</translation>
+    </message>
+    <message>
+        <source>回滚未完成。请保留备份并检查服务状态，暂勿重试。</source>
+        <translation>Rollback did not complete. Keep the backups and check the service before retrying.</translation>
+    </message>
+    <message>
+        <source>无法写入服务更新日志。请检查日志目录的写入权限。</source>
+        <translation>Could not write the service update log. Check write permissions for the log folder.</translation>
+    </message>
+    <message>
+        <source>查看日志</source>
+        <translation>View log</translation>
+    </message>
+    <message>
+        <source>服务更新日志</source>
+        <translation>Service update log</translation>
+    </message>
+    <message>
+        <source>关闭</source>
+        <translation>Close</translation>
+    </message>
+    <message>
+        <source>重试</source>
+        <translation>Retry</translation>
+    </message>
+    <message>
+        <source>服务健康检查参数无效。</source>
+        <translation>The service health check received invalid arguments.</translation>
+    </message>
+    <message>
+        <source>健康检查程序与待安装的服务版本不一致。</source>
+        <translation>The health check program does not match the service version to install.</translation>
+    </message>
+    <message>
+        <source>无法与正在运行的服务通信。</source>
+        <translation>Could not communicate with the running service.</translation>
+    </message>
+    <message>
+        <source>服务返回的健康检查响应不符合当前协议。</source>
+        <translation>The service returned an invalid health check response.</translation>
+    </message>
+    <message>
+        <source>运行中的服务与安装包版本不一致。</source>
+        <translation>The running service version differs from the package version.</translation>
+    </message>
+    <message>
+        <source>服务未在配置的端口上监听。</source>
+        <translation>The service is not listening on its configured port.</translation>
+    </message>
+    <message>
+        <source>失败阶段</source>
+        <translation>Failed step</translation>
+    </message>
+    <message>
+        <source>涉及文件</source>
+        <translation>File</translation>
+    </message>
+    <message>
+        <source>失败原因</source>
+        <translation>Reason</translation>
+    </message>
+    <message>
+        <source>错误码</source>
+        <translation>Error code</translation>
+    </message>
+    <message>
+        <source>脚本退出码</source>
+        <translation>Script exit code</translation>
+    </message>
+    <message>
+        <source>回滚结果</source>
+        <translation>Rollback</translation>
+    </message>
+    <message>
+        <source>回滚错误</source>
+        <translation>Rollback error</translation>
+    </message>
+    <message>
+        <source>备份目录</source>
+        <translation>Backup folder</translation>
+    </message>
+    <message>
+        <source>已恢复原有状态</source>
+        <translation>Previous state restored</translation>
+    </message>
+    <message>
+        <source>无需回滚</source>
+        <translation>Not needed</translation>
+    </message>
+    <message>
+        <source>日志</source>
+        <translation>Log</translation>
+    </message>
+</context>
+<context>
     <name>SettingsDialog</name>
     <message>
         <source>应用程序设置</source>
@@ -1154,10 +1365,6 @@ Remote app %1, RDCP %2</translation>
         <translation>The installed service is newer, so the downgrade was blocked. Use the app version that matches the installed service.</translation>
     </message>
     <message>
-        <source>回滚未完成。请保留服务安装目录中的 .update- 备份文件夹并检查服务状态。</source>
-        <translation>Rollback did not finish. Keep the backup folder whose name starts with .update- in the service installation directory and check the service status.</translation>
-    </message>
-    <message>
         <source>远程访问设置未生效</source>
         <translation>Remote access settings not applied</translation>
     </message>
@@ -1166,40 +1373,52 @@ Remote app %1, RDCP %2</translation>
         <translation>The service is unavailable. Your settings have been saved locally. Restart the app to finish setting up the service.</translation>
     </message>
     <message>
-        <source>远程桌面服务不可用</source>
-        <translation>Remote desktop service unavailable</translation>
-    </message>
-    <message>
-        <source>无法验证应用目录或已安装的服务。请检查文件完整性和服务注册信息。仍可连接其他电脑。</source>
-        <translation>Could not verify the app folder or the installed service. Check the integrity of the files and the service registration. You can still connect to other computers.</translation>
-    </message>
-    <message>
-        <source>远程桌面服务安装失败</source>
-        <translation>Could not install the remote desktop service</translation>
-    </message>
-    <message>
-        <source>远程桌面服务启动失败</source>
-        <translation>Could not start the remote desktop service</translation>
-    </message>
-    <message>
-        <source>远程桌面服务更新失败</source>
-        <translation>Could not update the remote desktop service</translation>
-    </message>
-    <message>
-        <source>已取消管理员授权。仍可连接其他电脑。请重新启动应用并允许授权以启用本机服务。</source>
-        <translation>Administrator approval was canceled. You can still connect to other computers. To enable the local service, restart the app and approve the administrator prompt.</translation>
-    </message>
-    <message>
-        <source>请检查应用文件、管理员权限、脚本策略和组件占用情况，然后重新启动应用。仍可连接其他电脑。错误码 %1。</source>
-        <translation>Check the app files, administrator permissions, script execution policy, and whether any components are in use. Then restart the app. You can still connect to other computers. Error code %1.</translation>
-    </message>
-    <message>
         <source>本机识别码与服务不一致，未覆盖服务中的识别码。请使用首次配置服务的 Windows 账户并检查本机识别码记录。</source>
         <translation>The local access code differs from the one stored by the service. The service kept its existing code. Sign in with the Windows account that first configured the service and check the local access code record.</translation>
     </message>
     <message>
         <source>无法监听端口 %1，已恢复端口 %2。当前识别码仍然有效。</source>
         <translation>Could not listen on port %1. Restored port %2. The current access code is still valid.</translation>
+    </message>
+    <message>
+        <source>服务组件与当前构建的摘要不一致。请使用同一构建的完整程序包。</source>
+        <translation>The service components do not match this build. Use the complete package from the same build.</translation>
+    </message>
+    <message>
+        <source>应用目录中的组件缺失、无法读取或路径不受信任。</source>
+        <translation>An application component is missing, unreadable or in an untrusted location.</translation>
+    </message>
+    <message>
+        <source>无法校验当前主程序。</source>
+        <translation>Could not verify the running application.</translation>
+    </message>
+    <message>
+        <source>服务仍在切换状态或已暂停，请稍后重试。</source>
+        <translation>The service is changing state or paused. Try again later.</translation>
+    </message>
+    <message>
+        <source>无法读取服务注册信息。%1</source>
+        <translation>Could not read the service registration. %1</translation>
+    </message>
+    <message>
+        <source>已注册的服务路径与预期安装路径不一致。</source>
+        <translation>The registered service path differs from the expected installation path.</translation>
+    </message>
+    <message>
+        <source>已安装的组件缺失、无法读取或路径不受信任。</source>
+        <translation>An installed component is missing, unreadable or in an untrusted location.</translation>
+    </message>
+    <message>
+        <source>更新脚本的路径、大小或摘要与当前构建不符，请使用配套脚本。</source>
+        <translation>The update script path, size or digest is invalid. Use the script supplied with this build.</translation>
+    </message>
+    <message>
+        <source>无法定位 Windows 系统目录。</source>
+        <translation>Could not locate the Windows system directory.</translation>
+    </message>
+    <message>
+        <source>已取消管理员授权。仍可连接其他电脑。</source>
+        <translation>Administrator approval was cancelled. You can still connect to other computers.</translation>
     </message>
 </context>
 <context>

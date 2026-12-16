@@ -804,6 +804,45 @@ private slots:
         QCOMPARE(compareAccess(next, request), DWORD(ERROR_SUCCESS));
     }
 
+    void updateProbeExitCodes() {
+        // 只注入内存中的健康应答，逐一核对管理脚本使用的进程退出码。
+        const auto embedded = QStringLiteral("5.0.0");
+        const auto good = ServiceHealth::describe(embedded, 5921, 5921);
+        Reply response = good;
+        bool received = true;
+        int attempts = 0;
+        const auto probe = [&](const QString& expected) {
+            return static_cast<int>(ServiceHealth::probeUpdate(embedded, expected, [&](Reply& reply) {
+                ++attempts;
+                reply = response;
+                return received;
+            }));
+        };
+
+        QCOMPARE(probe({}), 2);
+        QCOMPARE(probe("5.0"), 2);
+        QCOMPARE(probe("5.0.1"), 3);
+        QCOMPARE(attempts, 0);
+        received = false;
+        QCOMPARE(probe(embedded), 4);
+        received = true;
+        response.nonce ^= 1;
+        QCOMPARE(probe(embedded), 5);
+        response = good;
+        response.error = ERROR_ACCESS_DENIED;
+        QCOMPARE(probe(embedded), 5);
+        response = ServiceHealth::describe(QStringLiteral("5.0.1"), 5921, 5921);
+        QCOMPARE(probe(embedded), 6);
+        for (const auto port : {quint16{0}, quint16{5922}}) {
+            response = ServiceHealth::describe(embedded, 5921, port);
+            QCOMPARE(probe(embedded), 7);
+        }
+        response = good;
+        QCOMPARE(probe(embedded), 0);
+        response = ServiceHealth::describe(embedded, 0, 0);
+        QCOMPARE(probe(embedded), 0);
+    }
+
     void localAddressScope() {
         QVERIFY(LocalDesktop::isSelfHost(QStringLiteral("127.0.0.1")));
         QVERIFY(LocalDesktop::isSelfHost(QStringLiteral("LOCALHOST")));
