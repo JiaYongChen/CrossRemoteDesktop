@@ -1,6 +1,7 @@
 #include "TerminalCommand.h"
 
 #include <cstdio>
+#include <string>
 
 #include <QtCore/QByteArray>
 #include <QtCore/QCommandLineOption>
@@ -31,7 +32,7 @@ bool versionOption(QLatin1StringView arg)
     return arg == "--version" || arg == "-v";
 }
 
-// Windows GUI 子系统没有默认控制台。优先保留调用者提供的重定向，不创建新窗口。
+// 优先保留调用者的重定向。若未继承有效句柄，仅尝试连接父进程控制台。
 bool writeLine(QString text, bool error = false)
 {
 #ifdef Q_OS_WIN
@@ -108,6 +109,34 @@ bool requested(int argc, char* argv[])
     return false;
 }
 
+#if defined(Q_OS_WIN) && !defined(QT_DEBUG)
+bool launchDetachedGui()
+{
+    DWORD processes[2]{};
+    if (GetConsoleProcessList(processes, 2) > 1) {
+        // 与终端共享控制台时，单独的 FreeConsole 不能解除外壳对当前进程的等待。
+        // 使用原程序路径和完整 Unicode 参数启动图形进程。子进程不继承控制台。
+        std::wstring path(32768, L'\0');
+        const auto length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+        if (length && length < path.size()) {
+            std::wstring command(GetCommandLineW());
+            STARTUPINFOW startup{};
+            startup.cb = sizeof(startup);
+            PROCESS_INFORMATION child{};
+            if (CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, FALSE,
+                               DETACHED_PROCESS, nullptr, nullptr, &startup, &child)) {
+                CloseHandle(child.hThread);
+                CloseHandle(child.hProcess);
+                return true;
+            }
+        }
+    }
+    // 旧版 Windows 可能为双击启动的程序新建控制台。启动子进程失败时也在本进程打开界面。
+    FreeConsole();
+    return false;
+}
+#endif
+
 void addOptions(QCommandLineParser& parser)
 {
     parser.setApplicationDescription(QCoreApplication::translate("TerminalCommand", "UltraDesktop 跨平台远程桌面"));
@@ -117,7 +146,7 @@ void addOptions(QCommandLineParser& parser)
         QCoreApplication::translate("TerminalCommand", "自动连接到指定的主机"), QStringLiteral("host:port")));
 #ifdef Q_OS_WIN
     parser.addOption(QCommandLineOption(QString(ServiceStatus.sliced(2)),
-        QCoreApplication::translate("TerminalCommand", "只读查询本机 Windows 服务状态、版本、监听端口及识别码同步状态，不显示识别码。")));
+        QCoreApplication::translate("TerminalCommand", "只读查询本机 Windows 服务状态、版本和实际监听端口。")));
 #endif
     parser.addOption(QCommandLineOption(QString(ShowCode.sliced(2)),
         QCoreApplication::translate("TerminalCommand", "仅显示当前用户的本机识别码并退出。请单独使用，注意保护终端输出。")));

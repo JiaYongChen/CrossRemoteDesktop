@@ -1169,10 +1169,6 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>只读查询本机 Windows 服务状态、版本、监听端口及识别码同步状态，不显示识别码。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>命令行参数无效。查询选项须单独使用，请运行 --help 查看用法。</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1221,58 +1217,6 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>无权访问服务管道</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>本机设备身份缺失或无法读取</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>服务不支持只读核验或返回了无效响应</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>服务暂不可用或服务身份核验失败</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>服务正在更新或用户会话发生变化</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>权限不足，请在已解锁的本机桌面使用服务认可的应用和用户账户</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>服务尚无有效的识别码配置</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>本机识别码尚未初始化或用户记录缺失</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>无法读取或解密本机识别码记录</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>服务未提供比对结果</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>无权读取本机配置</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>旧配置已关闭远程访问保护</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>本机配置无法读取或已损坏</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>当前应用版本：%1</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1313,35 +1257,15 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>无法确定运行中的服务进程</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>服务未处于运行状态</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>服务：%1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>已同步</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>不一致</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>无法核验（%1）</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>识别码同步状态：%1</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>本机识别码无法解密或不符合新规则。请使用原账户启动主程序完成迁移或恢复。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>只读查询本机 Windows 服务状态、版本和实际监听端口。</source>
         <translation type="unfinished"></translation>
     </message>
 </context>

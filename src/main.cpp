@@ -224,6 +224,9 @@ void applyStyles(QApplication& app) {
 int main(int argc, char* argv[]) {
     // 查询和帮助必须在图形平台、日志、配置迁移以及服务管理之前退出。
     if (TerminalCommand::requested(argc, argv)) return TerminalCommand::run(argc, argv);
+#if defined(Q_OS_WIN) && !defined(QT_DEBUG)
+    if (TerminalCommand::launchDetachedGui()) return 0;
+#endif
     int result = 0;
 
     // ── QApplication 内层作用域：离开时正常析构以清理主线程 QThreadStorage ──

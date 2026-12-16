@@ -1,3 +1,6 @@
+#include <windows.h>
+
+#include <QtCore/QByteArray>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QStandardPaths>
@@ -64,6 +67,24 @@ int main(int argc, char* argv[])
 {
     QStandardPaths::setTestModeEnabled(true);
     const QDir root = QDir::current();
-    if (!root.exists("cli-test.marker") || !TerminalCommand::requested(argc, argv)) return 98;
+    if (!root.exists("cli-test.marker")) return 98;
+#ifndef QT_DEBUG
+    // 用隐藏控制台和测试事件验证图形启动分支。替身绝不进入真实主窗口或访问服务。
+    if (argc == 3 && QByteArray(argv[1]) == "--connect"
+        && QByteArray(argv[2]).startsWith("Local\\UltraDesktop GUI test ")) {
+        DWORD attached[2]{};
+        const bool shared = GetConsoleProcessList(attached, 2) > 1;
+        if (TerminalCommand::launchDetachedGui()) return shared ? 0 : 97;
+        if (shared || GetConsoleProcessList(attached, 2)) return 97;
+        // 先释放工作目录，避免测试收到信号后清理临时目录时与子进程退出竞争。
+        if (!QDir::setCurrent(QDir::tempPath())) return 97;
+        const auto event = OpenEventA(EVENT_MODIFY_STATE, FALSE, argv[2]);
+        if (!event) return 97;
+        const bool signaled = SetEvent(event);
+        CloseHandle(event);
+        return signaled ? 0 : 97;
+    }
+#endif
+    if (!TerminalCommand::requested(argc, argv)) return 98;
     return TerminalCommand::run(argc, argv, root.filePath("fixture.json"), root.filePath("fixture.bin"));
 }

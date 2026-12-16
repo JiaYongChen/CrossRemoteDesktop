@@ -1178,8 +1178,8 @@ Remote app %1, RDCP %2</translation>
         <translation>Cannot determine the current user&apos;s local data directory.</translation>
     </message>
     <message>
-        <source>只读查询本机 Windows 服务状态、版本、监听端口及识别码同步状态，不显示识别码。</source>
-        <translation>Query the local Windows service, versions, listening port and access code sync status without displaying the code.</translation>
+        <source>只读查询本机 Windows 服务状态、版本和实际监听端口。</source>
+        <translation>Show the local Windows service status, versions and actual listening port without making changes.</translation>
     </message>
     <message>
         <source>命令行参数无效。查询选项须单独使用，请运行 --help 查看用法。</source>
@@ -1230,58 +1230,6 @@ Remote app %1, RDCP %2</translation>
         <translation>Cannot read or verify the service file</translation>
     </message>
     <message>
-        <source>无权访问服务管道</source>
-        <translation>Access to the service pipe was denied</translation>
-    </message>
-    <message>
-        <source>本机设备身份缺失或无法读取</source>
-        <translation>The local device identity is missing or unreadable</translation>
-    </message>
-    <message>
-        <source>服务不支持只读核验或返回了无效响应</source>
-        <translation>The service does not support read-only verification or returned an invalid response</translation>
-    </message>
-    <message>
-        <source>服务暂不可用或服务身份核验失败</source>
-        <translation>The service is temporarily unavailable or its identity could not be verified</translation>
-    </message>
-    <message>
-        <source>服务正在更新或用户会话发生变化</source>
-        <translation>The service is updating or the user session has changed</translation>
-    </message>
-    <message>
-        <source>权限不足，请在已解锁的本机桌面使用服务认可的应用和用户账户</source>
-        <translation>Access denied. Use an approved application and user account on the unlocked local desktop</translation>
-    </message>
-    <message>
-        <source>服务尚无有效的识别码配置</source>
-        <translation>The service has no valid access code configured</translation>
-    </message>
-    <message>
-        <source>本机识别码尚未初始化或用户记录缺失</source>
-        <translation>The local access code is uninitialized or the user record is missing</translation>
-    </message>
-    <message>
-        <source>无法读取或解密本机识别码记录</source>
-        <translation>Cannot read or decrypt the local access code record</translation>
-    </message>
-    <message>
-        <source>服务未提供比对结果</source>
-        <translation>The service did not provide a comparison result</translation>
-    </message>
-    <message>
-        <source>无权读取本机配置</source>
-        <translation>Permission denied when reading the local configuration</translation>
-    </message>
-    <message>
-        <source>旧配置已关闭远程访问保护</source>
-        <translation>Remote access protection was disabled in the previous configuration</translation>
-    </message>
-    <message>
-        <source>本机配置无法读取或已损坏</source>
-        <translation>The local configuration is unreadable or damaged</translation>
-    </message>
-    <message>
         <source>当前应用版本：%1</source>
         <translation>Current application version: %1</translation>
     </message>
@@ -1322,32 +1270,8 @@ Remote app %1, RDCP %2</translation>
         <translation>Listening port: Not listening</translation>
     </message>
     <message>
-        <source>无法确定运行中的服务进程</source>
-        <translation>Cannot identify the running service process</translation>
-    </message>
-    <message>
-        <source>服务未处于运行状态</source>
-        <translation>The service is not running</translation>
-    </message>
-    <message>
         <source>服务：%1</source>
         <translation>Service: %1</translation>
-    </message>
-    <message>
-        <source>已同步</source>
-        <translation>In sync</translation>
-    </message>
-    <message>
-        <source>不一致</source>
-        <translation>Mismatch</translation>
-    </message>
-    <message>
-        <source>无法核验（%1）</source>
-        <translation>Unable to verify (%1)</translation>
-    </message>
-    <message>
-        <source>识别码同步状态：%1</source>
-        <translation>Access code sync status: %1</translation>
     </message>
 </context>
 <context>

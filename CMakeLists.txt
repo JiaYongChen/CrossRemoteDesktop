@@ -132,7 +132,8 @@ endif()
 # ============================================================================
 # 可执行目标
 # ============================================================================
-qt_add_executable(CrossRemoteDesktop WIN32
+# Windows 终端会等待控制台子系统应用退出，确保只读命令先输出结果再返回提示符。
+qt_add_executable(CrossRemoteDesktop
     ${PROJECT_HEADERS}
     ${PROJECT_SOURCES}
     resources/resources.qrc
@@ -194,9 +195,9 @@ if(WIN32)
     target_link_libraries(CrossRemoteDesktop PRIVATE d3d11.lib dxgi.lib dwmapi.lib gdi32.lib user32.lib wtsapi32.lib crypt32 advapi32 credui shell32 iphlpapi version ole32 uuid)
     target_include_directories(CrossRemoteDesktop PRIVATE "${PROJECT_SOURCE_DIR}/windows/unattended")
     add_subdirectory(windows/unattended)
-    target_link_options(CrossRemoteDesktop PRIVATE
-        $<$<AND:$<CONFIG:Debug>,$<CXX_COMPILER_ID:MSVC>>:/SUBSYSTEM:CONSOLE>
-    )
+    # Windows 11 24H2 起，从资源管理器启动时无需分配新控制台。保留 Debug 控制台。
+    target_sources(CrossRemoteDesktop PRIVATE
+        "$<$<NOT:$<CONFIG:Debug>>:${CMAKE_CURRENT_SOURCE_DIR}/windows/UltraDesktop.manifest>")
 endif()
 
 rd_deploy_windows_runtime(CrossRemoteDesktop)

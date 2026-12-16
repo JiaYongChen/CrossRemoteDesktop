@@ -360,14 +360,14 @@ add_rd_test(TARGET test_clienthandlerworker  NAME ClientHandlerWorkerTest
 
 # Windows 终端查询。替身使用真实参数解析与输出路径，隔离存储，绝不进入应用启动流程。
 if(WIN32)
-    qt_add_executable(access_code_cli_fixture WIN32
+    qt_add_executable(access_code_cli_fixture
         app/access_code_cli_fixture.cpp ../src/app/TerminalCommand.cpp
         ../src/app/TerminalServiceStatus.cpp ../src/common/network/AppVersion.cpp)
     target_include_directories(access_code_cli_fixture PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../windows/unattended")
     target_compile_definitions(access_code_cli_fixture PRIVATE APP_VERSION_STR="${CrossRemoteDesktop_VERSION}")
     target_link_libraries(access_code_cli_fixture PRIVATE Qt6::Core common_test_core)
-    target_link_options(access_code_cli_fixture PRIVATE
-        $<$<AND:$<CONFIG:Debug>,$<CXX_COMPILER_ID:MSVC>>:/SUBSYSTEM:CONSOLE>)
+    target_sources(access_code_cli_fixture PRIVATE
+        "$<$<NOT:$<CONFIG:Debug>>:${CMAKE_CURRENT_SOURCE_DIR}/../windows/UltraDesktop.manifest>")
     add_rd_test(TARGET test_access_code_cli NAME AccessCodeCliTest
         SOURCES app/test_access_code_cli.cpp
         LIBRARIES Qt6::Core Qt6::Test common_test_core advapi32
