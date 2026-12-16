@@ -244,10 +244,12 @@ int main(int argc, char* argv[]) {
             // 1. 创建 SettingsManager（最先——后续所有组件依赖它）
             SettingsManager settings(QCoreApplication::applicationDirPath() + "/config.json");
             const bool configLoaded = settings.load() && settings.initializeAccessCode();
-            app.setProperty("settingsLoadFailed", !configLoaded);
 
             // 2. 初始化日志（读取 Logging/level, Logging/rules）
             initializeLogging(settings);
+            if (!configLoaded) {
+                qCCritical(lcApp) << "Could not load settings or initialize the local access code";
+            }
 
             // 3. 加载翻译（读取 General/language）
             loadTranslations(app, settings);

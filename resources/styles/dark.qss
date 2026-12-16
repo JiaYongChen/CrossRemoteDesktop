@@ -25,7 +25,7 @@
  *    --color-bg-tooltip:       #333333    (工具提示)
  *    --color-bg-dropdown:      #2D2D2D    (下拉列表)
  *    --color-bg-hamburger:     #333333    (汉堡菜单按钮)
- *    --color-bg-panel:          #474747    (brandBanner / connectionPanel)
+ *    --color-bg-panel:          #474747    (brandBanner / localAccessPanel / connectionPanel)
  *
  *  ② 文字色
  *    --color-text-primary:     #E0E0E0    (正文)
@@ -525,7 +525,7 @@ QDialog QScrollBar::sub-page:vertical {
  *     └── QLabel#logoLabel
  *     └── QLabel#titleLabel
  * ─────────────────────────────────────────────────────────────── */
-#brandBanner {
+#brandBanner, #localAccessPanel, #connectionPanel {
     background-color: #474747;               /* token: --color-bg-panel */
 }
 
@@ -536,22 +536,20 @@ QDialog QScrollBar::sub-page:vertical {
     background: transparent;
 }
 
-/* ── [mainwindow.ui] ConnectionPanel 容器 ── */
-#localAccessPanel QPushButton, #serverAuthGroup QPushButton {
+/* ── 本机识别码 ── */
+#localAccessPanel QPushButton {
     min-width: 64px;
     min-height: 24px;
     padding: 5px 12px;
 }
-#localAccessPanel QPushButton:disabled, #serverAuthGroup QPushButton:disabled {
+#localAccessPanel QPushButton:disabled {
     background-color: #666666;
     color: #cccccc;
 }
-#localAccessPanel QLineEdit, #serverAuthGroup QLineEdit {
+#localAccessPanel QLineEdit {
     padding: 5px 10px;
 }
-#connectionPanel {
-    background-color: #474747;               /* token: --color-bg-panel */
-}
+
 /* QScrollArea 框架 + 内部 viewport（Qt 命名 qt_scrollarea_viewport）+ cardContainer 全线透明 */
 #connectionPanel #scrollArea,
 #connectionPanel #scrollArea > QWidget,
@@ -651,8 +649,7 @@ QStackedWidget#settingsStackedWidget {
  *           │           │     ├── QGroupBox#startupGroup
  *           │           │     └── QGroupBox#closeBehaviorGroup
  *           │           ├── QWidget#serverPage
- *           │           │     ├── QGroupBox#serverNetworkGroup
- *           │           │     └── QGroupBox#serverAuthGroup
+ *           │           │     └── QGroupBox#serverNetworkGroup
  *           │           └── QWidget#advancedPage
  *           │                 └── QGroupBox#loggingGroup
  *           │                       ├── QPushButton#presetDebugBtn

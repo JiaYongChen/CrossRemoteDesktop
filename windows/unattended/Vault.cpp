@@ -100,6 +100,9 @@ DWORD prepareAccess(const AccessSettings& current, const Request& request, Acces
     candidate.port = request.port;
     candidate.appSecret = request.appSecret;
     if (!validSettings(candidate)) return ERROR_INVALID_PARAMETER;
+    // 即使旧版前端直接请求同步，也只允许首次初始化或使用相同识别码更新端口。
+    const auto match = compareAccess(current, request);
+    if (match != ERROR_SUCCESS && match != ERROR_NOT_FOUND) return match;
     next = candidate;
     return ERROR_SUCCESS;
 }

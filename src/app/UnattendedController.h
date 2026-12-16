@@ -25,7 +25,7 @@ private:
     enum class Operation { Install, Start, Update };
     void runManagement(Operation operation);
     void finishManagement(Operation operation, unsigned long code);
-    void syncSettings(bool portChanged = false, bool codeChanged = false);
+    void syncSettings(bool portChanged);
     void pollStatus();
     void handlePoll(const Unattended::Reply& reply);
     void reportListener(const Unattended::Reply& reply);
@@ -34,7 +34,6 @@ private:
     SettingsDialog* m_dialog;
     QTimer m_poll;
     quint64 m_generation = 0;
-    bool m_codeChanged = false;
     bool m_portChanged = false;
     QByteArray m_device;
     bool m_pollPending = false;

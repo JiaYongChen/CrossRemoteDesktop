@@ -337,67 +337,6 @@
               </widget>
              </item>
              <item>
-              <widget class="QGroupBox" name="serverAuthGroup">
-               <property name="title"><string>本机识别码</string></property>
-               <layout class="QVBoxLayout" name="serverAuthLayout">
-                <property name="spacing"><number>8</number></property>
-                <item>
-                 <widget class="QLineEdit" name="accessCodeEdit">
-                  <property name="echoMode"><enum>QLineEdit::Password</enum></property>
-                  <property name="placeholderText"><string>输入自定义识别码，区分大小写</string></property>
-                  <property name="accessibleName"><string>本机识别码</string></property>
-                 </widget>
-                </item>
-                <item>
-                 <layout class="QHBoxLayout" name="accessCodeActions">
-                  <property name="spacing"><number>8</number></property>
-                  <item>
-                   <widget class="QPushButton" name="copyAccessCodeBtn">
-                    <property name="text"><string>复制</string></property>
-                    <property name="autoDefault"><bool>false</bool></property>
-                   </widget>
-                  </item>
-                  <item>
-                   <widget class="QPushButton" name="regenerateAccessCodeBtn">
-                    <property name="text"><string>重新生成</string></property>
-                    <property name="autoDefault"><bool>false</bool></property>
-                   </widget>
-                  </item>
-                  <item>
-                   <widget class="QPushButton" name="applyAccessCodeBtn">
-                    <property name="text"><string>应用</string></property>
-                    <property name="autoDefault"><bool>false</bool></property>
-                   </widget>
-                  </item>
-                 </layout>
-                </item>
-                <item>
-                 <widget class="QLabel" name="accessCodeHint">
-                  <property name="wordWrap"><bool>true</bool></property>
-                  <property name="text"><string>识别码不能为空。请仅向可信的人提供识别码，重新生成后原识别码失效。</string></property>
-                 </widget>
-                </item>
-                <item>
-                 <widget class="QLabel" name="authErrorLabel">
-                  <property name="wordWrap">
-                   <bool>true</bool>
-                  </property>
-                 </widget>
-                </item>
-                <item>
-                 <widget class="QPushButton" name="discardAuthChangesBtn">
-                  <property name="text">
-                   <string>放弃识别码修改并关闭</string>
-                  </property>
-                  <property name="autoDefault">
-                   <bool>false</bool>
-                  </property>
-                 </widget>
-                </item>
-               </layout>
-              </widget>
-             </item>
-             <item>
               <spacer name="serverSpacer">
                <property name="orientation">
                 <enum>Qt::Vertical</enum>

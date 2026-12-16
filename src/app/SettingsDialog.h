@@ -4,7 +4,6 @@
 #include <QtWidgets/QDialog>
 
 class AutoStartManager;
-class QAction;
 class SettingsManager;
 
 QT_BEGIN_NAMESPACE
@@ -23,12 +22,9 @@ public:
 	                        QWidget *parent = nullptr);
 	~SettingsDialog();
 	void adoptServicePort(quint16 port);
-	void refreshAccessCode();
-	void done(int result) override;
 
 signals:
-	void serverSettingsSaved(bool portChanged, bool codeChanged);
-	void accessCodeChanged();
+	void listenPortChanged();
 
 protected:
 	void changeEvent(QEvent* event) override;
@@ -53,22 +49,14 @@ private:
 	void setupUI();
 	void setupConnections();
 	void loadSettings();
-	void loadAuthConfig();
-	void regenerateAccessCode();
-	[[nodiscard]] bool saveAuthConfig();
-	void showAuthError(const QString& message);
 
 	void updateLocalizedControls();
 	void applyLogRules();
-	void notifyServerChanges();
+	void notifyPortChange();
 
 	Ui::SettingsDialog* ui;
 	SettingsManager* m_settings;
 	AutoStartManager* m_autoStartMgr;
-	bool m_savingOnClose = false;
-	bool m_editingCode = false;
-	bool m_accessChanged = false;
 	int m_savedPort = 0;
 	QString m_lastLang; // 防重入：跳过重复的语言切换请求
-	QAction* m_toggleCodeAction = nullptr;
 };

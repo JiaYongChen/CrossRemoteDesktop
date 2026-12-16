@@ -540,23 +540,44 @@ private slots:
         copyField(request.appSecret.password, L" CaseSensitive ");
         QCOMPARE(prepareAccess(current, request, current), DWORD(ERROR_SUCCESS));
         QCOMPARE(compareAccess(current, request), DWORD(ERROR_SUCCESS));
-        request.appSecret.password[1] = L'c';
-        QCOMPARE(compareAccess(current, request), DWORD(ERROR_REVISION_MISMATCH));
-        request.nonce = 1;
-        QCOMPARE(prepareAccess(current, request, next), DWORD(ERROR_REVISION_MISMATCH));
-        request.nonce = 0;
         current.viewOnly = true;
         current.desktopGrant[0] = 41;
         request.device[0] = 9;
+        request.port = 5922;
+
+        // 已配置后，旧版同步和首次初始化都不能换码，拒绝时保留原输出。
+        request.appSecret.password[1] = L'c';
+        QCOMPARE(compareAccess(current, request), DWORD(ERROR_REVISION_MISMATCH));
+        next.mode = Mode::AccessCode;
+        next.port = 6000;
+        copyField(next.appSecret.password, L"Untouched");
+        next.desktopGrant[0] = 7;
+        const auto saved = next;
+        for (const auto nonce : {0u, 1u}) {
+            request.nonce = nonce;
+            QCOMPARE(prepareAccess(current, request, next), DWORD(ERROR_REVISION_MISMATCH));
+            QCOMPARE(next.version, saved.version);
+            QCOMPARE(next.mode, saved.mode);
+            QCOMPARE(next.port, saved.port);
+            QCOMPARE(next.viewOnly, saved.viewOnly);
+            QVERIFY(!std::memcmp(next.desktopGrant, saved.desktopGrant, sizeof(next.desktopGrant)));
+            QVERIFY(!std::memcmp(next.appSecret.password, saved.appSecret.password, sizeof(next.appSecret.password)));
+        }
+        request.appSecret.password[1] = L'C';
+        request.nonce = 1;
+        QCOMPARE(prepareAccess(current, request, next), DWORD(ERROR_REVISION_MISMATCH));
+        request.nonce = 0;
         QCOMPARE(prepareAccess(current, request, next), DWORD(ERROR_SUCCESS));
         QCOMPARE(compareAccess(next, request), DWORD(ERROR_SUCCESS));
-        QVERIFY(next.viewOnly && next.desktopGrant[0] == 41);
+        QCOMPARE(next.port, request.port);
+        QCOMPARE(next.viewOnly, current.viewOnly);
+        QVERIFY(!std::memcmp(next.desktopGrant, current.desktopGrant, sizeof(next.desktopGrant)));
         request.mode = Mode::Pending;
         request.appSecret = {};
         QCOMPARE(prepareAccess(current, request, next), DWORD(ERROR_INVALID_PARAMETER));
         request.mode = Mode::AccessCode;
         QCOMPARE(prepareAccess(current, request, next), DWORD(ERROR_INVALID_PARAMETER));
-        QCOMPARE(next.appSecret.password[1], L'c');
+        QCOMPARE(next.appSecret.password[1], L'C');
         request.appSecret.password[1] = L'x'; // 内嵌 NUL
         QCOMPARE(prepareAccess(current, request, next), DWORD(ERROR_INVALID_PARAMETER));
         request.appSecret.password[0] = wchar_t(0xd800);
@@ -564,7 +585,9 @@ private slots:
         std::fill_n(request.appSecret.password, 257, L'x');
         QCOMPARE(prepareAccess(current, request, next), DWORD(ERROR_INVALID_PARAMETER));
         request.appSecret.password[256] = 0;
-        QCOMPARE(prepareAccess(current, request, next), DWORD(ERROR_SUCCESS));
+        request.nonce = 1;
+        QCOMPARE(prepareAccess({}, request, next), DWORD(ERROR_SUCCESS));
+        QCOMPARE(compareAccess(next, request), DWORD(ERROR_SUCCESS));
         next.version += 1;
         QCOMPARE(compareAccess(next, request), DWORD(ERROR_INVALID_DATA));
     }
@@ -598,9 +621,11 @@ private slots:
         copyField(legacy.appSecret.password, L"old-code");
         QVERIFY(migrateAccess(legacy, next));
         QCOMPARE(next.mode, Mode::AccessCode);
+        QCOMPARE(compareAccess(next, request), DWORD(ERROR_REVISION_MISMATCH));
+        request.nonce = 0;
+        QCOMPARE(prepareAccess(next, request, next), DWORD(ERROR_REVISION_MISMATCH));
         QCOMPARE(next.port, legacy.port);
         QCOMPARE(wcscmp(next.appSecret.password, L"old-code"), 0);
-        QCOMPARE(compareAccess(next, request), DWORD(ERROR_REVISION_MISMATCH));
         QVERIFY(next.viewOnly && !next.desktopGrant[0]);
         const QByteArray device(reinterpret_cast<const char*>(legacy.device), sizeof(legacy.device));
         const auto previous = QCryptographicHash::hash(device + "test-user", QCryptographicHash::Sha256);
@@ -625,7 +650,6 @@ private slots:
         std::fill_n(legacy.appSecret.password + 9, 257 - 9, wchar_t(0xfefe));
         QVERIFY(migrateAccess(legacy, next));
         QVERIFY(!next.appSecret.password[9]);
-        request.nonce = 0;
         request.appSecret = legacy.appSecret;
         QCOMPARE(prepareAccess(next, request, next), DWORD(ERROR_INVALID_PARAMETER));
         legacy.appSecret.password[10] = L'x';

@@ -589,31 +589,11 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>本机地址</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>复制</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>复制本机地址</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>识别码</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>复制本机识别码</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>已为本机生成识别码。请仅与可信的人分享，可在通信设置中更改。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>无法读取，请在通信设置中重新设置</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -622,6 +602,14 @@
     </message>
     <message>
         <source>请在 Windows 凭据管理器中移除该目标的 UltraDesktop 记录。服务端身份已保留。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>本机识别码</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法读取本机识别码</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
@@ -838,50 +826,6 @@
     </message>
     <message>
         <source>English</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>本机识别码</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>输入自定义识别码，区分大小写</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>复制</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>重新生成</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>应用</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>识别码不能为空。请仅向可信的人提供识别码，重新生成后原识别码失效。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>放弃识别码修改并关闭</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>无法读取本机识别码。请重新设置或生成识别码。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>无法生成识别码，原设置未更改。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>识别码不能为空、全为空白或超过 256 个字符。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>无法保存识别码。请检查配置文件和写入权限。</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
@@ -1241,11 +1185,11 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>本机识别码与服务不一致。请在通信设置中输入已有识别码或明确设置新码。</source>
+        <source>无法监听端口 %1，已恢复端口 %2。当前识别码仍然有效。</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>无法监听端口 %1，已恢复端口 %2。当前识别码仍然有效。</source>
+        <source>本机识别码与服务不一致，未覆盖服务中的识别码。请使用首次配置服务的 Windows 账户并检查本机识别码记录。</source>
         <translation type="unfinished"></translation>
     </message>
 </context>

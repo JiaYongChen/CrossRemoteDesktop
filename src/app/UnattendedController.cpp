@@ -141,17 +141,12 @@ bool makeSettings(SettingsManager* settings, Request& request) {
 
 UnattendedController::UnattendedController(QWidget* window, SettingsManager* settings, SettingsDialog* dialog)
     : QObject(window), m_window(window), m_settings(settings), m_dialog(dialog) {
-    connect(dialog, &SettingsDialog::serverSettingsSaved, this, [this](bool portChanged, bool codeChanged) {
+    connect(dialog, &SettingsDialog::listenPortChanged, this, [this] {
         if (QCoreApplication::closingDown()) return;
         if (m_busy) {
-            m_portChanged |= portChanged;
-            m_codeChanged |= codeChanged;
-        } else if (m_active) syncSettings(portChanged, codeChanged);
-        else if (codeChanged && qApp->property("settingsLoadFailed").toBool() && !m_settings->loadFailed()) {
-            qApp->setProperty("settingsLoadFailed", false);
-            m_codeChanged = true;
-            m_portChanged = portChanged;
-            start();
+            m_portChanged = true;
+        } else if (m_active) {
+            syncSettings(true);
         } else QMessageBox::warning(m_window, tr("远程访问设置未生效"),
             tr("服务不可用。已保存本地设置，请重新启动应用并完成服务初始化。"));
     });
@@ -179,7 +174,7 @@ void UnattendedController::start() {
         case Decision::Unchanged:
             m_busy = false;
             m_active = true;
-            syncSettings(std::exchange(m_portChanged, false), std::exchange(m_codeChanged, false));
+            syncSettings(std::exchange(m_portChanged, false));
             return;
         default:
             m_busy = false;
@@ -246,11 +241,10 @@ void UnattendedController::finishManagement(Operation operation, unsigned long c
     if (code == ERROR_SUCCESS) {
         m_active = true;
         qCInfo(lcServer) << "Unattended service verified";
-        syncSettings(std::exchange(m_portChanged, false), std::exchange(m_codeChanged, false));
+        syncSettings(std::exchange(m_portChanged, false));
         return;
     }
     qCWarning(lcServer) << "Unattended service operation failed" << code;
-    m_codeChanged = false;
     m_portChanged = false;
     emit listenerStatusChanged(State::Failed, 0, {});
     const auto title = operation == Operation::Install ? tr("远程桌面服务安装失败")
@@ -262,7 +256,7 @@ void UnattendedController::finishManagement(Operation operation, unsigned long c
     QMessageBox::warning(m_window, title, reason);
 }
 
-void UnattendedController::syncSettings(bool portChanged, bool codeChanged) {
+void UnattendedController::syncSettings(bool portChanged) {
     using namespace Unattended;
     ++m_generation;
     Request request;
@@ -279,7 +273,7 @@ void UnattendedController::syncSettings(bool portChanged, bool codeChanged) {
             m_dialog->adoptServicePort(static_cast<quint16>(request.port));
         }
         // 首次初始化仅允许写入空白服务。不同用户、旧副本或同步失败不能覆盖现有识别码。
-        if (initialize || (mismatch && codeChanged) || (!reply.error && (portChanged || !reply.nonce))) {
+        if (initialize || (!reply.error && (portChanged || !reply.nonce))) {
             request.command = Command::SyncAccess;
             request.nonce = initialize ? 1 : 0;
             reply = {};
@@ -295,16 +289,16 @@ void UnattendedController::syncSettings(bool portChanged, bool codeChanged) {
         emit listenerStatusChanged(State::Failed, 0, {});
         QMessageBox warning(QMessageBox::Warning, tr("远程访问设置未生效"),
             received && reply.error == ERROR_REVISION_MISMATCH
-                ? tr("本机识别码与服务不一致。请在通信设置中输入已有识别码或明确设置新码。")
+                ? tr("本机识别码与服务不一致，未覆盖服务中的识别码。请使用首次配置服务的 Windows 账户并检查本机识别码记录。")
                 : tr("未能确认无人值守服务已应用新的访问设置。原设置可能仍在生效。请检查服务版本、端口和认证设置后重试。"),
             QMessageBox::Retry | QMessageBox::Close, m_window);
         warning.button(QMessageBox::Retry)->setText(tr("重试"));
         warning.button(QMessageBox::Close)->setText(tr("关闭"));
         warning.setDefaultButton(QMessageBox::Close);
         if (warning.exec() == QMessageBox::Retry) {
-            QTimer::singleShot(0, this, [this, codeChanged, portChanged] {
+            QTimer::singleShot(0, this, [this, portChanged] {
                 if (m_active && !m_busy && !QCoreApplication::closingDown()) {
-                    syncSettings(portChanged, codeChanged);
+                    syncSettings(portChanged);
                 }
             });
         }

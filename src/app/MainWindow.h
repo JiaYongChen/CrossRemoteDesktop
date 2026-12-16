@@ -87,7 +87,6 @@ private:
     
     void setupLocalAccess();
     void refreshLocalAccessCode();
-    void refreshLocalAddresses();
     void showConnectionDialog(const ConnectionParams* preset = nullptr, bool editing = false);
     void startSession(const ConnectionParams& params, const QString& oldHost = {}, int oldPort = 0);
     void updatePerformanceInfo();
@@ -109,7 +108,6 @@ private:
     // 动作（托盘菜单需要）
     QAction *m_exitAction;
     QAction *m_restoreAction;
-    QAction *m_toggleLocalCode = nullptr;
 
     // 状态栏
     QLabel *m_connectionStatusLabel;

@@ -1,33 +1,29 @@
 #include "SettingsDialog.h"
-#include "AccessCodeClipboard.h"
 #include "ui_SettingsDialog.h"
-#include "common/config/TranslationUtils.h"
-#include "common/logging/LoggingCategories.h"
-#include "common/config/NetworkConstants.h"
-#include "common/config/RemoteAccessSettings.h"
-#include "common/clipboard/PrivateClipboard.h"
-#include <QtGui/QAction>
-#include "common/theme/IconThemeProvider.h"
-#include "common/theme/TitleBarTheme.h"
 
-#include "common/config/SettingsManager.h"
-#include "common/platform/AutoStartManager.h"
+#include <QtCore/QByteArray>
 #include <QtCore/QEvent>
 #include <QtCore/QSignalBlocker>
-#include <QtGui/QHideEvent>
 #include <QtCore/QVariant>
-#include <QtCore/QByteArray>
-#include <QtWidgets/QListWidget>
-#include <QtWidgets/QLabel>
-#include <QtWidgets/QStackedWidget>
+#include <QtGui/QHideEvent>
+#include <QtGui/QShowEvent>
+#include <QtWidgets/QApplication>
+#include <QtWidgets/QCheckBox>
 #include <QtWidgets/QComboBox>
 #include <QtWidgets/QGroupBox>
-#include <QtWidgets/QSpinBox>
-#include <QtWidgets/QLineEdit>
-#include <QtWidgets/QCheckBox>
-#include <QtWidgets/QTextEdit>
+#include <QtWidgets/QListWidget>
 #include <QtWidgets/QPushButton>
-#include <QtGui/QIcon>
+#include <QtWidgets/QSpinBox>
+#include <QtWidgets/QStackedWidget>
+#include <QtWidgets/QTextEdit>
+
+#include "common/config/NetworkConstants.h"
+#include "common/config/SettingsManager.h"
+#include "common/config/TranslationUtils.h"
+#include "common/logging/LoggingCategories.h"
+#include "common/platform/AutoStartManager.h"
+#include "common/theme/IconThemeProvider.h"
+#include "common/theme/TitleBarTheme.h"
 
 SettingsDialog::SettingsDialog(SettingsManager *settings,
                                AutoStartManager *autoStartMgr,
@@ -38,15 +34,7 @@ SettingsDialog::SettingsDialog(SettingsManager *settings,
 	, m_autoStartMgr(autoStartMgr)
 {
 	ui->setupUi(this);
-	new AccessCodeClipboard(ui->accessCodeEdit);
 	setWindowIcon(IconThemeProvider::icon("settings"));
-	m_toggleCodeAction = ui->accessCodeEdit->addAction(
-		IconThemeProvider::icon("eye-off"), QLineEdit::TrailingPosition);
-	connect(m_toggleCodeAction, &QAction::triggered, this, [this] {
-		const bool reveal = ui->accessCodeEdit->echoMode() == QLineEdit::Password;
-		ui->accessCodeEdit->setEchoMode(reveal ? QLineEdit::Normal : QLineEdit::Password);
-		m_toggleCodeAction->setIcon(IconThemeProvider::icon(reveal ? "eye" : "eye-off"));
-	});
 	setupUI();
 	setupConnections();
 	loadSettings();
@@ -88,32 +76,9 @@ void SettingsDialog::setupConnections()
 	connect(ui->closeToTrayCheckBox, &QCheckBox::toggled,
 	        this, &SettingsDialog::onCloseToTrayChanged);
 
-	// 只在通信设置实际变化后通知服务。关闭其他页面不能把前端默认值写入已升级的服务。
-	connect(m_settings, &SettingsManager::remoteAccessChanged, this, &SettingsDialog::refreshAccessCode);
 	// 通信 — 监听端口
 	connect(ui->listenPortSpinBox, QOverload<int>::of(&QSpinBox::valueChanged),
 			this, &SettingsDialog::onListenPortChanged);
-
-	connect(ui->accessCodeEdit, &QLineEdit::textChanged, this, [this](const QString& code) {
-		m_editingCode = true;
-		ui->copyAccessCodeBtn->setEnabled(RemoteAccessSettings::validCode(code));
-		ui->authErrorLabel->hide();
-		ui->discardAuthChangesBtn->hide();
-	});
-	connect(ui->copyAccessCodeBtn, &QPushButton::clicked, this, [this] {
-		PrivateClipboard::copy(ui->accessCodeEdit->text());
-	});
-	connect(ui->regenerateAccessCodeBtn, &QPushButton::clicked, this, &SettingsDialog::regenerateAccessCode);
-	connect(ui->applyAccessCodeBtn, &QPushButton::clicked, this, [this] {
-		// 显式应用可将当前识别码重新同步给服务，即使本地文本未变。
-		m_editingCode = true;
-		if (saveAuthConfig()) notifyServerChanges();
-	});
-	connect(ui->discardAuthChangesBtn, &QPushButton::clicked, this, [this] {
-		m_savingOnClose = true;
-		notifyServerChanges();
-		QDialog::done(QDialog::Rejected);
-	});
 
 #ifndef RD_HIDE_LOG_SETTINGS
 	// 高级 — 日志级别
@@ -180,7 +145,6 @@ void SettingsDialog::loadSettings()
 	const QSignalBlocker blockPort(ui->listenPortSpinBox);
 	ui->listenPortSpinBox->setValue(listenPort);
 	m_savedPort = ui->listenPortSpinBox->value();
-	loadAuthConfig();
 
 	// 隐藏的日志设置不参与加载和回写，运行时日志仍由应用入口按配置初始化。
 #ifndef RD_HIDE_LOG_SETTINGS
@@ -239,40 +203,6 @@ void SettingsDialog::onListenPortChanged(int value)
 	qCDebug(lcUISettingsDialog) << "SettingsDialog: listen port set to" << value;
 }
 
-void SettingsDialog::loadAuthConfig()
-{
-	const auto code = RemoteAccessSettings::load(*m_settings);
-	const QSignalBlocker blocker(ui->accessCodeEdit);
-	ui->accessCodeEdit->setEchoMode(QLineEdit::Password);
-	ui->accessCodeEdit->setText(code.value_or(QString{}));
-	m_toggleCodeAction->setIcon(IconThemeProvider::icon("eye-off"));
-	m_editingCode = false;
-	ui->copyAccessCodeBtn->setEnabled(code.has_value());
-	ui->authErrorLabel->setVisible(!code);
-	ui->discardAuthChangesBtn->hide();
-	if (!code) ui->authErrorLabel->setText(tr("无法读取本机识别码。请重新设置或生成识别码。"));
-}
-
-void SettingsDialog::refreshAccessCode()
-{
-	// 服务回填和用户编辑可同时发生。只替换未修改的输入框。
-	if (!m_editingCode) loadAuthConfig();
-	emit accessCodeChanged();
-}
-
-void SettingsDialog::regenerateAccessCode()
-{
-	const QString code = RemoteAccessSettings::generate();
-	if (!RemoteAccessSettings::validCode(code)) {
-		showAuthError(tr("无法生成识别码，原设置未更改。"));
-		return;
-	}
-	ui->accessCodeEdit->setEchoMode(QLineEdit::Password);
-	ui->accessCodeEdit->setText(code);
-	m_toggleCodeAction->setIcon(IconThemeProvider::icon("eye-off"));
-	if (saveAuthConfig()) notifyServerChanges();
-}
-
 void SettingsDialog::onLogLevelChanged(int index)
 {
 	static const char* levels[] = {"error", "warning", "info", "debug"};
@@ -320,7 +250,7 @@ void SettingsDialog::onRestoreDefaultsClicked()
 
 	ui->listenPortSpinBox->setValue(NetworkConstants::DefaultServerPort);
 	onListenPortChanged(NetworkConstants::DefaultServerPort);
-	regenerateAccessCode();
+	notifyPortChange();
 
 #ifndef RD_HIDE_LOG_SETTINGS
 	ui->logLevelComboBox->setCurrentIndex(2);
@@ -378,35 +308,9 @@ void SettingsDialog::changeEvent(QEvent* event)
 	}
 }
 
-void SettingsDialog::showAuthError(const QString& message)
-{
-	if (isVisible()) ui->categoryListWidget->setCurrentRow(ui->settingsStackedWidget->indexOf(ui->serverPage));
-	ui->authErrorLabel->setText(message);
-	ui->authErrorLabel->show();
-	ui->discardAuthChangesBtn->show();
-}
-
-bool SettingsDialog::saveAuthConfig()
-{
-	if (!m_editingCode) return true;
-	const QString code = ui->accessCodeEdit->text();
-	if (!RemoteAccessSettings::validCode(code)) {
-		showAuthError(tr("识别码不能为空、全为空白或超过 256 个字符。"));
-		return false;
-	}
-	if (!m_settings->saveAccessCode(code)) {
-		showAuthError(tr("无法保存识别码。请检查配置文件和写入权限。"));
-		return false;
-	}
-	m_accessChanged = true;
-	loadAuthConfig();
-	return true;
-}
-
 void SettingsDialog::showEvent(QShowEvent* event)
 {
 	QDialog::showEvent(event);
-	m_savingOnClose = false;
 	// 每次显示对话框时重新应用标题栏主题
 	//（hide()/exec() 返回后 Windows 可能重置 DWM 属性）
 	TitleBarTheme::apply(this, IconThemeProvider::isDarkMode());
@@ -422,29 +326,17 @@ void SettingsDialog::adoptServicePort(quint16 port)
 	m_settings->setInt("Server/listenPort", port);
 }
 
-void SettingsDialog::notifyServerChanges()
+void SettingsDialog::notifyPortChange()
 {
-	const bool portChanged = m_savedPort != ui->listenPortSpinBox->value();
-	if (!m_accessChanged && !portChanged) return;
-	const bool codeChanged = m_accessChanged;
-	m_accessChanged = false;
-	m_savedPort = ui->listenPortSpinBox->value();
-	emit serverSettingsSaved(portChanged, codeChanged);
-}
-
-void SettingsDialog::done(int result)
-{
-	// 标题栏关闭、Esc 和 accept/reject 都走这里。校验失败时保留编辑内容。
-	if (m_savingOnClose || !saveAuthConfig()) return;
-	m_savingOnClose = true;
-	notifyServerChanges();
-	QDialog::done(result);
+	const int port = ui->listenPortSpinBox->value();
+	if (m_savedPort == port) return;
+	m_savedPort = port;
+	emit listenPortChanged();
 }
 
 void SettingsDialog::hideEvent(QHideEvent* event)
 {
-	// 直接调用 hide() 不经过 done()。失败时不通知监听器，也不替换原凭据。
-	if (!m_savingOnClose && !event->spontaneous() && saveAuthConfig()) notifyServerChanges();
-	if (!event->spontaneous()) loadAuthConfig();
+	// 关闭、Esc 和直接隐藏都在这里提交端口变化，最小化不触发同步。
+	if (!event->spontaneous()) notifyPortChange();
 	QDialog::hideEvent(event);
 }

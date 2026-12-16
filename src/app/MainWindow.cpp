@@ -100,13 +100,13 @@ MainWindow::MainWindow(SettingsManager *settings, QWidget *parent)
     setupConnections();
 
     // 预创建设置对话框，避免首次点击时 UI 线程阻塞
-    // （样式表解析 + 识别码解密等操作集中在启动阶段完成）
+    // （样式表解析和设置加载集中在启动阶段完成）
     auto *autoStartMgr = new AutoStartManager(this);
     m_settingsDialog = new SettingsDialog(m_settings, autoStartMgr, this);
     m_settingsDialog->hide();
     setupLocalAccess();
 #ifndef Q_OS_WIN
-    connect(m_settingsDialog, &SettingsDialog::serverSettingsSaved, this, [this] {
+    connect(m_settingsDialog, &SettingsDialog::listenPortChanged, this, [this] {
         if (!m_isShuttingDown && m_serverState == ServerState::Failed && !m_serverService->isRunning())
             startServer();
     });
@@ -304,7 +304,6 @@ void MainWindow::changeEvent(QEvent* event) {
 void MainWindow::showEvent(QShowEvent* event)
 {
     QMainWindow::showEvent(event);
-    refreshLocalAddresses();
     refreshLocalAccessCode();
 
     // Qt::Window 在 Windows 上强制包含 WS_MAXIMIZEBOX，Qt 的 flag 机制无法阻止。
@@ -844,7 +843,6 @@ void MainWindow::setServerStatus(ServerState state, quint16 port, const QByteArr
     m_serverState = state;
     m_localServicePort = activePort;
     m_localServiceIdentity = activeIdentity;
-    refreshLocalAddresses();
     for (auto* session : m_clientSessions)
         session->setLocalServiceIdentity(activePort, activeIdentity);
     updateServerStatus();

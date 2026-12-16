@@ -245,24 +245,23 @@ class Service final : public QObject {
         AccessSettings next;
         const auto prepared = prepareAccess(config, request, next);
         if (prepared != ERROR_SUCCESS) return prepared;
-        const bool codeChanged = compareAccess(config, request) != ERROR_SUCCESS;
+        const bool initializing = config.mode != Mode::AccessCode;
         const auto previousPort = config.port;
-        const auto desktop = grant(caller.sid);
         // 同码重试或仅改端口不能把已有桌面权限转移给另一用户。
-        if (!codeChanged && legacyGrant.pending) return ERROR_ACCESS_DENIED;
-        if (codeChanged || config.port != next.port) {
-            if (codeChanged) memcpy(next.desktopGrant, desktop.constData(), sizeof(next.desktopGrant));
+        if (legacyGrant.pending) return ERROR_ACCESS_DENIED;
+        if (initializing || config.port != next.port) {
+            if (initializing) memcpy(next.desktopGrant, grant(caller.sid).constData(), sizeof(next.desktopGrant));
             const auto error = saveSettings(next);
             if (error) return error;
             disconnectAll();
             if (previousPort != next.port) listener.stopServer(true);
             config = next;
             legacyGrant = {};
-            if (codeChanged) throttle.reset();
+            if (initializing) throttle.reset();
         }
         if (listener.isRunning() || listener.startServer(static_cast<quint16>(config.port)))
             return ERROR_SUCCESS;
-        // 新端口不可用时只恢复原端口，刚替换掉的旧识别码不能重新生效。
+        // 新端口不可用时只恢复原端口，保留首次初始化的识别码和桌面授权。
         if (previousPort && previousPort != config.port) {
             auto restored = config;
             restored.port = previousPort;
