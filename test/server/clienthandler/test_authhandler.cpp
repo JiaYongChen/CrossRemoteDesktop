@@ -9,7 +9,7 @@
 
 class TestAuthHandler : public QObject {
     Q_OBJECT
-    const QString code = QStringLiteral(" TestOnly42 ");
+    const QString code = QStringLiteral("testcode2345");
     const QByteArray certificate = QByteArray(AccessProof::Bytes, 'a');
 
     QByteArray derive(const AuthHandler& handler) const {
@@ -18,24 +18,26 @@ class TestAuthHandler : public QObject {
 private slots:
     void interoperatesWithQt() {
         const QByteArray salt(AccessProof::Bytes, 's');
-        const auto text = QStringLiteral(" Mixed-示例42 ");
         const auto reference = QPasswordDigestor::deriveKeyPbkdf2(
-            QCryptographicHash::Sha256, text.toUtf8(), salt, AccessProof::Iterations, AccessProof::Bytes);
+            QCryptographicHash::Sha256, code.toUtf8(), salt, AccessProof::Iterations, AccessProof::Bytes);
         QCOMPARE(reference.size(), AccessProof::Bytes);
-        QCOMPARE(AccessKey::derive(text, salt), reference);
+        QCOMPARE(AccessKey::derive(code, salt), reference);
         QVERIFY(AccessKey::derive({}, salt).isEmpty());
-        QVERIFY(AccessKey::derive(text, {}).isEmpty());
+        QVERIFY(AccessKey::derive(code, {}).isEmpty());
     }
 
-    void unconfiguredOrBlankRefused() {
+    void unconfiguredOrInvalidCodeRefused() {
         AuthHandler handler;
         QByteArray proof("old");
         QCOMPARE(handler.authenticate({}, proof), AuthResult::ACCESS_DENIED);
         QVERIFY(proof.isEmpty());
         QVERIFY(!handler.configure(code, {}));
         QVERIFY(!handler.configure(code, QByteArray(31, 'x')));
-        for (const auto& invalid : {QString{}, QStringLiteral("  \t"), QStringLiteral("foo\0bar"),
-                                    QString(257, 'a')}) {
+        const QByteArray salt(AccessProof::Bytes, 's');
+        for (const auto& invalid : {QString{}, code.chopped(1), code + 'a', code.toUpper(),
+                                    QString(12, ' '), QString(12, 'a'), QString(12, '2'),
+                                    QStringLiteral("testcode234l"), QStringLiteral("testcode234\0")}) {
+            QVERIFY(AccessKey::derive(invalid, salt).isEmpty());
             QVERIFY(!handler.configure(invalid, certificate));
             QVERIFY(!handler.isConfigured());
             QCOMPARE(handler.authenticate(QStringLiteral("deadbeef"), proof), AuthResult::ACCESS_DENIED);

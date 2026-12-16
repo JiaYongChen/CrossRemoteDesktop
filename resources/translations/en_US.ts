@@ -197,8 +197,8 @@
         <translation>Access code:</translation>
     </message>
     <message>
-        <source>输入对方的识别码，区分大小写</source>
-        <translation>Enter the remote device’s case-sensitive access code</translation>
+        <source>12 位小写字母和数字，不含 0、1、l</source>
+        <translation>12 lowercase letters and digits (no 0, 1, l)</translation>
     </message>
     <message>
         <source>记住此设备的识别码</source>
@@ -209,8 +209,8 @@
         <translation>No access code needed for a verified local connection</translation>
     </message>
     <message>
-        <source>请输入有效的识别码，不能全为空白或超过 256 个字符。</source>
-        <translation>Enter a valid access code of up to 256 characters. It cannot contain only spaces.</translation>
+        <source>识别码须为 12 位，只能使用小写英文字母和数字，两者都要有，不能含 0、1 或 l。</source>
+        <translation>Enter exactly 12 characters using only lowercase English letters and digits. Include at least one of each. Do not use 0, 1 or l.</translation>
     </message>
 </context>
 <context>
@@ -387,8 +387,8 @@ Do not proceed unless you confirm the server was recently reinstalled.</translat
         <translation>Set up the access code on the remote computer first.</translation>
     </message>
     <message>
-        <source>请输入被控端的识别码。</source>
-        <translation>Enter the remote computer’s access code.</translation>
+        <source>请输入被控端的 12 位识别码。</source>
+        <translation>Enter the remote computer’s 12-character access code.</translation>
     </message>
     <message>
         <source>服务端身份验证失败，已停止连接。</source>
@@ -699,6 +699,10 @@ Remote app %1, RDCP %2</translation>
         <translation>Access code</translation>
     </message>
     <message>
+        <source>12 位小写字母和数字，不含 0、1、l</source>
+        <translation>12 lowercase letters and digits (no 0, 1, l)</translation>
+    </message>
+    <message>
         <source>记住识别码</source>
         <translation>Remember access code</translation>
     </message>
@@ -923,8 +927,8 @@ Remote app %1, RDCP %2</translation>
         <translation>Cannot read the local configuration or access code record. Check the files for damage.</translation>
     </message>
     <message>
-        <source>无法解密本机识别码。请核对当前用户和加密记录。</source>
-        <translation>Cannot decrypt the local access code. Check the current user account and encrypted record.</translation>
+        <source>本机识别码无法解密或不符合新规则。请使用原账户启动主程序完成迁移或恢复。</source>
+        <translation>The local access code cannot be decrypted or does not meet the new requirements. Start UltraDesktop with the original account to migrate or recover the code.</translation>
     </message>
     <message>
         <source>识别码含有终端控制字符，请在应用界面查看。</source>

@@ -37,10 +37,11 @@ QString HistoryEntry::searchKey() const
 // ConnectionHistory 方法实现
 // ============================================================
 
-void ConnectionHistory::load(const QJsonArray &entries)
+bool ConnectionHistory::load(const QJsonArray &entries)
 {
     m_entries.clear();
     int dropped = 0;
+    bool needsRewrite = false;
 
     for (const QJsonValue &val : entries) {
         if (!val.isObject()) {
@@ -48,6 +49,7 @@ void ConnectionHistory::load(const QJsonArray &entries)
             continue;
         }
         QJsonObject obj = val.toObject();
+        const bool legacyFields = obj.contains("username") || obj.contains("password");
 
         HistoryEntry entry;
         entry.params.host     = obj.value("host").toString();
@@ -61,21 +63,32 @@ void ConnectionHistory::load(const QJsonArray &entries)
 
         QString code;
         if (obj.contains("accessCode") || obj.contains("rememberAccessCode")) {
+            if (legacyFields) needsRewrite = true;
             // 目标变更或密文损坏时不得回退到旧密码、空码或明文。
             if (obj.value("rememberAccessCode").toBool()) {
                 const auto ciphertext = obj.value("accessCode").toString();
                 code = PasswordCrypto::unseal(codePurpose(entry.params), ciphertext);
-                if (!RemoteAccessSettings::validCode(code)) entry.m_unreadableAccessCode = ciphertext;
+                // 暂时无法解密的原密文仅供写回。可解密但不合规的旧码随本次迁移清除。
+                if (code.isEmpty() && !ciphertext.isEmpty())
+                    entry.m_unreadableCredentials = {{"rememberAccessCode", true}, {"accessCode", ciphertext}};
             }
         } else {
             const auto legacy = obj.value("password").toString();
-            code = legacy.startsWith(EncPrefix)
-                ? PasswordCrypto::decrypt(obj.value("username").toString(), legacy.mid(EncPrefix.size()))
-                : legacy;
+            const bool encrypted = legacy.startsWith(EncPrefix);
+            code = encrypted ? PasswordCrypto::decrypt(obj.value("username").toString(), legacy.mid(EncPrefix.size()))
+                             : legacy;
+            if (encrypted && code.isEmpty()) {
+                // 旧密文仍需原用户名才能解密。保留这两个字段，不把旧密文当作新格式读取。
+                entry.m_unreadableCredentials = {{"username", obj.value("username")}, {"password", legacy}};
+            } else if (legacyFields) {
+                needsRewrite = true;
+            }
         }
         if (RemoteAccessSettings::validCode(code)) {
             entry.params.accessCode = code;
             entry.params.rememberAccessCode = true;
+        } else if (!code.isEmpty()) {
+            needsRewrite = true;
         }
         entry.params.fullScreen       = obj.value("fullScreen").toBool(false);
         entry.params.windowWidth      = obj.value("windowWidth").toInt(1600);
@@ -102,6 +115,7 @@ void ConnectionHistory::load(const QJsonArray &entries)
         qCWarning(lcCoreConfig) << "ConnectionHistory: Dropped" << dropped
                                 << "invalid entries during load";
     }
+    return needsRewrite;
 }
 
 QJsonArray ConnectionHistory::save() const
@@ -113,20 +127,17 @@ std::optional<QJsonArray> ConnectionHistory::saveChecked() const
 {
     QJsonArray result;
     for (const auto &e : m_entries) {
-        QJsonObject obj;
+        QJsonObject obj = e.m_unreadableCredentials;
         obj["host"]     = e.params.host;
         obj["hostname"] = e.params.hostname;
         obj["port"]     = e.params.port;
-        obj["rememberAccessCode"] = e.params.rememberAccessCode;
+        if (e.m_unreadableCredentials.isEmpty())
+            obj["rememberAccessCode"] = e.params.rememberAccessCode;
         if (e.params.rememberAccessCode) {
             if (!RemoteAccessSettings::validCode(e.params.accessCode)) return std::nullopt;
             const auto encrypted = PasswordCrypto::seal(codePurpose(e.params), e.params.accessCode);
             if (encrypted.isEmpty()) return std::nullopt;
             obj["accessCode"] = encrypted;
-        } else if (!e.m_unreadableAccessCode.isEmpty()) {
-            // 其他目标的编辑或旧格式迁移不能抹掉暂时无法解密的记录。
-            obj["rememberAccessCode"] = true;
-            obj["accessCode"] = e.m_unreadableAccessCode;
         }
         obj["fullScreen"]       = e.params.fullScreen;
         obj["windowWidth"]      = e.params.windowWidth;
@@ -149,8 +160,11 @@ void ConnectionHistory::addOrUpdate(const HistoryEntry &entry)
 {
     auto stored = entry;
     // 调用方只在目标认证成功后更新。即使传回原条目的副本，也要按最新记住选项替换。
-    stored.m_unreadableAccessCode.clear();
-    if (!stored.params.rememberAccessCode) stored.params.accessCode.clear();
+    stored.m_unreadableCredentials = {};
+    if (!stored.params.rememberAccessCode || !RemoteAccessSettings::validCode(stored.params.accessCode)) {
+        stored.params.accessCode.clear();
+        stored.params.rememberAccessCode = false;
+    }
     for (int i = 0; i < m_entries.size(); ++i) {
         if (m_entries[i].params.host == entry.params.host
             && m_entries[i].params.port == entry.params.port) {

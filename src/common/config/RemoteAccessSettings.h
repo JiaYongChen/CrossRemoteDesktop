@@ -5,30 +5,37 @@
 #include <QtCore/QRandomGenerator>
 #include <QtCore/QString>
 
+#include "SecurityConstants.h"
 #include "SettingsManager.h"
 
 namespace RemoteAccessSettings {
 
-/// 服务本地协议以 UTF-16 保存。禁止空白码、嵌入 NUL 和非法 Unicode，不改变首尾空格。
-[[nodiscard]] inline bool validCode(const QString& code) {
+/// 仅用于识别已保存的旧凭据，不能用于新连接或新配置。
+[[nodiscard]] inline bool validLegacyCode(const QString& code) {
     return code.size() <= 256 && !code.trimmed().isEmpty() && !code.contains(QChar()) && code.isValidUtf16();
 }
 
-/// 系统随机源，整串重采样确保大小写和数字都至少出现一次，并排除 0/O/1/I/l。
+inline constexpr auto AccessCodeAlphabet = QLatin1StringView("abcdefghijkmnopqrstuvwxyz23456789");
+
+[[nodiscard]] inline bool validCode(const QString& code) {
+    if (code.size() != SecurityConstants::AccessCodeLength) return false;
+    bool letter = false, digit = false;
+    for (const auto ch : code) {
+        if (!AccessCodeAlphabet.contains(ch)) return false;
+        if (ch.isDigit()) digit = true;
+        else letter = true;
+    }
+    return letter && digit;
+}
+
+/// 整串重采样，确保生成与校验遵循相同的字母和数字规则。
 [[nodiscard]] inline QString generate() {
-    constexpr auto alphabet = QLatin1StringView("ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789");
     auto* rng = QRandomGenerator::system();
+    QString code(SecurityConstants::AccessCodeLength, Qt::Uninitialized);
     for (;;) {
-        QString code;
-        bool upper = false, lower = false, digit = false;
-        for (int i = 0; i < 12; ++i) {
-            const QChar c = alphabet.at(rng->bounded(static_cast<int>(alphabet.size())));
-            upper |= c.isUpper();
-            lower |= c.isLower();
-            digit |= c.isDigit();
-            code.append(c);
-        }
-        if (upper && lower && digit) return code;
+        for (auto& ch : code)
+            ch = AccessCodeAlphabet.at(rng->bounded(static_cast<int>(AccessCodeAlphabet.size())));
+        if (validCode(code)) return code;
     }
 }
 

@@ -1,10 +1,15 @@
 #pragma once
 
+#include <cstring>
 #include <deque>
+#include <utility>
 
 #include <windows.h>
 #include <shlobj.h>
 
+#include <openssl/crypto.h>
+
+#include <QtCore/QCryptographicHash>
 #include <QtCore/QDir>
 #include <QtCore/QScopeGuard>
 #include <QtCore/QString>
@@ -13,6 +18,7 @@
 #include "ServiceStatus.h"
 #include "Vault.h"
 #include "common/config/LocalAccessCode.h"
+#include "common/config/RemoteAccessSettings.h"
 
 namespace Unattended {
 
@@ -81,6 +87,10 @@ namespace Unattended {
     return readLocalRecord(QString::fromWCharArray(base));
 }
 
+[[nodiscard]] inline QByteArray desktopGrantFor(const std::wstring& sid) {
+    return QCryptographicHash::hash(QString::fromStdWString(sid).toUtf8(), QCryptographicHash::Sha256);
+}
+
 // 两个状态前缀只描述前端的同步意图。只根据服务当前实际使用的码给出结论。
 // candidate 仅留在服务进程内，不经管道传输，离开作用域时清零。
 [[nodiscard]] inline ServiceStatus::Sync compareRecord(const AccessSettings& current,
@@ -91,18 +101,65 @@ namespace Unattended {
     if (current.mode != Mode::AccessCode || !validSettings(current)) return Sync::NotConfigured;
     if (local.state == State::Uninitialized) return Sync::MissingRecord;
     if (local.state == State::PermissionDenied) return Sync::Denied;
-    if (local.state != State::Available || (!local.record.startsWith('A') && !local.record.startsWith('P'))
-        || local.record.size() < 2 || local.record.size() > 257) return Sync::InvalidRecord;
+    if (local.state != State::Available || (!local.record.startsWith('A') && !local.record.startsWith('P')))
+        return Sync::InvalidRecord;
     Request candidate;
     candidate.mode = Mode::AccessCode;
-    const auto code = QStringView(local.record).sliced(1);
-    if (code.trimmed().isEmpty() || code.contains(QChar()) || !code.isValidUtf16()) return Sync::InvalidRecord;
-    if (code.toWCharArray(candidate.appSecret.password) != code.size()) return Sync::InvalidRecord;
+    local.record.remove(0, 1);
+    if (!RemoteAccessSettings::validCode(local.record)
+        || local.record.toWCharArray(candidate.appSecret.password) != local.record.size()) return Sync::InvalidRecord;
     switch (compareAccess(current, candidate)) {
     case ERROR_SUCCESS: return Sync::Match;
     case ERROR_REVISION_MISMATCH: return Sync::Different;
     default: return Sync::InvalidRecord;
     }
+}
+
+// 仅接受已经核验的本机前端发起的 Attach。迁移和恢复都不能首次授予桌面权限。
+[[nodiscard]] inline DWORD prepareAccessReplacement(const AccessSettings& current,
+                                                    const LegacyDesktopGrant& legacy,
+                                                    const Target& caller, const Request& request,
+                                                    LocalAccessCode::Result local, AccessSettings& next) {
+    const auto wipe = qScopeGuard([&] { local.record.fill(QChar()); });
+    if (request.version != ProtocolVersion || request.command != Command::Attach || request.nonce != 1
+        || request.mode != Mode::AccessCode || !request.port || request.port > 65535)
+        return ERROR_INVALID_PARAMETER;
+    if (!caller.isUnlockedConsole()) return ERROR_ACCESS_DENIED;
+    if (current.mode != Mode::AccessCode || (!validSettings(current) && !needsAccessMigration(current)))
+        return ERROR_INVALID_DATA;
+
+    AccessSettings candidate = current;
+    const auto desktop = desktopGrantFor(caller.sid);
+    if (legacy.pending) {
+        if (!legacy.permits(caller.sid)) return ERROR_ACCESS_DENIED;
+        std::memcpy(candidate.desktopGrant, desktop.constData(), sizeof(candidate.desktopGrant));
+    } else if (std::memcmp(current.desktopGrant, desktop.constData(), sizeof(current.desktopGrant))) {
+        return ERROR_ACCESS_DENIED;
+    }
+    candidate.appSecret = request.appSecret;
+    if (!validSettings(candidate)) return ERROR_INVALID_PARAMETER;
+    if (local.state != LocalAccessCode::State::Available || !local.record.startsWith('P'))
+        return ERROR_REVISION_MISMATCH;
+
+    // 普通待确认记录不允许覆盖服务。迁移必须同时证明旧码、新码，且旧码不符合当前格式。
+    // 仅本机记录损坏或丢失后生成的独立恢复记录可以不持有旧码。
+    if (local.recovery) {
+        if (!local.migrationProof.isEmpty()) return ERROR_REVISION_MISMATCH;
+    } else {
+        if (local.migrationProof.isEmpty() || !needsAccessMigration(current)) return ERROR_REVISION_MISMATCH;
+        auto previous = QString::fromWCharArray(current.appSecret.password);
+        auto replacement = QString::fromWCharArray(candidate.appSecret.password);
+        const auto expected = LocalAccessCode::migrationProof(previous, replacement);
+        previous.fill(QChar());
+        replacement.fill(QChar());
+        if (expected.size() != local.migrationProof.size()
+            || CRYPTO_memcmp(expected.constData(), local.migrationProof.constData(), expected.size()))
+            return ERROR_REVISION_MISMATCH;
+    }
+    if (compareRecord(candidate, std::move(local)) != ServiceStatus::Sync::Match)
+        return ERROR_REVISION_MISMATCH;
+    next = candidate;
+    return ERROR_SUCCESS;
 }
 
 } // namespace Unattended

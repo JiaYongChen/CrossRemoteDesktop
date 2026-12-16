@@ -264,6 +264,8 @@ void UnattendedController::syncSettings(bool portChanged) {
     const bool valid = makeSettings(m_settings, request);
     m_device = QByteArray(reinterpret_cast<const char*>(request.device), sizeof(request.device));
     request.command = Command::Attach;
+    // 新版前端允许服务独立核验受保护的迁移或恢复记录。旧版 Attach 为 0。
+    request.nonce = 1;
     bool received = valid && Unattended::exchange(request, reply);
     if (received) {
         const bool initialize = reply.error == ERROR_NOT_FOUND;
@@ -283,7 +285,8 @@ void UnattendedController::syncSettings(bool portChanged) {
     const bool restored = received && reply.error == ERROR_ADDRESS_NOT_ASSOCIATED
         && reply.nonce && reply.nonce <= 65535 && reply.nonce != request.port;
     m_sync = restored || (received && !reply.error && reply.nonce == request.port);
-    if (m_sync && m_settings->accessCodePending()) m_sync = m_settings->confirmAccessCode();
+    if (m_sync && m_settings->accessCodePending())
+        m_sync = m_settings->confirmAccessCode(QString::fromWCharArray(request.appSecret.password));
     m_poll.start();
     if (!m_sync) {
         emit listenerStatusChanged(State::Failed, 0, {});

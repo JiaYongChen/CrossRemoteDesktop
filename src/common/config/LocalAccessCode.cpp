@@ -1,8 +1,10 @@
 #include "LocalAccessCode.h"
 
+#include <QtCore/QCryptographicHash>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QJsonDocument>
+#include <QtCore/QMessageAuthenticationCode>
 #include <QtCore/QScopeGuard>
 #include <QtCore/QStandardPaths>
 #ifdef Q_OS_WIN
@@ -15,12 +17,13 @@
 #endif
 
 #include "RemoteAccessSettings.h"
+#include "SecurityConstants.h"
 #include "common/crypto/PasswordCrypto.h"
 
 namespace LocalAccessCode {
 namespace {
 // 只有系统明确报告文件不存在时才允许回退。QFileInfo::exists 无法区分拒绝访问。
-State readExisting(const QString& path, qsizetype limit, QByteArray& bytes)
+State readExisting(const QString& path, qsizetype limit, QByteArray& bytes, State oversized = State::ReadError)
 {
 #ifdef Q_OS_WIN
     const auto name = QDir::toNativeSeparators(path);
@@ -35,7 +38,8 @@ State readExisting(const QString& path, qsizetype limit, QByteArray& bytes)
     const auto close = qScopeGuard([file] { CloseHandle(file); });
     LARGE_INTEGER size{};
     if (GetFileType(file) != FILE_TYPE_DISK || !GetFileSizeEx(file, &size)
-        || size.QuadPart < 0 || size.QuadPart > limit) return State::ReadError;
+        || size.QuadPart < 0) return State::ReadError;
+    if (size.QuadPart > limit) return oversized;
     bytes.resize(static_cast<qsizetype>(size.QuadPart));
     DWORD count = 0;
     if (!ReadFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &count, nullptr)
@@ -48,7 +52,8 @@ State readExisting(const QString& path, qsizetype limit, QByteArray& bytes)
     }
     const auto close = qScopeGuard([fd] { ::close(fd); });
     struct stat info{};
-    if (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size > limit) return State::ReadError;
+    if (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) return State::ReadError;
+    if (info.st_size > limit) return oversized;
     QFile file;
     if (!file.open(fd, QIODevice::ReadOnly)) return State::ReadError;
     bytes = file.read(limit + 1);
@@ -67,11 +72,20 @@ QString userFile()
     return {};
 }
 
-Result readRecord(const QJsonObject& server, const QString& codeFile)
+QByteArray migrationProof(const QString& previous, const QString& replacement)
 {
+    return QMessageAuthenticationCode::hash(
+        QByteArrayLiteral("UltraDesktop/access-code-migration/v1/") + replacement.toLatin1(),
+        previous.toUtf8(), QCryptographicHash::Sha256);
+}
+
+Result readRecord(const QJsonObject& server, const QString& codeFile, QString* legacyCode)
+{
+    if (legacyCode) legacyCode->clear();
     QString ciphertext;
     QByteArray bytes;
-    const auto state = codeFile.isEmpty() ? State::Uninitialized : readExisting(codeFile, 16384, bytes);
+    const auto state = codeFile.isEmpty() ? State::Uninitialized
+        : readExisting(codeFile, 16384, bytes, State::DecryptionFailed);
     if (state == State::Available) {
         ciphertext = QString::fromLatin1(bytes);
     } else if (state != State::Uninitialized) {
@@ -79,12 +93,27 @@ Result readRecord(const QJsonObject& server, const QString& codeFile)
     } else if (server.contains("accessCode")) {
         ciphertext = server.value("accessCode").toString();
     } else {
-        return {server.contains("accessCodeInitialized") ? State::ReadError : State::Uninitialized, {}};
+        return {State::Uninitialized, {}};
     }
     const auto record = PasswordCrypto::unseal(Purpose, ciphertext);
-    if ((!record.startsWith('A') && !record.startsWith('P'))
-        || !RemoteAccessSettings::validCode(record.mid(1))) return {State::DecryptionFailed, {}};
-    return {State::Available, record};
+    if (record.startsWith('A') || record.startsWith('P')) {
+        const auto code = record.mid(1);
+        if (RemoteAccessSettings::validCode(code)) return {State::Available, record};
+        if (legacyCode && RemoteAccessSettings::validLegacyCode(code)) *legacyCode = code;
+    }
+    // M 和 R 仅用于服务确认前的过渡。旧码证明与新码一起加密，不能拼入显示或终端输出。
+    constexpr int length = SecurityConstants::AccessCodeLength;
+    const auto code = record.mid(1, length);
+    if (RemoteAccessSettings::validCode(code)) {
+        if (record.startsWith('R') && record.size() == 1 + length)
+            return {State::Available, 'P' + code, {}, true};
+        if (record.startsWith('M') && record.size() == 1 + length + 64) {
+            const auto hex = record.mid(1 + length).toLatin1();
+            const auto proof = QByteArray::fromHex(hex);
+            if (proof.toHex() == hex) return {State::Available, 'P' + code, proof};
+        }
+    }
+    return {State::DecryptionFailed, {}};
 }
 
 static State readConfig(const QString& configFile, QJsonObject& server)
@@ -119,6 +148,9 @@ Result query(const QString& configFile, const QString& codeFile)
     QJsonObject server;
     const auto state = readConfig(configFile, server);
     if (state != State::Available) return {state, {}};
-    return readRecord(server, codeFile);
+    auto result = readRecord(server, codeFile);
+    if (result.state == State::Uninitialized && server.contains("accessCodeInitialized"))
+        result.state = State::ReadError;
+    return result;
 }
 } // namespace LocalAccessCode

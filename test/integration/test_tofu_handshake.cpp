@@ -75,6 +75,7 @@ private slots:
     void versionMismatchResponseEmitsSignal();
     void compatibleVersion_data();
     void compatibleVersion();
+    void authenticationRejectedEmitsSignal_data();
     void authenticationRejectedEmitsSignal();
     void missingServerProofRefused();
 #if defined(Q_OS_WIN) && defined(UD_TEST_IDENTITY)
@@ -286,7 +287,7 @@ void TofuHandshakeTest::versionMismatchResponseEmitsSignal() {
     startTlsServer(server, 0, Protocol::createMessage(type, raw));
 
     ConnectionManager cm(nullptr, &settings);
-    cm.setAccessCode(QStringLiteral("valid-code"));
+    cm.setAccessCode(QStringLiteral("testcode2345"));
     cm.setAutoReconnect(true);
     QSignalSpy rejected(&cm, &ConnectionManager::versionMismatched);
     QSignalSpy disconnected(&cm, &ConnectionManager::disconnected);
@@ -325,7 +326,7 @@ void TofuHandshakeTest::compatibleVersion() {
     TcpServer server;
     startTlsServer(server, 0);
     ConnectionManager cm;
-    const auto code = QStringLiteral("TestCode234");
+    const auto code = QStringLiteral("testcode2345");
     cm.setAccessCode(code);
     cm.setClipboardEnabled(true);
     QSignalSpy sharing(&cm, &ConnectionManager::clipboardActiveChanged);
@@ -358,6 +359,7 @@ void TofuHandshakeTest::compatibleVersion() {
     AuthenticationRequest auth;
     QVERIFY(auth.decode(payload));
     const auto key = AccessKey::derive(code, salt);
+    QCOMPARE(key.size(), AccessProof::Bytes);
     const auto cert = server.sslCertificate().digest(QCryptographicHash::Sha256);
     QCOMPARE(auth.passwordHash, QString::fromLatin1(AccessProof::client(key, cert).toHex()));
     AuthenticationResponse ok;
@@ -401,7 +403,7 @@ void TofuHandshakeTest::missingServerProofRefused() {
     startTlsServer(server, 0, Protocol::createMessage(MessageType::VERSION_EXCHANGE_RESPONSE, version)
         + Protocol::createMessage(MessageType::AUTHENTICATION_RESPONSE, response));
     ConnectionManager client(nullptr, &cfg);
-    client.setAccessCode(QStringLiteral("test-code"));
+    client.setAccessCode(QStringLiteral("testcode2345"));
     client.setAutoReconnect(true);
     QSignalSpy failed(&client, &ConnectionManager::errorOccurred);
     QSignalSpy authenticated(&client, &ConnectionManager::authenticated);
@@ -417,11 +419,22 @@ void TofuHandshakeTest::missingServerProofRefused() {
     m_serverSockets.clear();
 }
 
+void TofuHandshakeTest::authenticationRejectedEmitsSignal_data() {
+    QTest::addColumn<QString>("code");
+    QTest::addColumn<bool>("serverRejects");
+    QTest::newRow("server-refused") << QStringLiteral("testcode2345") << true;
+    QTest::newRow("short") << QStringLiteral("testcode234") << false;
+    QTest::newRow("long") << QStringLiteral("testcode23456") << false;
+    QTest::newRow("uppercase") << QStringLiteral("Testcode2345") << false;
+}
+
 void TofuHandshakeTest::authenticationRejectedEmitsSignal() {
+    QFETCH(QString, code);
+    QFETCH(bool, serverRejects);
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
 
-    // 服务端完成协议协商后拒绝认证。
+    // 只有合法格式的识别码才由服务端拒绝。格式不符时，客户端应在收到挑战后自行停止。
     seedEmptyConfig(dir.filePath("server.json"));
     SettingsManager serverCfg(dir.filePath("server.json"));
     serverCfg.load();
@@ -434,8 +447,8 @@ void TofuHandshakeTest::authenticationRejectedEmitsSignal() {
     version.saltHex = QString(64, 'a');
     version.iterations = AccessProof::Iterations;
     version.keyLength = AccessProof::Bytes;
-    const auto frame = Protocol::createMessage(MessageType::VERSION_EXCHANGE_RESPONSE, version)
-        + Protocol::createMessage(MessageType::AUTHENTICATION_RESPONSE, denied);
+    auto frame = Protocol::createMessage(MessageType::VERSION_EXCHANGE_RESPONSE, version);
+    if (serverRejects) frame += Protocol::createMessage(MessageType::AUTHENTICATION_RESPONSE, denied);
     startTlsServer(server, 0, frame);
     const quint16 port = server.serverPort();
 
@@ -444,16 +457,27 @@ void TofuHandshakeTest::authenticationRejectedEmitsSignal() {
     clientCfg.load();
 
     ConnectionManager cm(nullptr, &clientCfg);
-    cm.setAccessCode(QStringLiteral("InvalidCode"));
+    cm.setAccessCode(code);
     QSignalSpy authFailed(&cm, &ConnectionManager::authenticationFailed);
     QSignalSpy disconnected(&cm, &ConnectionManager::disconnected);
     cm.connectToHost("127.0.0.1", port);
     QTRY_VERIFY_WITH_TIMEOUT(authFailed.count() > 0, 5000);
     QCOMPARE(authFailed.at(0).at(0).value<AuthResult>(), AuthResult::INVALID_CREDENTIALS);
-    QVERIFY(authFailed.at(0).at(1).toString().contains(QStringLiteral("认证失败")));
+    if (serverRejects)
+        QVERIFY(authFailed.at(0).at(1).toString().contains(QStringLiteral("认证失败")));
     QVERIFY(!cm.isAuthenticated());
     // 认证被拒是预期结果：以信号承载并断连（同连接重试由上层驱动）
     QTRY_VERIFY_WITH_TIMEOUT(disconnected.count() > 0, 5000);
+    if (!serverRejects) {
+        QCOMPARE(m_serverSockets.size(), 1);
+        auto* socket = m_serverSockets.first();
+        QTRY_COMPARE_WITH_TIMEOUT(socket->state(), QAbstractSocket::UnconnectedState, 3000);
+        const auto bytes = socket->readAll();
+        MessageHeader header{};
+        QByteArray payload;
+        QCOMPARE(Protocol::parseMessage(bytes, header, payload), bytes.size());
+        QCOMPARE(header.type, MessageType::VERSION_EXCHANGE);
+    }
 
     cm.disconnectFromHost();
     QTest::qWait(200);
@@ -588,7 +612,7 @@ void TofuHandshakeTest::localServiceIdentity() {
     LocalServiceClient::sessionAllowed = scenario != "session-denied";
     client.setLocalServiceIdentity(localPort, legacy ? QByteArray{} : identity.digest(QCryptographicHash::Sha256));
     client.setAutoReconnect(true);
-    client.setAccessCode(QStringLiteral("unused"));
+    client.setAccessCode(QStringLiteral("testcode2345"));
     QSignalSpy authenticated(&client, &ConnectionManager::authenticated);
     QSignalSpy errors(&client, &ConnectionManager::errorOccurred);
     QSignalSpy retry(&client, &ConnectionManager::reconnecting);

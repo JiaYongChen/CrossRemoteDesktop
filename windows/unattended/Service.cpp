@@ -98,15 +98,11 @@ class Service final : public QObject {
     static QByteArray bytes(const BYTE* p) {
         return QByteArray(reinterpret_cast<const char*>(p), 32);
     }
-    QByteArray grant(const std::wstring& sid) const {
-        return QCryptographicHash::hash(QString::fromStdWString(sid).toUtf8(),
-                                        QCryptographicHash::Sha256);
-    }
     DWORD restoreGrant(const Target& current, bool verifiedFrontend) {
         if (!current.isUnlockedConsole() || !legacyGrant.permits(current.sid, verifiedFrontend))
             return ERROR_ACCESS_DENIED;
         auto upgraded = config;
-        memcpy(upgraded.desktopGrant, grant(current.sid).constData(), sizeof(upgraded.desktopGrant));
+        memcpy(upgraded.desktopGrant, desktopGrantFor(current.sid).constData(), sizeof(upgraded.desktopGrant));
         const auto result = saveSettings(upgraded);
         if (result == ERROR_SUCCESS) {
             config = upgraded;
@@ -116,13 +112,13 @@ class Service final : public QObject {
     }
     bool permitted(const Target& current) const {
         return !current.sid.empty() && current.state == Console::Unlocked
-            && grant(current.sid) == bytes(config.desktopGrant);
+            && desktopGrantFor(current.sid) == bytes(config.desktopGrant);
     }
     bool previewAllowed(const Target& current) const {
         return preview && preview->nativeSignIn() && preview->state() == QAbstractSocket::ConnectedState
             && !legacyGrant.pending && !nonce && (!owner || owner == preview)
             && !changed && !stopping && !awaitingUpdate && target == current
-            && signInTarget(current, !current.sid.empty() && grant(current.sid) == bytes(config.desktopGrant));
+            && signInTarget(current, !current.sid.empty() && desktopGrantFor(current.sid) == bytes(config.desktopGrant));
     }
     void clearPreview() {
         pending.reset();
@@ -184,7 +180,7 @@ class Service final : public QObject {
             || owner || changed || stopping
             || (current.state != Console::Locked && current.state != Console::SignedOut)) return;
         if (current.state == Console::Locked && !legacyGrant.pending
-            && !signInTarget(current, !current.sid.empty() && grant(current.sid) == bytes(config.desktopGrant))) return;
+            && !signInTarget(current, !current.sid.empty() && desktopGrantFor(current.sid) == bytes(config.desktopGrant))) return;
         if (retry && (retried || current != requested)) return;
         if (!retry && !peer->nativeSignIn() && lastSubmit.isValid() && !lastSubmit.hasExpired(30000)) {
             failed = true;
@@ -241,6 +237,31 @@ class Service final : public QObject {
         streaming = false;
         target = {};
     }
+    DWORD attach(const Request& request, const Target& caller, ULONG pid) {
+        const auto match = compareAccess(config, request);
+        // 同码重试无需迁移。服务已落盘但前端未收到确认时也走此分支。
+        if (match == ERROR_SUCCESS && legacyGrant.pending) {
+            const auto result = restoreGrant(caller, true);
+            if (result == ERROR_SUCCESS) lastQuery.invalidate();
+            return result;
+        }
+        if (match != ERROR_REVISION_MISMATCH || request.nonce != 1) return match;
+        if (legacyGrant.pending ? !legacyGrant.permits(caller.sid) : !permitted(caller))
+            return ERROR_ACCESS_DENIED;
+        AccessSettings next;
+        const auto prepared = prepareAccessReplacement(config, legacyGrant, caller, request,
+                                                       readConsoleRecord(caller), next);
+        if (prepared != ERROR_SUCCESS) return prepared;
+        // 用户记录读取期间可能发生锁屏、切换用户或进程退出。写入前再次核对身份。
+        if (!frontend.matches(pid, bytes(request.device), caller) || consoleTarget() != caller
+            || changed || stopping || awaitingUpdate) return ERROR_ACCESS_DENIED;
+        const auto saved = saveSettings(next);
+        if (saved != ERROR_SUCCESS) return saved;
+        disconnectAll();
+        config = next;
+        legacyGrant = {};
+        return ERROR_SUCCESS;
+    }
     DWORD configure(const Request& request, const Target& caller) {
         AccessSettings next;
         const auto prepared = prepareAccess(config, request, next);
@@ -250,7 +271,7 @@ class Service final : public QObject {
         // 同码重试或仅改端口不能把已有桌面权限转移给另一用户。
         if (legacyGrant.pending) return ERROR_ACCESS_DENIED;
         if (initializing || config.port != next.port) {
-            if (initializing) memcpy(next.desktopGrant, grant(caller.sid).constData(), sizeof(next.desktopGrant));
+            if (initializing) memcpy(next.desktopGrant, desktopGrantFor(caller.sid).constData(), sizeof(next.desktopGrant));
             const auto error = saveSettings(next);
             if (error) return error;
             disconnectAll();
@@ -284,7 +305,7 @@ class Service final : public QObject {
         memcpy(reply.server, digest.constData(), sizeof(reply.server));
     }
     bool verifiedFrontend(HANDLE pipe, const Request& request, const Target& current, ULONG& pid) const {
-        return !changed && !stopping && listener.isRunning() && request.port == listener.serverPort()
+        return !changed && !stopping && validSettings(config) && listener.isRunning() && request.port == listener.serverPort()
             && localConsoleCaller(pipe) && GetNamedPipeClientProcessId(pipe, &pid)
             && frontend.matches(pid, bytes(request.device), current)
             && consoleTarget() == current && !changed && !stopping;
@@ -368,11 +389,7 @@ class Service final : public QObject {
                     || reply.error == ERROR_REVISION_MISMATCH || reply.error == ERROR_ADDRESS_NOT_ASSOCIATED))
                     describeListener(reply);
             } else if (request.command == Command::Attach) {
-                reply.error = compareAccess(config, request);
-                if (reply.error == ERROR_SUCCESS && legacyGrant.pending) {
-                    reply.error = restoreGrant(caller, true);
-                    if (reply.error == ERROR_SUCCESS) lastQuery.invalidate();
-                }
+                reply.error = attach(request, caller, pid);
                 // 未监听时 nonce 保持为 0，保留比对结果，允许匹配的前端重试绑定。
                 if (listener.isRunning() && (reply.error == ERROR_SUCCESS
                     || reply.error == ERROR_REVISION_MISMATCH || reply.error == ERROR_NOT_FOUND))
@@ -449,7 +466,8 @@ class Service final : public QObject {
         lastQuery.invalidate();
     }
     void accept(qintptr descriptor) {
-        if (stopping || awaitingUpdate || peers.size() >= 8) {
+        // 迁移前保留监听端口供升级健康检查，但远程连接和本机环回连接都不能进入握手。
+        if (stopping || awaitingUpdate || !validSettings(config) || peers.size() >= 8) {
             QTcpSocket rejected;
             if (rejected.setSocketDescriptor(descriptor)) rejected.abort();
             return;
@@ -535,7 +553,7 @@ class Service final : public QObject {
                 coordinator.reconcile(current, Clock::now(), confirmedSession.load());
                 if (coordinator.phase() == Phase::Idle) {
                     auto updated = config;
-                    memcpy(updated.desktopGrant, grant(current.sid).constData(), 32);
+                    memcpy(updated.desktopGrant, desktopGrantFor(current.sid).constData(), 32);
                     if (!saveSettings(updated)) {
                         config = updated;
                         legacyGrant = {};
@@ -567,7 +585,7 @@ class Service final : public QObject {
                 peer->report(firstFrame.hasExpired(5000) ? DesktopState::CaptureUnavailable
                                                         : DesktopState::CaptureStarting);
             } else if (current.state == Console::Unlocked || (current.state == Console::Locked
-                       && !legacyGrant.pending && grant(current.sid) != bytes(config.desktopGrant)))
+                       && !legacyGrant.pending && desktopGrantFor(current.sid) != bytes(config.desktopGrant)))
                 peer->report(DesktopState::OtherUser);
             else if (current.state == Console::Unavailable) peer->report(DesktopState::SessionUnavailable);
             else peer->report(failed ? DesktopState::LoginFailed : DesktopState::Manual);
@@ -647,7 +665,8 @@ public:
                 || !saveIdentity(listener.sslCertificate(), listener.sslPrivateKey())) return false;
         } else listener.setIdentity(cert, key);
         connect(&listener, &TcpServer::newClientConnection, this, &Service::accept);
-        if (validSettings(config) && !listener.startServer(static_cast<quint16>(config.port)))
+        if ((validSettings(config) || needsAccessMigration(config))
+            && !listener.startServer(static_cast<quint16>(config.port)))
             qCWarning(lcServer) << "Unattended listener unavailable";
         connect(&timer, &QTimer::timeout, this, &Service::poll);
         timer.start(10);

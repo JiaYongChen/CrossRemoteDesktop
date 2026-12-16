@@ -120,7 +120,7 @@ private slots:
         in.host = "10.0.0.1";
         in.port = 1234;
         in.hostname = "MyPC";
-        in.accessCode = " testCaseA4 ";
+        in.accessCode = "testcode2345";
         in.rememberAccessCode = true;
         in.colorDepth = 16;
         in.fullScreen = true;
@@ -158,27 +158,48 @@ private slots:
         auto* remember = m_dlg->findChild<QCheckBox*>("rememberAccessCodeCheckBox");
         QVERIFY(host && code && remember);
         connect(m_dlg, &ConnectionDialog::endpointChanged, this, [this](const QString& address, int port) {
-            if (address == "desktop" && port == 5921) m_dlg->setAccessCode("SavedTest", true);
+            if (address == "desktop" && port == 5921) m_dlg->setAccessCode("savedcode234", true);
         });
         host->setText("desktop");
         QCOMPARE(code->echoMode(), QLineEdit::Password);
-        QCOMPARE(code->text(), QStringLiteral("SavedTest"));
+        QCOMPARE(code->text(), QStringLiteral("savedcode234"));
         QVERIFY(remember->isChecked());
         host->setText("desktop:5922");
         QVERIFY(code->text().isEmpty());
         QVERIFY(!remember->isChecked());
         QString error;
         QVERIFY(!m_dlg->validateConnectionInfo(error));
-        code->setText("   ");
-        QVERIFY(!m_dlg->validateConnectionInfo(error));
-        code->setText(QString(257, 'A'));
-        QVERIFY(!m_dlg->validateConnectionInfo(error));
-        code->setText(" CustomTest ");
+        m_dlg->setAccessCode("SavedCode234", true);
+        QVERIFY(code->text().isEmpty());
+        QVERIFY(!remember->isChecked());
+        code->setText("customtest23");
         QVERIFY(m_dlg->validateConnectionInfo(error));
-        QCOMPARE(m_dlg->getConnectionParams().accessCode, QStringLiteral(" CustomTest "));
+        QCOMPARE(m_dlg->getConnectionParams().accessCode, QStringLiteral("customtest23"));
         host->setText("desktop.example:5921");
         QVERIFY(code->text().isEmpty());
         QVERIFY(!remember->isChecked());
+    }
+
+    void requiresValidAccessCodeWithoutTruncation()
+    {
+        auto* host = m_dlg->findChild<QLineEdit*>("hostLineEdit");
+        auto* code = m_dlg->findChild<QLineEdit*>("accessCodeLineEdit");
+        QVERIFY(host && code);
+        host->setText("desktop");
+        QVERIFY(code->placeholderText().contains("12"));
+        QString error;
+        for (const auto* input : {"testcode234", "testcode23456", "Testcode2345",
+                                  "testcode2340", "testcode2341", "testcode234l",
+                                  "testcode234!", "testcode2345 ", " testcode2345",
+                                  "abcdefghijkm", "234567892345", "   "}) {
+            code->clear();
+            code->insert(QString::fromLatin1(input));
+            QCOMPARE(code->text(), QString::fromLatin1(input));
+            QVERIFY(!m_dlg->validateConnectionInfo(error));
+            QVERIFY(error.contains("12"));
+        }
+        code->setText("testcode2345");
+        QVERIFY(m_dlg->validateConnectionInfo(error));
     }
 
     void onlyWindowsSelfHostsSkipCode()
@@ -192,7 +213,7 @@ private slots:
             host->setText(endpoint);
 #ifdef Q_OS_WIN
             QVERIFY(!code->isEnabled() && !remember->isEnabled());
-            m_dlg->setAccessCode("ignored", true);
+            m_dlg->setAccessCode("testcode2345", true);
             QVERIFY(m_dlg->getConnectionParams().accessCode.isEmpty());
             QVERIFY(!m_dlg->getConnectionParams().rememberAccessCode);
             QVERIFY(m_dlg->validateConnectionInfo(error));
@@ -205,7 +226,7 @@ private slots:
             host->setText(endpoint);
             QVERIFY(code->isEnabled() && remember->isEnabled());
             QVERIFY(!m_dlg->validateConnectionInfo(error));
-            code->setText("test");
+            code->setText("testcode2345");
             QVERIFY(m_dlg->validateConnectionInfo(error));
         }
     }
@@ -217,7 +238,7 @@ private slots:
         QString error;
         for (const auto& endpoint : {"host:0", "host:65536", "host:", "host:abc", "[::1]other", "[::1", ":5921"}) {
             host->setText(endpoint);
-            m_dlg->setAccessCode("test", false);
+            m_dlg->setAccessCode("testcode2345", false);
             QVERIFY(!m_dlg->validateConnectionInfo(error));
         }
     }
@@ -226,7 +247,7 @@ private slots:
     {
         ConnectionParams custom;
         custom.host = "evil.com";
-        custom.accessCode = "testOnly";
+        custom.accessCode = "testcode2345";
         custom.rememberAccessCode = true;
         m_dlg->setConnectionParams(custom);
 

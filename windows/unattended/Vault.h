@@ -44,6 +44,8 @@ struct LegacyDesktopGrant {
 [[nodiscard]] DWORD saveSettings(const AccessSettings& settings);
 [[nodiscard]] DWORD readSettings(AccessSettings& settings, LegacyDesktopGrant& grant);
 [[nodiscard]] bool validSettings(const AccessSettings& settings);
+// 仅供读取受保护的旧记录和迁移。待迁移的识别码不得用于认证或普通设置同步。
+[[nodiscard]] bool needsAccessMigration(const AccessSettings& settings);
 [[nodiscard]] std::wstring localSid(const wchar_t* account, DWORD* error = nullptr);
 
 }

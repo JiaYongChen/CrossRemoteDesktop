@@ -13,6 +13,8 @@
 #include <lm.h>
 #include <wincrypt.h>
 
+#include "common/config/RemoteAccessSettings.h"
+
 namespace Unattended {
 namespace {
 constexpr wchar_t Record[] = L"Access2";
@@ -34,16 +36,32 @@ bool legacyField(const wchar_t (&field)[N]) {
         && std::all_of(end + 1, std::end(field), [](wchar_t ch) { return ch == wchar_t(0xfefe); });
 }
 
-}
-
-bool validSettings(const AccessSettings& value) {
+bool validPolicy(const AccessSettings& value) {
     if (value.version != AccessSettings::Version || !value.port || value.port > 65535 || value.viewOnly > 1)
         return false;
     const auto& code = value.appSecret.password;
-    if (value.mode == Mode::AccessCode)
-        return validField(code) && !QStringView(code, static_cast<qsizetype>(wcslen(code))).trimmed().isEmpty();
+    if (value.mode == Mode::AccessCode) return validField(code);
     // 旧版未设置密码只允许等待本机初始化，不能作为可写配置或外部授权。
     return value.mode == Mode::Pending && !code[0] && validField(code, true);
+}
+
+}
+
+bool validSettings(const AccessSettings& value) {
+    if (!validPolicy(value)) return false;
+    if (value.mode == Mode::Pending) return true;
+    auto code = QString::fromWCharArray(value.appSecret.password);
+    const bool valid = RemoteAccessSettings::validCode(code);
+    code.fill(QChar());
+    return valid;
+}
+
+bool needsAccessMigration(const AccessSettings& value) {
+    if (value.mode != Mode::AccessCode || !validPolicy(value)) return false;
+    auto code = QString::fromWCharArray(value.appSecret.password);
+    const bool migrate = RemoteAccessSettings::validLegacyCode(code) && !RemoteAccessSettings::validCode(code);
+    code.fill(QChar());
+    return migrate;
 }
 
 bool LegacyDesktopGrant::permits(const std::wstring& sid, bool verifiedFrontend) const {
@@ -66,7 +84,7 @@ bool migrateAccess(const LegacyAccessSettings& legacy, AccessSettings& next, Leg
     candidate.viewOnly = legacy.viewOnly;
     if (!legacyField(legacy.appUser) || !legacyField(legacy.appSecret.password)) return false;
     std::copy_n(legacy.appSecret.password, wcslen(legacy.appSecret.password), candidate.appSecret.password);
-    if (!validSettings(candidate)) return false;
+    if (!validSettings(candidate) && !needsAccessMigration(candidate)) return false;
     const auto username = QString::fromWCharArray(legacy.appUser);
     if ((candidate.mode == Mode::Pending) != username.isEmpty()
         || username != username.trimmed() || username.toUtf8().size() > 256) return false;
@@ -84,7 +102,8 @@ bool migrateAccess(const LegacyAccessSettings& legacy, AccessSettings& next, Leg
 
 DWORD compareAccess(const AccessSettings& current, const Request& request) {
     if (current.mode == Mode::None) return ERROR_NOT_FOUND;
-    if (!validSettings(current)) return ERROR_INVALID_DATA;
+    if (!validSettings(current))
+        return needsAccessMigration(current) ? ERROR_REVISION_MISMATCH : ERROR_INVALID_DATA;
     if (current.mode == Mode::Pending) return ERROR_NOT_FOUND;
     return current.mode == request.mode
         && !CRYPTO_memcmp(current.appSecret.password, request.appSecret.password, sizeof(request.appSecret.password))
@@ -169,7 +188,8 @@ DWORD readSettings(AccessSettings& value, LegacyDesktopGrant& grant) {
     if (plain.cbData == sizeof(AccessSettings)) {
         // 只接受同一服务保护的固定版本记录。
         CopyMemory(&value, plain.pbData, sizeof(value));
-        if (!validSettings(value) || value.mode != Mode::AccessCode) result = ERROR_INVALID_DATA;
+        if (value.mode != Mode::AccessCode || (!validSettings(value) && !needsAccessMigration(value)))
+            result = ERROR_INVALID_DATA;
     } else if (plain.cbData == sizeof(LegacyAccessSettings)) {
         LegacyAccessSettings legacy;
         CopyMemory(&legacy, plain.pbData, sizeof(legacy));

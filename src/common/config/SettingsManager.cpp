@@ -2,6 +2,7 @@
 
 #include <memory>
 
+#include <QtCore/QByteArray>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
@@ -28,7 +29,30 @@
 
 namespace {
 
-// 只有未设置旧密码或明确关闭旧密码时才可以首次生成。读取失败不自动覆盖。
+// Windows 上短暂占用目标文件会阻止原子替换。只重试提交阶段的重命名错误，
+// 始终使用同一份密文，不回退到截断写入，也不在失败后重新生成识别码。
+bool writeAtomically(const QString& path, const QByteArray& bytes)
+{
+#ifdef Q_OS_WIN
+    int retries = 2;
+#endif
+    for (;;) {
+        QSaveFile file(path);
+        if (file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size()) {
+            if (file.commit()) return true;
+#ifdef Q_OS_WIN
+            if (file.error() == QFileDevice::RenameError && retries-- > 0) {
+                QThread::msleep(20);
+                continue;
+            }
+#endif
+        }
+        qCWarning(lcCoreConfig) << "SettingsManager: Failed to save file" << path << file.errorString();
+        return false;
+    }
+}
+
+// 旧配置结构出错时中止。已确认旧用户但密码本身损坏时，交给初始化流程恢复。
 std::optional<QString> legacyCode(const QJsonObject& server)
 {
     const auto flag = server.value("passwordEnabled");
@@ -40,9 +64,8 @@ std::optional<QString> legacyCode(const QJsonObject& server)
     const auto name = user.toString();
     if (name.isEmpty() || name.trimmed() != name || name.contains(QChar())
         || !name.isValidUtf16() || name.toUtf8().size() > 256) return std::nullopt;
-    const auto code = PasswordCrypto::decrypt(name, secret.toString());
-    if (!RemoteAccessSettings::validCode(code)) return std::nullopt;
-    return flag.toBool(true) ? code : QString{};
+    if (!flag.toBool(true)) return QString{};
+    return PasswordCrypto::decrypt(name, secret.toString());
 }
 } // namespace
 
@@ -157,23 +180,22 @@ bool SettingsManager::load()
 
     m_root = doc.object();
     const auto stored = m_root.value("ConnectionHistory").toArray();
-    bool converted = false;
-    for (const auto value : stored) {
-        const auto entry = value.toObject();
-        if (!entry.contains("username") && !entry.contains("password")) continue;
-        ConnectionHistory history;
-        history.load(stored);
+    ConnectionHistory history;
+    const bool converted = history.load(stored);
+    if (converted) {
         const auto migrated = history.saveChecked();
         if (!migrated) return false;
         m_root["ConnectionHistory"] = *migrated;
-        converted = true;
-        break;
     }
     m_loadFailed = false;
     m_isModified = converted;
     if (converted && !saveLocked()) {
-        m_loadFailed = true;
-        return false;
+        // Windows 的独立识别码不依赖应用目录可写。历史已在内存中清理，待下次保存重试。
+        if (m_codeFile.isEmpty()) {
+            m_loadFailed = true;
+            return false;
+        }
+        qCWarning(lcCoreConfig) << "Cannot persist migrated history in application configuration";
     }
     qCInfo(lcCoreConfig) << "SettingsManager: Loaded config from" << m_filePath;
     return true;
@@ -185,23 +207,22 @@ bool SettingsManager::loadFailed() const
     return m_loadFailed;
 }
 
-// 内部空串表示从未初始化，nullopt 表示损坏。首字符在密文内标记 P 待同步、A 已确认。
-std::optional<QString> SettingsManager::codeRecordLocked() const
+LocalAccessCode::Result SettingsManager::codeRecordLocked(QString *legacy) const
 {
     const auto field = m_root.value("Server");
-    if (m_loadFailed || (!field.isUndefined() && !field.isObject())) return std::nullopt;
-    const auto result = LocalAccessCode::readRecord(field.toObject(), m_codeFile);
-    if (result.state == LocalAccessCode::State::Uninitialized) return QString{};
-    if (result.state != LocalAccessCode::State::Available) return std::nullopt;
-    return result.record;
+    const auto initialized = field.toObject().value("accessCodeInitialized");
+    if (m_loadFailed || (!field.isUndefined() && !field.isObject())
+        || (!initialized.isUndefined() && !initialized.toBool()))
+        return {LocalAccessCode::State::ReadError, {}};
+    return LocalAccessCode::readRecord(field.toObject(), m_codeFile, legacy);
 }
 
 std::optional<QString> SettingsManager::accessCode() const
 {
     QMutexLocker locker(&m_mutex);
-    const auto record = codeRecordLocked();
-    if (!record || record->isEmpty()) return std::nullopt;
-    return record->mid(1);
+    const auto result = codeRecordLocked();
+    if (result.state != LocalAccessCode::State::Available) return std::nullopt;
+    return result.record.mid(1);
 }
 
 bool SettingsManager::accessCodeGenerated() const
@@ -213,8 +234,7 @@ bool SettingsManager::accessCodeGenerated() const
 bool SettingsManager::accessCodePending() const
 {
     QMutexLocker locker(&m_mutex);
-    const auto record = codeRecordLocked();
-    return record && record->startsWith('P');
+    return codeRecordLocked().record.startsWith('P');
 }
 
 bool SettingsManager::initializeAccessCode()
@@ -222,9 +242,9 @@ bool SettingsManager::initializeAccessCode()
     return commitAccessCode(CodeAction::Initialize);
 }
 
-bool SettingsManager::confirmAccessCode()
+bool SettingsManager::confirmAccessCode(const QString &expectedCode)
 {
-    return commitAccessCode(CodeAction::Confirm);
+    return commitAccessCode(CodeAction::Confirm, expectedCode);
 }
 
 bool SettingsManager::saveAccessCode(const QString &code)
@@ -235,42 +255,85 @@ bool SettingsManager::saveAccessCode(const QString &code)
 bool SettingsManager::commitAccessCode(CodeAction action, const QString &code)
 {
     QMutexLocker locker(&m_mutex);
-    const auto previous = m_root.value("Server");
-    if (m_loadFailed || (!previous.isUndefined() && !previous.isObject())) return false;
-    auto server = previous.toObject();
+    using LocalAccessCode::State;
+    if (m_loadFailed) return false;
     std::unique_ptr<QLockFile> guard;
     if (!m_codeFile.isEmpty()) {
         if (!QDir().mkpath(QFileInfo(m_codeFile).absolutePath())) return false;
         guard = std::make_unique<QLockFile>(m_codeFile + QStringLiteral(".lock"));
         if (!guard->tryLock(1000)) return false;
+    } else if (action == CodeAction::Initialize && !m_isModified
+               && codeRecordLocked().state != State::Available) {
+        // 识别码内嵌于 JSON 时，另一个实例可能已经完成了生成或迁移。
+        // 加锁后重新读取最新配置，避免从同一份旧快照生成第二个新码。
+        guard = std::make_unique<QLockFile>(m_filePath + QStringLiteral(".lock"));
+        m_loadFailed = true;
+        if (!guard->tryLock(1000)) return false;
+        QFile file(m_filePath);
+        if (!file.open(QIODevice::ReadOnly)) return false;
+        const auto latest = QJsonDocument::fromJson(file.readAll());
+        const auto server = latest.object().value("Server");
+        if (file.error() != QFileDevice::NoError || !latest.isObject()
+            || (!server.isUndefined() && !server.isObject())) return false;
+        m_root = latest.object();
+        m_loadFailed = false;
     }
-    const auto before = codeRecordLocked();
-    if (!before && action != CodeAction::Save) return false;
-    auto record = before.value_or(QString{});
+    const auto previous = m_root.value("Server");
+    auto server = previous.toObject();
+    QString previousCode;
+    const auto before = codeRecordLocked(&previousCode);
+    if (before.state != State::Available && before.state != State::Uninitialized
+        && before.state != State::DecryptionFailed) return false;
+    auto record = before.record;
+    QByteArray proof;
+    bool recovery = false;
     bool generated = false;
     if (action == CodeAction::Save) {
         record = 'A' + code;
     } else if (action == CodeAction::Confirm) {
-        if (record.isEmpty()) return false;
+        if (before.state != State::Available) return false;
+        if (code.isEmpty() ? (before.recovery || !before.migrationProof.isEmpty())
+                           : code != record.mid(1)) return false;
         record[0] = 'A';
-    } else if (record.isEmpty()) {
-        const auto legacy = legacyCode(server);
-        if (!legacy) return false;
-        generated = legacy->isEmpty();
-        record = generated ? 'P' + RemoteAccessSettings::generate() : 'A' + *legacy;
+    } else if (before.state == State::Available) {
+        // 服务尚未确认时重启，沿用同一待确认记录，避免反复生成。
+        proof = before.migrationProof;
+        recovery = before.recovery;
+    } else {
+        bool hadRecord = before.state == State::DecryptionFailed || server.contains("accessCodeInitialized");
+        if (!hadRecord) {
+            const auto legacy = legacyCode(server);
+            if (!legacy) return false;
+            previousCode = *legacy;
+            hadRecord = !server.value("username").toString().isEmpty()
+                     && server.value("passwordEnabled").toBool(true);
+        }
+        if (RemoteAccessSettings::validCode(previousCode)) {
+            record = 'A' + previousCode;
+        } else {
+            const auto replacement = RemoteAccessSettings::generate();
+            generated = true;
+            record = 'P' + replacement;
+            if (RemoteAccessSettings::validLegacyCode(previousCode))
+                proof = LocalAccessCode::migrationProof(previousCode, replacement);
+            else
+                recovery = hadRecord;
+        }
     }
 
-    if (!before || record != *before || (!m_codeFile.isEmpty() && !QFileInfo::exists(m_codeFile))) {
-        const auto ciphertext = PasswordCrypto::seal(LocalAccessCode::Purpose, record);
+    if (record != before.record || (!m_codeFile.isEmpty() && !QFileInfo::exists(m_codeFile))) {
+        auto stored = record;
+        if (!proof.isEmpty()) {
+            stored[0] = 'M';
+            stored += QString::fromLatin1(proof.toHex());
+        } else if (recovery) {
+            stored[0] = 'R';
+        }
+        const auto ciphertext = PasswordCrypto::seal(LocalAccessCode::Purpose, stored);
         if (ciphertext.isEmpty()) return false;
         if (m_codeFile.isEmpty()) {
             server["accessCode"] = ciphertext;
-        } else {
-            QSaveFile file(m_codeFile);
-            const auto bytes = ciphertext.toLatin1();
-            if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
-                return false;
-        }
+        } else if (!writeAtomically(m_codeFile, ciphertext.toLatin1())) return false;
     }
     if (!m_codeFile.isEmpty()) server.remove("accessCode");
     server["accessCodeInitialized"] = true;
@@ -289,7 +352,7 @@ bool SettingsManager::commitAccessCode(CodeAction action, const QString &code)
     if (action != CodeAction::Confirm) m_codeGenerated = generated;
     guard.reset();
     locker.unlock();
-    if (!before || record.mid(1) != before->mid(1)) emit remoteAccessChanged();
+    if (record.mid(1) != before.record.mid(1)) emit remoteAccessChanged();
     return true;
 }
 
@@ -314,21 +377,7 @@ bool SettingsManager::saveLocked()
     QFileInfo fi(m_filePath);
     QDir().mkpath(fi.absolutePath());
 
-    // QSaveFile 原子写入：先写临时文件，commit() 时原子替换目标文件，
-    // 进程中断不会留下截断的半个 JSON
-    QSaveFile file(m_filePath);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        qCWarning(lcCoreConfig) << "SettingsManager: Cannot open config file for writing:"
-                                << m_filePath;
-        return false;
-    }
-
-    const auto json = QJsonDocument(m_root).toJson(QJsonDocument::Indented);
-    if (file.write(json) != json.size() || !file.commit()) {
-        qCWarning(lcCoreConfig) << "SettingsManager: Failed to commit config file:"
-                                << m_filePath << file.errorString();
-        return false;
-    }
+    if (!writeAtomically(m_filePath, QJsonDocument(m_root).toJson(QJsonDocument::Indented))) return false;
 
     m_isModified = false;
 
@@ -549,7 +598,7 @@ std::optional<QJsonObject> SettingsManager::readLegacySettings(QSettings &old)
             else if (flag == "false" || flag == "0") server["passwordEnabled"] = false;
             else return std::nullopt;
         }
-        // QSettings 在新文件成功保存后即清理。先核验旧密文，失败时保留全部原数据。
+        // 先校验旧字段结构。缺失或无法解密的密码由初始化流程恢复。
         if (!legacyCode(server)) return std::nullopt;
         root["Server"] = server;
     }

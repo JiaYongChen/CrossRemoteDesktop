@@ -339,10 +339,17 @@ void TestClientRemoteWindow::testDedicatedDialog()
         QVERIFY(retry);
         QCOMPARE(retry->text(), QStringLiteral("重试"));
         QVERIFY(!retry->isEnabled());
-        code->setText("  ");
-        QVERIFY(!retry->isEnabled());
-        code->setText("ValidCode");
+        QVERIFY(code->placeholderText().contains("12"));
+        for (const auto* input : {"  ", "testcode234", "testcode23456", "Testcode2345",
+                                  "testcode2340", "testcode2341", "testcode234l"}) {
+            code->setText(QString::fromLatin1(input));
+            QCOMPARE(code->text(), QString::fromLatin1(input));
+            QVERIFY(!retry->isEnabled());
+        }
+        code->setText("testcode2345");
         QVERIFY(retry->isEnabled());
+        code->insert(QStringLiteral("6"));
+        QVERIFY(!retry->isEnabled());
     }
     dialogs.front()->reject();
     QCOMPARE(finished.count(), 1);

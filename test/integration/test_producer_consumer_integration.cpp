@@ -899,7 +899,7 @@ void TestProducerConsumerIntegration::test_accessCodeAuthentication_data() {
     const auto add = [](const char* scenario, Rdcp::Status status) {
         QTest::newRow(scenario) << QString::fromLatin1(scenario) << status;
     };
-    for (const auto* scenario : {"valid", "blank", "wrong-code", "claim-self", "different-minor",
+    for (const auto* scenario : {"valid", "blank", "short", "long", "uppercase", "wrong-code", "claim-self", "different-minor",
                                  "different-patch", "no-clipboard", "no-prefs"})
         add(scenario, Rdcp::Status::Ok);
     add("legacy", Rdcp::Status::Malformed);
@@ -912,7 +912,11 @@ void TestProducerConsumerIntegration::test_accessCodeAuthentication_data() {
 void TestProducerConsumerIntegration::test_accessCodeAuthentication() {
     QFETCH(QString, scenario);
     QFETCH(Rdcp::Status, status);
-    const auto code = scenario == "blank" ? QStringLiteral("   ") : QStringLiteral("TestCode123");
+    auto code = QStringLiteral("testcode2345");
+    if (scenario == "blank") code.fill(' ');
+    if (scenario == "short") code.chop(1);
+    if (scenario == "long") code += 'a';
+    if (scenario == "uppercase") code = code.toUpper();
     LocalTestServer endpoint;
     QVERIFY(endpoint.start(m_processedQueue, code));
     QSslSocket client;
@@ -920,7 +924,8 @@ void TestProducerConsumerIntegration::test_accessCodeAuthentication() {
     QTRY_VERIFY_WITH_TIMEOUT(client.isEncrypted(), 5000);
     const auto request = versionRequest(scenario);
     QCOMPARE(client.write(request), request.size());
-    if (scenario == "claim-self" || scenario == "blank") {
+    if (scenario == "claim-self" || scenario == "blank" || scenario == "short"
+        || scenario == "long" || scenario == "uppercase") {
         QTRY_COMPARE_WITH_TIMEOUT(client.state(), QAbstractSocket::UnconnectedState, 5000);
         QCOMPARE(endpoint.accepted, 0);
         QVERIFY(client.readAll().isEmpty());
@@ -956,7 +961,8 @@ void TestProducerConsumerIntegration::test_accessCodeAuthentication() {
     const auto salt = QByteArray::fromHex(response.saltHex.toLatin1());
     QCOMPARE(salt.size(), AccessProof::Bytes);
     const bool wrong = scenario == "wrong-code";
-    const auto key = AccessKey::derive(wrong ? code.toLower() : code, salt);
+    const auto key = AccessKey::derive(wrong ? QStringLiteral("testcode2346") : code, salt);
+    QCOMPARE(key.size(), AccessProof::Bytes);
     const auto digest = client.peerCertificate().digest(QCryptographicHash::Sha256);
     AuthenticationRequest auth;
     auth.passwordHash = QString::fromLatin1(AccessProof::client(key, digest).toHex());

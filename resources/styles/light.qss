@@ -547,8 +547,9 @@ QDialog QScrollBar::sub-page:vertical {
     background-color: #c8c8c8;
     color: #333333;
 }
-#localAccessPanel QLineEdit {
-    padding: 5px 10px;
+#localAccessCodeValue {
+    font-size: 24px;
+    font-weight: bold;
 }
 
 /* QScrollArea 框架 + 内部 viewport（Qt 命名 qt_scrollarea_viewport）+ cardContainer 全线透明 */

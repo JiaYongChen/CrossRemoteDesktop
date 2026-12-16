@@ -511,7 +511,8 @@ void RemoteDesktopSession::showCredentialDialog(const QString& errorMessage) {
     layout->addWidget(new QLabel(tr("识别码")));
     auto* code = new QLineEdit(dialog);
     code->setObjectName(QStringLiteral("accessCodeEdit"));
-    code->setMaxLength(256);
+    // 保留整段输入供校验，避免超长粘贴被自动截成有效识别码。
+    code->setPlaceholderText(tr("12 位小写字母和数字，不含 0、1、l"));
     code->setEchoMode(QLineEdit::Password);
     layout->addWidget(code);
     auto* remember = new QCheckBox(tr("记住识别码"), dialog);

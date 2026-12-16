@@ -33,6 +33,7 @@
 #include "client/network/ServerTrustStore.h"
 #include "client/session/RemoteDesktopSession.h"
 #include "common/config/NetworkConstants.h"
+#include "common/config/RemoteAccessSettings.h"
 #include "common/config/SettingsManager.h"
 #include "common/logging/LoggingCategories.h"
 #include "common/theme/IconThemeProvider.h"
@@ -714,7 +715,7 @@ void MainWindow::showConnectionDialog(const ConnectionParams* preset, bool editi
         connect(m_connectionDialog, &ConnectionDialog::endpointChanged, this,
                 [this](const QString& host, int port) {
             const auto saved = m_connectionPanel->entryFor(host, port).params;
-            if (saved.rememberAccessCode && !saved.accessCode.isEmpty())
+            if (saved.rememberAccessCode)
                 m_connectionDialog->setAccessCode(saved.accessCode, true);
         });
     }
@@ -734,14 +735,18 @@ void MainWindow::connectToHostDirectly(const ConnectionParams& params) {
     if (!ConnectionDialog::requiresAccessCode(target.host)) {
         target.accessCode.clear();
         target.rememberAccessCode = false;
-    } else if (target.accessCode.isEmpty()) {
-        const auto saved = m_connectionPanel->entryFor(target.host, target.port).params;
-        if (!saved.rememberAccessCode || saved.accessCode.isEmpty()) {
+    } else {
+        if (target.accessCode.isEmpty()) {
+            const auto saved = m_connectionPanel->entryFor(target.host, target.port).params;
+            if (saved.rememberAccessCode) {
+                target.accessCode = saved.accessCode;
+                target.rememberAccessCode = true;
+            }
+        }
+        if (!RemoteAccessSettings::validCode(target.accessCode)) {
             showConnectionDialog(&target);
             return;
         }
-        target.accessCode = saved.accessCode;
-        target.rememberAccessCode = true;
     }
     startSession(target);
 }
@@ -774,7 +779,7 @@ void MainWindow::startSession(const ConnectionParams& params, const QString& old
         (const QString&, const QString& code, bool remember) mutable {
             const auto current = m_connectionPanel->entryFor(history.host, history.port);
             const bool self = !ConnectionDialog::requiresAccessCode(history.host);
-            const bool saveCode = !self && remember && !code.isEmpty();
+            const bool saveCode = !self && remember && RemoteAccessSettings::validCode(code);
             if (savedAt.isValid()) {
                 // 常规重连不重写记录。用户已删除记录或其他会话已更新时，也不能覆盖。
                 if (self || current.lastConnected != savedAt

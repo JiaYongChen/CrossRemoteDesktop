@@ -23,7 +23,7 @@
 namespace {
 const auto program = QStringLiteral(ACCESS_CODE_CLI_FIXTURE);
 const auto query = QStringLiteral("--show-access-code");
-const auto consoleValue = QStringLiteral("ConsoleTest234");
+const auto consoleValue = QStringLiteral("testcode2345");
 
 bool put(const QString& path, const QByteArray& bytes)
 {
@@ -244,7 +244,7 @@ private slots:
         QVERIFY(pending.has_value());
         check(dir, 0, pending->toUtf8() + '\n');
         QVERIFY(settings.accessCodePending());
-        const auto custom = QStringLiteral("  本机 Ω AbC  ");
+        const auto custom = QStringLiteral("abcd2345efgh");
         QVERIFY(settings.saveAccessCode(custom));
         const auto current = RemoteAccessSettings::load(settings);
         QVERIFY(current.has_value());
@@ -266,6 +266,8 @@ private slots:
         };
         add("only-user-record", 0);
         add("user-record-first", 0);
+        add("migrating", 0);
+        add("recovering", 0);
         add("empty", 2);
         add("legacy-enabled", 2);
         add("history-only", 2);
@@ -275,8 +277,13 @@ private slots:
         add("lost-record", 5);
         add("broken-record", 6);
         add("wrong-purpose", 6);
-        add("newline", 7);
-        add("escape", 7);
+        add("short", 6);
+        add("long", 6);
+        add("uppercase", 6);
+        add("invalid-json-code", 6);
+        add("bad-migration-proof", 6);
+        add("newline", 6);
+        add("escape", 6);
     }
 
     void readOnlyLookup()
@@ -289,9 +296,17 @@ private slots:
         const auto config = tmp.filePath("fixture.json");
         const auto record = tmp.filePath("fixture.bin");
         QString code = RemoteAccessSettings::generate();
-        if (name == "newline") code += '\n';
-        if (name == "escape") code += QChar(27);
-        const auto local = PasswordCrypto::seal(LocalAccessCode::Purpose, 'A' + code);
+        if (name == "short") code.chop(1);
+        if (name == "long") code += 'x';
+        if (name == "uppercase") code = code.toUpper();
+        if (name == "invalid-json-code") code = QStringLiteral("abcd2345efgl");
+        if (name == "newline") code.back() = '\n';
+        if (name == "escape") code.back() = QChar(27);
+        auto plain = 'A' + code;
+        if (name == "migrating" || name == "bad-migration-proof")
+            plain = 'M' + code + QString(64, name == "migrating" ? 'a' : 'g');
+        if (name == "recovering") plain = 'R' + code;
+        const auto local = PasswordCrypto::seal(LocalAccessCode::Purpose, plain);
         const auto remote = PasswordCrypto::seal("UltraDesktop/history/v1/other/5921",
                                                   'A' + RemoteAccessSettings::generate());
         QVERIFY(!local.isEmpty() && !remote.isEmpty());
@@ -302,6 +317,7 @@ private slots:
             server["password"] = PasswordCrypto::encrypt("fixture", code);
         }
         if (name == "lost-record") server["accessCodeInitialized"] = true;
+        if (name == "invalid-json-code") server["accessCode"] = local;
         if (name == "permission-denied" || name == "user-record-first" || name == "broken-record")
             server["accessCode"] = PasswordCrypto::seal(LocalAccessCode::Purpose, 'A' + RemoteAccessSettings::generate());
         const QJsonArray history{QJsonObject{{"host", "other"}, {"accessCode", remote}, {"rememberAccessCode", true}},
@@ -316,7 +332,8 @@ private slots:
             QVERIFY(put(record, remote.toLatin1()));
         } else if (name == "broken-record") {
             QVERIFY(put(record, "not-base64!"));
-        } else if (status == 0 || status == 3 || status == 4 || status == 7 || name == "invalid-config") {
+        } else if (status == 0 || status == 3 || status == 4 || name == "invalid-config"
+                   || (status == 6 && name != "invalid-json-code")) {
             QVERIFY(put(record, local.toLatin1()));
         }
         if (name == "permission-denied") {

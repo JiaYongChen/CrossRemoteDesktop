@@ -11,6 +11,8 @@
 #include <QtCore/QTimer>
 #include <QtCore/QVariant>
 
+namespace LocalAccessCode { struct Result; }
+
 /**
  * @brief 应用程序设置管理器（JSON 文件持久化，DI 注入）
  *
@@ -69,13 +71,14 @@ public:
 
     bool load();
     [[nodiscard]] bool loadFailed() const;
-    /// 读取成功后显式调用。仅从未初始化时生成，旧版本的有效密码只迁移一次。
+    /// 读取配置成功后显式调用。保留合规码，首次使用、旧码不合规或记录损坏时生成。
     [[nodiscard]] bool initializeAccessCode();
     [[nodiscard]] bool accessCodeGenerated() const;
     [[nodiscard]] bool accessCodePending() const;
-    [[nodiscard]] bool confirmAccessCode();
+    /// 迁移或恢复时必须传入服务实际确认的识别码。
+    [[nodiscard]] bool confirmAccessCode(const QString &expectedCode = {});
     [[nodiscard]] std::optional<QString> accessCode() const;
-    /// 不允许空码或纯空白。写入失败时保留原有识别码。
+    /// 只写入符合当前规则的识别码。写入失败时保留原有识别码。
     [[nodiscard]] bool saveAccessCode(const QString &code);
     bool save();
 
@@ -91,7 +94,7 @@ signals:
 private:
     enum class CodeAction { Initialize, Confirm, Save };
     bool commitAccessCode(CodeAction action, const QString &code = {});
-    [[nodiscard]] std::optional<QString> codeRecordLocked() const;
+    [[nodiscard]] LocalAccessCode::Result codeRecordLocked(QString *legacy = nullptr) const;
     [[nodiscard]] static std::optional<QJsonArray> readLegacyConnectionHistoryChecked(QSettings &oldSettings);
     /// 销毁旧 QSettings 存储（仅在迁移数据成功落盘后调用）
     void clearLegacyQSettings();

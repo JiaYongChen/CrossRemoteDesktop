@@ -542,7 +542,7 @@ void ConnectionManager::handleVersionExchangeResponse(const QByteArray& data) {
 
     // 认证参数仅用于本次派生，不缓存（每连接由服务端重新下发）
     if (!RemoteAccessSettings::validCode(m_accessCode)) {
-        emit authenticationFailed(AuthResult::INVALID_CREDENTIALS, tr("请输入被控端的识别码。"));
+        emit authenticationFailed(AuthResult::INVALID_CREDENTIALS, tr("请输入被控端的 12 位识别码。"));
         disconnectFromHost();
         return;
     }

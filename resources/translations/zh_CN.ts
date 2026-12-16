@@ -197,10 +197,6 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>输入对方的识别码，区分大小写</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>记住此设备的识别码</source>
         <translation type="unfinished"></translation>
     </message>
@@ -209,7 +205,11 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>请输入有效的识别码，不能全为空白或超过 256 个字符。</source>
+        <source>12 位小写字母和数字，不含 0、1、l</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>识别码须为 12 位，只能使用小写英文字母和数字，两者都要有，不能含 0、1 或 l。</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
@@ -383,10 +383,6 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>请输入被控端的识别码。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>服务端身份验证失败，已停止连接。</source>
         <translation type="unfinished"></translation>
     </message>
@@ -425,6 +421,10 @@
     <message>
         <source>
 远程应用 %1，RDCP %2</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>请输入被控端的 12 位识别码。</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
@@ -717,6 +717,10 @@
         <source>Windows 登录画面暂不可用，可能受到系统或显示输出限制。可通过登录框或在被控机上登录。</source>
         <translation type="unfinished"></translation>
     </message>
+    <message>
+        <source>12 位小写字母和数字，不含 0、1、l</source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 <context>
     <name>SettingsDialog</name>
@@ -918,10 +922,6 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>无法解密本机识别码。请核对当前用户和加密记录。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>识别码含有终端控制字符，请在应用界面查看。</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1115,6 +1115,10 @@
     </message>
     <message>
         <source>识别码同步状态：%1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>本机识别码无法解密或不符合新规则。请使用原账户启动主程序完成迁移或恢复。</source>
         <translation type="unfinished"></translation>
     </message>
 </context>

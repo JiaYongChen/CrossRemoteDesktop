@@ -4,6 +4,8 @@
 
 namespace SecurityConstants {
 
+inline constexpr int AccessCodeLength = 12;
+
 // ---- 加密参数 ----
 inline constexpr int IvSize             = 16;    // bytes
 inline constexpr char DefaultCryptoUsername[] = "CrossRemoteDesktop";  // 数组类型避免指针退化

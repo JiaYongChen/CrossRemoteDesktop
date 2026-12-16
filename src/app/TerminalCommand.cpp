@@ -81,7 +81,7 @@ int showCode(const QString& configPath, const QString& codePath)
     case State::ReadError:
         return fail(5, QCoreApplication::translate("TerminalCommand", "无法读取本机配置或识别码记录。请检查文件是否完整。"));
     case State::DecryptionFailed:
-        return fail(6, QCoreApplication::translate("TerminalCommand", "无法解密本机识别码。请核对当前用户和加密记录。"));
+        return fail(6, QCoreApplication::translate("TerminalCommand", "本机识别码无法解密或不符合新规则。请使用原账户启动主程序完成迁移或恢复。"));
     case State::Available:
         break;
     }

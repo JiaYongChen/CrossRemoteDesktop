@@ -4,12 +4,11 @@
 #include "MainWindow.h"
 #include "ui_MainWindow.h"
 
-#include <QtWidgets/QLineEdit>
+#include <QtWidgets/QLabel>
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QStatusBar>
 #include <QtWidgets/QSystemTrayIcon>
 
-#include "AccessCodeClipboard.h"
 #include "common/clipboard/PrivateClipboard.h"
 #include "common/config/RemoteAccessSettings.h"
 #include "common/config/SettingsManager.h"
@@ -17,9 +16,11 @@
 
 void MainWindow::setupLocalAccess()
 {
-    new AccessCodeClipboard(ui->localAccessCodeEdit);
     connect(ui->copyLocalAccessCodeBtn, &QPushButton::clicked, this, [this] {
-        PrivateClipboard::copy(ui->localAccessCodeEdit->text());
+        if (const auto code = RemoteAccessSettings::load(*m_settings))
+            PrivateClipboard::copy(*code);
+        else
+            refreshLocalAccessCode();
     });
     connect(m_settings, &SettingsManager::remoteAccessChanged, this, &MainWindow::refreshLocalAccessCode);
 }
@@ -27,11 +28,8 @@ void MainWindow::setupLocalAccess()
 void MainWindow::refreshLocalAccessCode()
 {
     const auto code = RemoteAccessSettings::load(*m_settings);
-    ui->localAccessCodeEdit->setPlaceholderText(tr("无法读取本机识别码"));
-    ui->localAccessCodeEdit->setToolTip(code ? QString{} : ui->localAccessCodeEdit->placeholderText());
-    ui->localAccessCodeEdit->setText(code.value_or(QString{}));
-    ui->localAccessCodeEdit->setCursorPosition(0);
     ui->copyLocalAccessCodeBtn->setEnabled(code.has_value());
+    ui->localAccessCodeValue->setText(code.value_or(tr("无法读取本机识别码")));
 }
 
 // ============================================================

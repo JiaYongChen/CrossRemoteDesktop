@@ -4,6 +4,7 @@
 
 #include <QtCore/QDateTime>
 #include <QtCore/QJsonArray>
+#include <QtCore/QJsonObject>
 #include <QtCore/QList>
 #include <QtCore/QString>
 
@@ -23,15 +24,15 @@ struct HistoryEntry {
 private:
     friend class ConnectionHistory;
     // 解密失败时仅供原条目写回，不向连接参数、自动填充或认证流程暴露。
-    QString m_unreadableAccessCode;
+    QJsonObject m_unreadableCredentials;
 };
 
 /// 连接历史数据管理（纯数据类，无 Qt 对象继承）
 /// 不持有 QSettings，由调用方传入
 class ConnectionHistory {
 public:
-    /// 从 JSON 数组加载历史
-    void load(const QJsonArray &entries);
+    /// 加载历史，含旧凭据字段或需清除的不合规识别码时返回 true，提示调用方写回。
+    bool load(const QJsonArray &entries);
 
     /// 保存历史为 JSON 数组
     [[nodiscard]] QJsonArray save() const;

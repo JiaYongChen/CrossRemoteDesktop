@@ -16,12 +16,21 @@
 #include <QtWidgets/QPushButton>
 #include <QtGui/QIcon>
 
+namespace {
+QString accessCodePlaceholder(bool required)
+{
+	return required ? ConnectionDialog::tr("12 位小写字母和数字，不含 0、1、l")
+	                : ConnectionDialog::tr("本机自连无需识别码");
+}
+}
+
 ConnectionDialog::ConnectionDialog(QWidget* parent)
 	: QDialog(parent)
 	, ui(new Ui::ConnectionDialog)
 	, m_defaultPort(NetworkConstants::DefaultServerPort)
 {
 	ui->setupUi(this);
+	ui->accessCodeLineEdit->setPlaceholderText(accessCodePlaceholder(true));
 	new AccessCodeClipboard(ui->accessCodeLineEdit);
 	m_toggleCodeAction = ui->accessCodeLineEdit->addAction(
 		IconThemeProvider::icon("eye-off"), QLineEdit::TrailingPosition);
@@ -44,9 +53,7 @@ void ConnectionDialog::changeEvent(QEvent* event)
 	QDialog::changeEvent(event);
 	if (event->type() == QEvent::LanguageChange) {
 		ui->retranslateUi(this);
-		if (!ui->accessCodeLineEdit->isEnabled()) {
-			ui->accessCodeLineEdit->setPlaceholderText(tr("本机自连无需识别码"));
-		}
+		ui->accessCodeLineEdit->setPlaceholderText(accessCodePlaceholder(ui->accessCodeLineEdit->isEnabled()));
 		retranslateButtons();
 	}
 }
@@ -116,7 +123,7 @@ bool ConnectionDialog::validateConnectionInfo(QString& errorMessage) const
 		return false;
 	}
 	if (requiresAccessCode(host) && !RemoteAccessSettings::validCode(ui->accessCodeLineEdit->text())) {
-		errorMessage = tr("请输入有效的识别码，不能全为空白或超过 256 个字符。");
+		errorMessage = tr("识别码须为 12 位，只能使用小写英文字母和数字，两者都要有，不能含 0、1 或 l。");
 		return false;
 	}
 	return true;
@@ -194,7 +201,7 @@ void ConnectionDialog::updateEndpoint()
 	ui->accessCodeLabel->setEnabled(required);
 	ui->accessCodeLineEdit->setEnabled(required);
 	ui->rememberAccessCodeCheckBox->setEnabled(required);
-	ui->accessCodeLineEdit->setPlaceholderText(required ? tr("输入对方的识别码，区分大小写") : tr("本机自连无需识别码"));
+	ui->accessCodeLineEdit->setPlaceholderText(accessCodePlaceholder(required));
 	// 跨主机或端口不能携带上一个目标的识别码。
 	setAccessCode({}, false);
 	if (required && !host.isEmpty() && port > 0 && port <= 65535) emit endpointChanged(host, port);
@@ -202,11 +209,11 @@ void ConnectionDialog::updateEndpoint()
 
 void ConnectionDialog::setAccessCode(const QString& code, bool remember)
 {
-	const bool enabled = ui->accessCodeLineEdit->isEnabled();
+	const bool fill = ui->accessCodeLineEdit->isEnabled() && RemoteAccessSettings::validCode(code);
 	ui->accessCodeLineEdit->setEchoMode(QLineEdit::Password);
 	m_toggleCodeAction->setIcon(IconThemeProvider::icon("eye-off"));
-	ui->accessCodeLineEdit->setText(enabled ? code : QString{});
-	ui->rememberAccessCodeCheckBox->setChecked(enabled && remember);
+	ui->accessCodeLineEdit->setText(fill ? code : QString{});
+	ui->rememberAccessCodeCheckBox->setChecked(fill && remember);
 }
 
 void ConnectionDialog::resetToDefaults()

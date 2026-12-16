@@ -287,7 +287,7 @@ private slots:
         AccessSettings current;
         current.mode = Mode::AccessCode;
         current.port = 5921;
-        copyField(current.appSecret.password, L"ExampleCode2");
+        copyField(current.appSecret.password, L"abcdefgh2345");
         const auto saved = current;
         const auto readSync = [&] { return compareRecord(current, readLocalRecord(dir.path())); };
         QCOMPARE(readSync(), Sync::MissingRecord);
@@ -295,8 +295,8 @@ private slots:
         QCOMPARE(readLocalRecord("//invalid.example/profile").state, State::PermissionDenied);
         QCOMPARE(readConsoleRecord({1, L"fixture", Console::Locked, 2}).state, State::PermissionDenied);
         QVERIFY(dir.mkdir("UltraDesktop"));
-        for (const auto& record : {"AExampleCode2", "PExampleCode2", "AexampleCode2", "PexampleCode2",
-                                   "unknown", "A", "A   "}) {
+        for (const auto& record : {"Aabcdefgh2345", "Pabcdefgh2345", "Aabcdefgh2346", "Pabcdefgh2346",
+                                   "unknown", "A", "A   ", "AExampleCode2", "Pshort"}) {
             const auto encrypted = PasswordCrypto::seal(LocalAccessCode::Purpose, QString::fromLatin1(record)).toLatin1();
             QVERIFY(!encrypted.isEmpty());
             QFile disk(file);
@@ -304,8 +304,8 @@ private slots:
             QCOMPARE(disk.write(encrypted), encrypted.size());
             disk.close();
             const auto text = QByteArray(record);
-            const auto expected = text.endsWith("ExampleCode2") ? Sync::Match
-                                : text.endsWith("exampleCode2") ? Sync::Different : Sync::InvalidRecord;
+            const auto expected = text.endsWith("abcdefgh2345") ? Sync::Match
+                                : text.endsWith("abcdefgh2346") ? Sync::Different : Sync::InvalidRecord;
             QCOMPARE(readSync(), expected);
             QVERIFY(disk.open(QIODevice::ReadOnly));
             QVERIFY(disk.readAll() == encrypted);
@@ -317,7 +317,7 @@ private slots:
         QCOMPARE(readSync(), Sync::InvalidRecord);
         QVERIFY(!std::memcmp(saved.appSecret.password, current.appSecret.password, sizeof(current.appSecret.password)));
         QCOMPARE(current.port, saved.port);
-        QCOMPARE(compareRecord({}, {State::Available, "AExampleCode2"}), Sync::NotConfigured);
+        QCOMPARE(compareRecord({}, {State::Available, "Aabcdefgh2345"}), Sync::NotConfigured);
         QCOMPARE(compareRecord(current, {State::PermissionDenied, {}}), Sync::Denied);
         QCOMPARE(compareRecord(current, {State::ReadError, {}}), Sync::InvalidRecord);
         QCOMPARE(compareRecord(current, {State::Available, QString(258, 'A')}), Sync::InvalidRecord);
@@ -531,13 +531,15 @@ private slots:
         request.mode = Mode::AccessCode;
         request.port = 5921;
         QCOMPARE(compareAccess(current, request), DWORD(ERROR_NOT_FOUND));
-        for (const auto* invalid : {L"", L" \t", L"\u3000\u3000"}) {
+        for (const auto* invalid : {L"", L" \t", L"\u3000\u3000", L"abcdefgh234", L"abcdefgh23456",
+                                    L"Abcdefgh2345", L"abcdefgh234l", L"abcdefgh2340", L"abcdefgh2341",
+                                    L"abcdefgh234!", L"abcdefghijkm", L"234567892345", L" abcdefg2345"}) {
             request.appSecret = {};
             copyField(request.appSecret.password, invalid);
             QCOMPARE(prepareAccess(current, request, next), DWORD(ERROR_INVALID_PARAMETER));
         }
         request.appSecret = {};
-        copyField(request.appSecret.password, L" CaseSensitive ");
+        copyField(request.appSecret.password, L"abcdefgh2345");
         QCOMPARE(prepareAccess(current, request, current), DWORD(ERROR_SUCCESS));
         QCOMPARE(compareAccess(current, request), DWORD(ERROR_SUCCESS));
         current.viewOnly = true;
@@ -563,7 +565,7 @@ private slots:
             QVERIFY(!std::memcmp(next.desktopGrant, saved.desktopGrant, sizeof(next.desktopGrant)));
             QVERIFY(!std::memcmp(next.appSecret.password, saved.appSecret.password, sizeof(next.appSecret.password)));
         }
-        request.appSecret.password[1] = L'C';
+        request.appSecret.password[1] = L'b';
         request.nonce = 1;
         QCOMPARE(prepareAccess(current, request, next), DWORD(ERROR_REVISION_MISMATCH));
         request.nonce = 0;
@@ -577,7 +579,7 @@ private slots:
         QCOMPARE(prepareAccess(current, request, next), DWORD(ERROR_INVALID_PARAMETER));
         request.mode = Mode::AccessCode;
         QCOMPARE(prepareAccess(current, request, next), DWORD(ERROR_INVALID_PARAMETER));
-        QCOMPARE(next.appSecret.password[1], L'C');
+        QCOMPARE(next.appSecret.password[1], L'b');
         request.appSecret.password[1] = L'x'; // 内嵌 NUL
         QCOMPARE(prepareAccess(current, request, next), DWORD(ERROR_INVALID_PARAMETER));
         request.appSecret.password[0] = wchar_t(0xd800);
@@ -586,6 +588,8 @@ private slots:
         QCOMPARE(prepareAccess(current, request, next), DWORD(ERROR_INVALID_PARAMETER));
         request.appSecret.password[256] = 0;
         request.nonce = 1;
+        QCOMPARE(prepareAccess({}, request, next), DWORD(ERROR_INVALID_PARAMETER));
+        copyField(request.appSecret.password, L"abcdefgh2345");
         QCOMPARE(prepareAccess({}, request, next), DWORD(ERROR_SUCCESS));
         QCOMPARE(compareAccess(next, request), DWORD(ERROR_SUCCESS));
         next.version += 1;
@@ -607,7 +611,7 @@ private slots:
         request.command = Command::SyncAccess;
         request.mode = Mode::AccessCode;
         request.port = 5921;
-        copyField(request.appSecret.password, L"New-Access");
+        copyField(request.appSecret.password, L"abcdefgh2345");
         QCOMPARE(compareAccess(next, request), DWORD(ERROR_NOT_FOUND));
         request.nonce = 1;
         QCOMPARE(prepareAccess(next, request, next), DWORD(ERROR_SUCCESS));
@@ -621,6 +625,8 @@ private slots:
         copyField(legacy.appSecret.password, L"old-code");
         QVERIFY(migrateAccess(legacy, next));
         QCOMPARE(next.mode, Mode::AccessCode);
+        QVERIFY(needsAccessMigration(next));
+        QVERIFY(!validSettings(next));
         QCOMPARE(compareAccess(next, request), DWORD(ERROR_REVISION_MISMATCH));
         request.nonce = 0;
         QCOMPARE(prepareAccess(next, request, next), DWORD(ERROR_REVISION_MISMATCH));
@@ -656,6 +662,146 @@ private slots:
         QVERIFY(!migrateAccess(legacy, next));
         legacy.version += 1;
         QVERIFY(!migrateAccess(legacy, next));
+    }
+
+    void migrateAccessOnVerifiedAttach() {
+        using LocalAccessCode::State;
+        const Target caller{1, L"test-user", Console::Unlocked, 2};
+        AccessSettings current;
+        current.mode = Mode::AccessCode;
+        current.port = 6500;
+        current.viewOnly = 1;
+        copyField(current.appSecret.password, L"Abcdefgh2345");
+        const auto desktop = desktopGrantFor(caller.sid);
+        std::memcpy(current.desktopGrant, desktop.constData(), sizeof(current.desktopGrant));
+        QVERIFY(needsAccessMigration(current));
+        QVERIFY(!validSettings(current));
+        Request request;
+        request.command = Command::Attach;
+        request.mode = Mode::AccessCode;
+        request.nonce = 1;
+        request.port = 5921;
+        request.appSecret = current.appSecret;
+        QCOMPARE(compareAccess(current, request), DWORD(ERROR_REVISION_MISMATCH));
+        copyField(request.appSecret.password, L"abcdefgh2345");
+        const auto proof = LocalAccessCode::migrationProof("Abcdefgh2345", "abcdefgh2345");
+        QCOMPARE(proof.size(), 32);
+        QTemporaryDir root;
+        QVERIFY(root.isValid() && QDir(root.path()).mkdir("UltraDesktop"));
+        QFile file(root.filePath("UltraDesktop/access-code.bin"));
+        const auto encrypted = PasswordCrypto::seal(LocalAccessCode::Purpose,
+            QStringLiteral("Mabcdefgh2345") + QString::fromLatin1(proof.toHex())).toLatin1();
+        QVERIFY(!encrypted.isEmpty() && file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(encrypted), encrypted.size());
+        file.close();
+        const auto local = readLocalRecord(root.path());
+        QCOMPARE(local.state, State::Available);
+        QVERIFY(!local.recovery && local.migrationProof == proof);
+        AccessSettings next;
+        auto invalid = local;
+        invalid.migrationProof[0] ^= 1;
+        QCOMPARE(prepareAccessReplacement(current, {}, caller, request, invalid, next), DWORD(ERROR_REVISION_MISMATCH));
+        invalid.migrationProof = LocalAccessCode::migrationProof("Abcdefgh2345", "abcdefgh2346");
+        QCOMPARE(prepareAccessReplacement(current, {}, caller, request, invalid, next), DWORD(ERROR_REVISION_MISMATCH));
+        invalid = local;
+        invalid.record = "Pabcdefgh2346";
+        QCOMPARE(prepareAccessReplacement(current, {}, caller, request, invalid, next), DWORD(ERROR_REVISION_MISMATCH));
+        invalid = local;
+        invalid.migrationProof.clear();
+        QCOMPARE(prepareAccessReplacement(current, {}, caller, request, invalid, next), DWORD(ERROR_REVISION_MISMATCH));
+        invalid = local;
+        invalid.recovery = true;
+        QCOMPARE(prepareAccessReplacement(current, {}, caller, request, invalid, next), DWORD(ERROR_REVISION_MISMATCH));
+        auto other = caller;
+        other.sid = L"other";
+        QCOMPARE(prepareAccessReplacement(current, {}, other, request, local, next), DWORD(ERROR_ACCESS_DENIED));
+        request.nonce = 0;
+        QCOMPARE(prepareAccessReplacement(current, {}, caller, request, local, next), DWORD(ERROR_INVALID_PARAMETER));
+        request.command = Command::SyncAccess;
+        QCOMPARE(prepareAccess(current, request, next), DWORD(ERROR_REVISION_MISMATCH));
+        request.nonce = 1;
+        QCOMPARE(prepareAccess(current, request, next), DWORD(ERROR_REVISION_MISMATCH));
+        QCOMPARE(prepareAccessReplacement(current, {}, caller, request, local, next), DWORD(ERROR_INVALID_PARAMETER));
+        QCOMPARE(next.mode, Mode::None);
+        request.command = Command::Attach;
+        QCOMPARE(prepareAccessReplacement(current, {}, caller, request, local, next), DWORD(ERROR_SUCCESS));
+        QVERIFY(validSettings(next) && !needsAccessMigration(next));
+        QCOMPARE(next.port, current.port);
+        QCOMPARE(next.viewOnly, current.viewOnly);
+        QVERIFY(!std::memcmp(next.desktopGrant, current.desktopGrant, sizeof(current.desktopGrant)));
+        // 上一次确认丢失，重启后只需同码比对，不能用同一证明再次迁移。
+        QCOMPARE(compareRecord(next, readLocalRecord(root.path())), ServiceStatus::Sync::Match);
+        QCOMPARE(compareAccess(next, request), DWORD(ERROR_SUCCESS));
+        QCOMPARE(prepareAccessReplacement(next, {}, caller, request, local, next), DWORD(ERROR_REVISION_MISMATCH));
+        copyField(request.appSecret.password, L"abcdefgh2346");
+        const LocalAccessCode::Result change{State::Available, "Pabcdefgh2346",
+            LocalAccessCode::migrationProof("abcdefgh2345", "abcdefgh2346")};
+        QCOMPARE(prepareAccessReplacement(next, {}, caller, request, change, next), DWORD(ERROR_REVISION_MISMATCH));
+        QCOMPARE(wcscmp(next.appSecret.password, L"abcdefgh2345"), 0);
+    }
+
+    void recoverOnlyForOriginalDesktop() {
+        using LocalAccessCode::State;
+        const Target caller{1, L"test-user", Console::Unlocked, 2};
+        AccessSettings current, next;
+        current.mode = Mode::AccessCode;
+        current.port = 6500;
+        current.viewOnly = 1;
+        copyField(current.appSecret.password, L"abcdefgh2345");
+        Request request;
+        request.command = Command::Attach;
+        request.mode = Mode::AccessCode;
+        request.port = 5921;
+        request.nonce = 1;
+        copyField(request.appSecret.password, L"abcdefgh2346");
+        const LocalAccessCode::Result local{State::Available, "Pabcdefgh2346", {}, true};
+        QCOMPARE(prepareAccessReplacement(current, {}, caller, request, local, next), DWORD(ERROR_ACCESS_DENIED));
+        const auto desktop = desktopGrantFor(caller.sid);
+        std::memcpy(current.desktopGrant, desktop.constData(), sizeof(current.desktopGrant));
+        auto other = caller;
+        other.sid = L"other";
+        QCOMPARE(prepareAccessReplacement(current, {}, other, request, local, next), DWORD(ERROR_ACCESS_DENIED));
+        auto locked = caller;
+        locked.state = Console::Locked;
+        QCOMPARE(prepareAccessReplacement(current, {}, locked, request, local, next), DWORD(ERROR_ACCESS_DENIED));
+        for (const auto& invalid : {
+                LocalAccessCode::Result{State::Available, "Pabcdefgh2346"},
+                LocalAccessCode::Result{State::Available, "Aabcdefgh2346", {}, true},
+                LocalAccessCode::Result{State::Available, "Pabcdefgh2347", {}, true},
+                LocalAccessCode::Result{State::Available, "Pabcdefgh2346", QByteArray(32, 'x'), true},
+                LocalAccessCode::Result{State::PermissionDenied, {}, {}, true},
+                LocalAccessCode::Result{State::DecryptionFailed, {}, {}, true}}) {
+            QCOMPARE(prepareAccessReplacement(current, {}, caller, request, invalid, next), DWORD(ERROR_REVISION_MISMATCH));
+        }
+        request.nonce = 0;
+        QCOMPARE(prepareAccessReplacement(current, {}, caller, request, local, next), DWORD(ERROR_INVALID_PARAMETER));
+        request.nonce = 1;
+        request.appSecret.password[16] = L'x';
+        QCOMPARE(prepareAccessReplacement(current, {}, caller, request, local, next), DWORD(ERROR_INVALID_PARAMETER));
+        request.appSecret.password[16] = 0;
+        QCOMPARE(next.mode, Mode::None);
+        QCOMPARE(prepareAccessReplacement(current, {}, caller, request, local, next), DWORD(ERROR_SUCCESS));
+        QCOMPARE(compareAccess(next, request), DWORD(ERROR_SUCCESS));
+        QCOMPARE(next.port, current.port);
+        QCOMPARE(next.viewOnly, current.viewOnly);
+        QVERIFY(!std::memcmp(next.desktopGrant, current.desktopGrant, sizeof(current.desktopGrant)));
+        // v2 两个空摘要只能用于原码匹配，不能作为恢复授权。
+        LegacyDesktopGrant legacy;
+        legacy.pending = true;
+        std::fill_n(current.desktopGrant, 32, BYTE{});
+        copyField(current.appSecret.password, L"old-code");
+        QCOMPARE(prepareAccessReplacement(current, legacy, caller, request, local, next), DWORD(ERROR_ACCESS_DENIED));
+        legacy.device[0] = 9;
+        const QByteArray device(reinterpret_cast<const char*>(legacy.device), 32);
+        const auto previous = QCryptographicHash::hash(device + "test-user", QCryptographicHash::Sha256);
+        std::memcpy(legacy.desktopGrant, previous.constData(), sizeof(legacy.desktopGrant));
+        QCOMPARE(prepareAccessReplacement(current, legacy, other, request, local, next), DWORD(ERROR_ACCESS_DENIED));
+        QCOMPARE(prepareAccessReplacement(current, legacy, caller, request, local, next), DWORD(ERROR_SUCCESS));
+        QVERIFY(!std::memcmp(next.desktopGrant, desktop.constData(), sizeof(next.desktopGrant)));
+        const LocalAccessCode::Result migration{State::Available, "Pabcdefgh2346",
+            LocalAccessCode::migrationProof("old-code", "abcdefgh2346")};
+        QCOMPARE(prepareAccessReplacement(current, legacy, caller, request, migration, next), DWORD(ERROR_SUCCESS));
+        QCOMPARE(compareAccess(next, request), DWORD(ERROR_SUCCESS));
     }
 
     void localAddressScope() {
@@ -898,7 +1044,7 @@ private slots:
                 [](AccessSettings& out) {
                     out.port = 5921;
                     out.mode = Mode::AccessCode;
-                    copyField(out.appSecret.password, L"dummy");
+                    copyField(out.appSecret.password, L"abcdefgh2345");
                     return true;
                 }));
         });
@@ -922,7 +1068,7 @@ private slots:
         });
         connect(&client, &ConnectionManager::errorOccurred, &peer, [&] { failed = true; });
         client.setAutoReconnect(false);
-        client.setAccessCode(QStringLiteral("dummy"));
+        client.setAccessCode(QStringLiteral("abcdefgh2345"));
         client.setViewOnly(readOnly);
         client.connectToHost(host, server.serverPort());
         QTRY_VERIFY_WITH_TIMEOUT(received || failed, 5000);
@@ -1019,7 +1165,7 @@ private slots:
         const auto host = QStringLiteral("127.0.0.1");
         const auto port = server.serverPort();
         const auto expected = server.sslCertificate().digest(QCryptographicHash::Sha256);
-        const auto code = QStringLiteral("SharedCode234");
+        const auto code = QStringLiteral("abcdefgh2345");
         int accepted = 0;
         connect(&server, &TcpServer::newClientConnection, &server, [&](qintptr fd) {
             auto* peer = new Peer(&server, &throttle);
@@ -1033,7 +1179,7 @@ private slots:
                 [](AccessSettings& out) {
                     out.port = 5921;
                     out.mode = Mode::AccessCode;
-                    copyField(out.appSecret.password, L"SharedCode234");
+                    copyField(out.appSecret.password, L"abcdefgh2345");
                     return true;
                 }));
         });
@@ -1057,7 +1203,7 @@ private slots:
         connect(&second, &ConnectionManager::authenticationFailed, &second, [&](AuthResult reason) {
             rejected = reason == AuthResult::INVALID_CREDENTIALS;
         });
-        second.setAccessCode(code.toLower());
+        second.setAccessCode(QStringLiteral("abcdefgh2346"));
         second.connectToHost(host, port);
         QTRY_VERIFY_WITH_TIMEOUT(rejected && !second.isConnected(), 5000);
         QVERIFY(!second.isAuthenticated());
@@ -1121,7 +1267,7 @@ private slots:
         record.port = 5921;
         record.viewOnly = restricted;
         record.mode = pending ? Mode::Pending : Mode::AccessCode;
-        if (!pending) copyField(record.appSecret.password, L"Test-only");
+        if (!pending) copyField(record.appSecret.password, L"abcdefgh2345");
         TcpServer server;
         Peer peer(nullptr);
         bool accepted = false, response = false, completed = false, version = false;
@@ -1234,7 +1380,7 @@ private slots:
                     const auto salt = QByteArray::fromHex(hello.saltHex.toLatin1());
                     QCOMPARE(salt.size(), AccessProof::Bytes);
                     const auto key = QPasswordDigestor::deriveKeyPbkdf2(QCryptographicHash::Sha256,
-                        scenario == "wrong-code" ? "test-only" : "Test-only", salt,
+                        scenario == "wrong-code" ? "abcdefgh2346" : "abcdefgh2345", salt,
                         AccessProof::Iterations, AccessProof::Bytes);
                     auto digest = client.peerCertificate().digest(QCryptographicHash::Sha256);
                     if (scenario == "wrong-digest") digest[0] ^= 1;
