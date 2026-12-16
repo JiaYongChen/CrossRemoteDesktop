@@ -932,6 +932,18 @@
         <source>日志</source>
         <translation type="unfinished"></translation>
     </message>
+    <message>
+        <source>未能确认占用进程</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>另有 %1 个进程未显示</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>占用进程</source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 <context>
     <name>SettingsDialog</name>

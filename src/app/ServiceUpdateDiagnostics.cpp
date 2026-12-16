@@ -2,14 +2,17 @@
 
 #ifdef Q_OS_WIN
 #include <algorithm>
+#include <limits>
 
 #include <QtCore/QByteArray>
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
+#include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QRegularExpression>
+#include <QtCore/QSet>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QUuid>
 #include <QtGui/QTextCursor>
@@ -37,6 +40,25 @@ QString clean(QString value)
         "(?i)(password|secret|token|access[ _-]?code|private[ _-]?key|密码|识别码)\\s*[:=：]\\s*.+"));
     return value.left(2048).replace(controls, QStringLiteral(" "))
                 .replace(credential, QStringLiteral("\\1=[...]")).trimmed();
+}
+
+QStringList processHolders(const QJsonArray& holders)
+{
+    // 只展示可验证的 PID 和文件名。进程可能已退出，或系统不允许读取映像名。
+    static const QRegularExpression invalidName(QStringLiteral("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}<>:\"|?*=]"));
+    QStringList lines;
+    QSet<qint64> seen;
+    for (const auto& holder : holders) {
+        const auto item = holder.toObject();
+        const auto pid = item.value("pid").toInteger();
+        if (pid <= 0 || pid > std::numeric_limits<quint32>::max() || seen.contains(pid)) continue;
+        seen.insert(pid);
+        const auto name = QFileInfo(item.value("name").toString()).fileName().trimmed();
+        const auto id = QStringLiteral("PID %1").arg(pid);
+        if (name.isEmpty() || name.size() > 255 || name.contains(invalidName)) lines << id;
+        else lines << name + " (" + id + ')';
+    }
+    return lines;
 }
 }
 
@@ -214,8 +236,17 @@ void ServiceUpdateDiagnostics::record(const QJsonObject& event)
     const auto rollback = clean(event.value("rollback").toString());
     const auto backup = clean(event.value("backup").toString());
     const auto line = event.value("line").toInt();
+    QStringList holders;
+    if (kind == "error" && (stage == "inventory" || stage == "inuse" || stage == "replace")
+        && (code.toInt() == 32 || code.toInt() == 33)) {
+        holders = processHolders(event.value("holders").toArray());
+        if (holders.isEmpty()) holders << tr("未能确认占用进程");
+        const auto omitted = event.value("holdersOmitted").toInt();
+        if (omitted > 0) holders << tr("另有 %1 个进程未显示").arg(omitted);
+    }
     auto entry = kind + " " + stage + " " + stageName(stage);
     if (!file.isEmpty()) entry += " file=" + file;
+    if (!holders.isEmpty()) entry += " holders=" + holders.join(QStringLiteral(", "));
     if (!detail.isEmpty()) entry += " code=" + detail;
     if (probe > 0) entry += " probe=" + QString::number(probe);
     if (line > 0) entry += " line=" + QString::number(line);
@@ -229,6 +260,7 @@ void ServiceUpdateDiagnostics::record(const QJsonObject& event)
         if (m_stage != stage || !file.isEmpty()) m_file = file;
         m_stage = stage;
         if (kind == "error") {
+            m_holders = holders;
             m_reason = message;
             m_detailCode = detail;
             // 探针返回值独立于 Win32 错误码和管理脚本退出码。原始脚本异常保留在日志中。
@@ -292,6 +324,7 @@ QList<QPair<QString, QString>> ServiceUpdateDiagnostics::details() const
 {
     QList<QPair<QString, QString>> fields{{tr("失败阶段"), stageName(m_stage)}};
     if (!m_file.isEmpty()) fields.append({tr("涉及文件"), m_file});
+    if (!m_holders.isEmpty()) fields.append({tr("占用进程"), m_holders.join('\n')});
     fields.append({tr("失败原因"), m_reason});
     if (!m_detailCode.isEmpty() && m_detailCode != QString::number(m_exitCode))
         fields.append({tr("错误码"), m_detailCode});
@@ -339,7 +372,7 @@ bool ServiceUpdateDiagnostics::showFailure(QWidget* parent) const
     int row = 0;
     for (const auto& [label, value] : details()) {
         grid->addWidget(new QLabel(label, &dialog), row, 0, Qt::AlignTop);
-        if (value.size() > 250) {
+        if (value.size() > 250 || value.count('\n') >= 5) {
             auto* text = new QPlainTextEdit(&dialog);
             text->setPlainText(value);
             text->setReadOnly(true);

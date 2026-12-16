@@ -10,7 +10,7 @@ $tokens = $null
 $parseErrors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($managementScript, [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count) { throw ($parseErrors -join [Environment]::NewLine) }
-foreach ($name in 'Initialize-UpdateDiagnostics', 'Write-UpdateEvent', 'Set-UpdateStage', 'Get-ProbeFailure',
+foreach ($name in 'Initialize-UpdateDiagnostics', 'Get-UpdateFileHolders', 'Write-UpdateEvent', 'Set-UpdateStage', 'Get-ProbeFailure',
          'Get-PackageFiles', 'Assert-LocalItem', 'Test-ReleaseFiles', 'Get-FileDigest',
          'Get-VerifiedFrontend', 'Get-VerifiedDigests', 'Copy-NewPackage', 'New-UpdateLock', 'Invoke-ServiceUpdate') {
     $definitions = @($ast.EndBlock.Statements | Where-Object {
@@ -102,6 +102,27 @@ function Read-TestDiagnostics {
     foreach ($line in ($script:Diagnostics.ToString() -split '\r?\n')) {
         if ($line) { ConvertFrom-Json -InputObject $line }
     }
+}
+
+function Test-HolderQueryFailure {
+    # Simulate a machine where the OS query is unavailable. No query error
+    # should replace the original sharing violation or affect the retry path.
+    function Get-UpdateFileHolders { throw 'Simulated holder lookup failure' }
+    Initialize-UpdateDiagnostics
+    $script:Diagnostics = [IO.StringWriter]::new()
+    try {
+        try { throw [ComponentModel.Win32Exception]::new(32, 'Original file error') }
+        catch { Write-UpdateEvent error -Stage inuse -Component $files[2] -Failure $_ }
+        $events = @(Read-TestDiagnostics)
+        if ($events.Count -ne 1 -or $events[0].message -cne 'Original file error' -or
+            $events[0].code -ne 32 -or $events[0].holders -isnot [array] -or $events[0].holders.Count) {
+            throw 'Lookup failure changed the original diagnostic.'
+        }
+    } finally {
+        $script:Diagnostics.Dispose()
+        $script:Diagnostics = $null
+    }
+    Write-Output 'PASS unavailable holder lookup'
 }
 
 function Test-Diagnostics {
@@ -220,6 +241,15 @@ function Test-UpdateCase([string]$CaseName, [string]$InitialPhase = 'Running',
         if ($LockFile -and ($errors[0].stage -ne 'replace' -or $errors[0].file -ne $files[-2])) {
             throw 'Incorrect replacement component'
         }
+        if ($LockProvider -or $LockFile) {
+            $holders = $errors[0].holders
+            $self = @($holders | Where-Object { $_.pid -eq $PID })
+            if ($holders -isnot [array] -or $self.Count -ne 1 -or
+                $self[0].name -ne [Diagnostics.Process]::GetCurrentProcess().MainModule.ModuleName) {
+                throw "Missing lock owner in $CaseName (PID $PID): $($errors[0] | ConvertTo-Json -Depth 4)"
+            }
+            Write-Output "PASS $CaseName identified $($self[0].name) (PID $PID)"
+        }
         if ($RejectProbe -and ($errors[0].stage -ne 'health' -or $errors[0].probe -ne 7 -or
                                $errors[0].message -notlike '*configured port*')) {
             throw 'Lost the original health check failure'
@@ -322,6 +352,7 @@ try {
     $frontendDigest = Get-VerifiedFrontend $fixtureRoot ''
     if ((Get-VerifiedFrontend $fixtureRoot $frontendDigest) -ne $frontendDigest) { throw 'Frontend identity mismatch' }
     Test-Diagnostics
+    Test-HolderQueryFailure
     New-TestBinary $frontendPath 3 0
     $rejected = $false
     try { $null = Get-VerifiedFrontend $fixtureRoot $frontendDigest } catch {

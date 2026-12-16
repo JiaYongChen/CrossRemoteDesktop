@@ -45,6 +45,7 @@ private:
     QString m_id;
     QString m_stage;
     QString m_file;
+    QStringList m_holders;
     QString m_reason;
     QString m_detailCode;
     QString m_rollback;

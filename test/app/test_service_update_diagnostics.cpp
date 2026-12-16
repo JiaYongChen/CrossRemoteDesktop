@@ -2,6 +2,7 @@
 #include <QtCore/QDir>
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QFile>
+#include <QtCore/QJsonArray>
 #include <QtCore/QJsonObject>
 #include <QtCore/QObject>
 #include <QtCore/QProcess>
@@ -23,6 +24,7 @@ using Operation = ServiceUpdateDiagnostics::Operation;
 
 const auto Component = QStringLiteral("UltraDesktopAgent.exe");
 const auto Failure = QStringLiteral("<b>组件占用 & fixture</b>");
+const auto Holder = QStringLiteral("FixtureHost.exe (PID 3141)");
 const auto RollbackFailure = QStringLiteral("fixture restore failed");
 const auto Backup = QStringLiteral(R"(C:\Program Files\UltraDesktop Unattended\.update-fixture)");
 
@@ -30,6 +32,7 @@ void recordFailure(ServiceUpdateDiagnostics& diagnostics, bool rollbackFailed)
 {
     diagnostics.record({{"kind", "stage"}, {"stage", "replace"}, {"file", Component}});
     diagnostics.record({{"kind", "error"}, {"stage", "replace"}, {"file", Component},
+                        {"holders", QJsonArray{QJsonObject{{"pid", 3141}, {"name", "FixtureHost.exe"}}}},
                         {"message", Failure}, {"code", 32}, {"line", 41875}});
     diagnostics.record({{"kind", "stage"}, {"stage", "rollback"}});
     if (rollbackFailed) {
@@ -55,6 +58,7 @@ private slots:
             recordFailure(diagnostics, failed);
             const auto summary = diagnostics.summary();
             QVERIFY(summary.contains(Component));
+            QVERIFY(summary.contains(Holder));
             QVERIFY(summary.contains(Failure));
             QVERIFY(summary.contains("32"));
             QCOMPARE(summary.contains(RollbackFailure), failed);
@@ -65,6 +69,7 @@ private slots:
             QVERIFY2(log.open(QIODevice::ReadOnly), qPrintable(log.errorString()));
             const auto text = QString::fromUtf8(log.readAll());
             QVERIFY(text.contains(Component));
+            QVERIFY(text.contains("holders=" + Holder));
             QVERIFY(text.contains(Failure));
             QVERIFY(text.contains("line=41875"));
             QVERIFY(text.contains("error replace"));
@@ -74,6 +79,60 @@ private slots:
                 QVERIFY(text.contains(Backup));
             }
         }
+    }
+
+    void multipleProcessHolders()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ServiceUpdateDiagnostics diagnostics(Operation::Update, dir.path());
+        const QJsonArray holders{
+            QJsonObject{{"pid", 3141}, {"name", R"(C:\sensitive\FixtureHost.exe)"}},
+            QJsonObject{{"pid", 3141}, {"name", "ignored-duplicate.exe"}},
+            QJsonObject{{"pid", 2718}, {"name", ""}},
+            QJsonObject{{"pid", 1234}, {"name", "ignored\r\nforged=entry"}},
+            QJsonObject{{"pid", -1}, {"name", "ignored-invalid.exe"}},
+            QJsonObject{{"pid", 4294967296LL}, {"name", "ignored-overflow.exe"}}};
+        diagnostics.record({{"kind", "error"}, {"stage", "inventory"}, {"file", Component},
+                            {"message", Failure}, {"code", 33}, {"holders", holders}, {"holdersOmitted", 2}});
+        diagnostics.finish(1);
+        const auto summary = diagnostics.summary();
+        QVERIFY(summary.contains(Holder + "\nPID 2718\nPID 1234\n另有 2 个进程未显示"));
+        QVERIFY(summary.contains(Failure));
+        QFile log(diagnostics.logPath());
+        QVERIFY(log.open(QIODevice::ReadOnly));
+        const auto text = QString::fromUtf8(log.readAll());
+        QVERIFY(text.contains("holders=" + Holder + ", PID 2718, PID 1234, 另有 2 个进程未显示 code=33"));
+        for (const auto& output : {text, summary}) {
+            QVERIFY(!output.contains("sensitive"));
+            QVERIFY(!output.contains("ignored"));
+            QVERIFY(!output.contains("forged"));
+        }
+    }
+
+    void unknownHolderDoesNotHideFailure()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ServiceUpdateDiagnostics diagnostics(Operation::Update, dir.path());
+        diagnostics.record({{"kind", "error"}, {"stage", "inuse"}, {"file", Component},
+                            {"message", Failure}, {"code", 32}, {"holders", QJsonArray{}}});
+        diagnostics.finish(1);
+        QVERIFY(diagnostics.canRetry());
+        QFile log(diagnostics.logPath());
+        QVERIFY(log.open(QIODevice::ReadOnly));
+        for (const auto& output : {QString::fromUtf8(log.readAll()), diagnostics.summary()}) {
+            QVERIFY(output.contains("未能确认占用进程"));
+            QVERIFY(output.contains(Failure));
+            QVERIFY(output.contains("32"));
+        }
+
+        ServiceUpdateDiagnostics denied(Operation::Update, dir.path());
+        denied.record({{"kind", "error"}, {"stage", "inuse"}, {"message", Failure}, {"code", 5},
+                       {"holders", QJsonArray{QJsonObject{{"pid", 3141}, {"name", "FixtureHost.exe"}}}}});
+        denied.finish(1);
+        QVERIFY(!denied.summary().contains("占用进程"));
+        QVERIFY(!denied.summary().contains(Holder));
     }
 
     void diagnosticTextIsSanitized()
@@ -151,6 +210,7 @@ private slots:
         ServiceUpdateDiagnostics diagnostics(Operation::Update, dir.path());
         recordFailure(diagnostics, rollbackFailed);
         bool foundPlainText = false;
+        bool foundHolder = false;
         bool hasClose = false;
         bool hasLog = false;
         bool hasRetry = false;
@@ -163,6 +223,8 @@ private slots:
             for (const auto* label : labels) {
                 if (label->text().contains(Failure) && label->textFormat() == Qt::PlainText)
                     foundPlainText = true;
+                if (label->text() == Holder && label->textFormat() == Qt::PlainText)
+                    foundHolder = true;
             }
             auto* close = dialog->findChild<QPushButton*>("serviceUpdateClose");
             auto* log = dialog->findChild<QPushButton*>("serviceUpdateLog");
@@ -175,7 +237,8 @@ private slots:
                     auto* viewer = qobject_cast<QDialog*>(QApplication::activeModalWidget());
                     if (!viewer) return;
                     auto* content = viewer->findChild<QPlainTextEdit*>();
-                    readLog = content && content->isReadOnly() && content->toPlainText().contains(Failure);
+                    readLog = content && content->isReadOnly() && content->toPlainText().contains(Failure)
+                              && content->toPlainText().contains(Holder);
                     viewer->accept();
                 });
                 log->click();
@@ -186,6 +249,7 @@ private slots:
         });
         const bool retry = diagnostics.showFailure(nullptr);
         QVERIFY(foundPlainText);
+        QVERIFY(foundHolder);
         QVERIFY(hasClose && hasLog);
         QVERIFY(readLog);
         QCOMPARE(hasRetry, !rollbackFailed);
@@ -207,7 +271,7 @@ private slots:
 if ($Action -cne 'Update' -or $Source -ne $PSScriptRoot -or
     $ExpectedVersion -ne '5.0.0' -or $Configuration -ne 'Debug' -or
     $ExpectedDigest -cne ('a' * 64) -or $ExpectedFrontendDigest -cne ('b' * 64)) { exit 42 }
-$Diagnostics.WriteLine('{"kind":"error","stage":"inuse","file":"UltraDesktopAgent.exe","message":"pipe fixture busy","code":32}')
+$Diagnostics.WriteLine('{"kind":"error","stage":"inuse","file":"UltraDesktopAgent.exe","message":"pipe fixture busy","code":32,"holders":[{"pid":3141,"name":"FixtureHost.exe"}]}')
 $Diagnostics.Flush()
 exit 1
 )PS";
@@ -241,6 +305,7 @@ exit 1
         diagnostics.finish(static_cast<unsigned long>(process.exitCode()));
         QVERIFY(diagnostics.summary().contains("pipe fixture busy"));
         QVERIFY(diagnostics.summary().contains(Component));
+        QVERIFY(diagnostics.summary().contains(Holder));
     }
 };
 

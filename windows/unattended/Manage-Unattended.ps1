@@ -25,6 +25,97 @@ function Initialize-UpdateDiagnostics {
     $script:probeExit = $null
 }
 
+# Only load Restart Manager on a sharing violation. Register the exact installed
+# file, not a module name which might also be loaded from a different directory.
+function Get-UpdateFileHolders([string]$Path) {
+    if (!('UltraDesktop.FileUsage' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace UltraDesktop {
+    public static class FileUsage {
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct ProcessInfo {
+            // RM_UNIQUE_PROCESS is a DWORD followed by a FILETIME (two DWORDs).
+            public uint Id, StartLow, StartHigh;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string AppName;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string ServiceName;
+            public uint AppType, AppStatus, SessionId;
+            public int Restartable;
+
+            public string ImageName() {
+                try {
+                    using (var process = Process.GetProcessById((int)Id)) {
+                        // Never attribute a reused PID to the new process.
+                        if (process.StartTime.ToFileTimeUtc() == (((long)StartHigh << 32) | StartLow))
+                            return process.MainModule.ModuleName;
+                    }
+                } catch (System.ComponentModel.Win32Exception) {
+                    // A protected process may expose only its Restart Manager name.
+                } catch (InvalidOperationException) {
+                } catch (ArgumentException) {
+                }
+                return AppName;
+            }
+        }
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        static extern int RmStartSession(out uint session, uint flags, StringBuilder key);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        static extern int RmRegisterResources(uint session, uint files, string[] paths,
+            uint applications, IntPtr processes, uint services, IntPtr names);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("rstrtmgr.dll", ExactSpelling = true)]
+        static extern int RmGetList(uint session, out uint needed, ref uint count,
+            [Out] ProcessInfo[] apps, out uint reasons);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("rstrtmgr.dll", ExactSpelling = true)]
+        static extern int RmEndSession(uint session);
+
+        public static ProcessInfo[] Query(string path) {
+            const int MoreData = 234;
+            uint session;
+            if (RmStartSession(out session, 0, new StringBuilder(33)) != 0) return null;
+            try {
+                if (RmRegisterResources(session, 1, new[] { path }, 0, IntPtr.Zero, 0, IntPtr.Zero) != 0)
+                    return null;
+                // The number of users can change between calls.
+                var apps = new ProcessInfo[4];
+                for (int attempt = 0; attempt < 3; ++attempt) {
+                    uint count = (uint)apps.Length, needed, reasons;
+                    int result = RmGetList(session, out needed, ref count, apps, out reasons);
+                    if (result == 0) {
+                        Array.Resize(ref apps, (int)count);
+                        return apps;
+                    }
+                    if (result != MoreData) break;
+                    apps = new ProcessInfo[needed];
+                }
+                return null;
+            } finally {
+                RmEndSession(session);
+            }
+        }
+    }
+}
+'@
+    }
+    $seen = @{}
+    foreach ($app in [UltraDesktop.FileUsage]::Query($Path)) {
+        if (!$app.Id -or $seen.ContainsKey($app.Id)) { continue }
+        $seen[$app.Id] = $true
+        $name = ''
+        try { $name = [IO.Path]::GetFileName($app.ImageName()) } catch {}
+        if ($name -and $name.Length -gt 100) { $name = $name.Substring(0, 97) + '...' }
+        @{ pid = $app.Id; name = $name }
+    }
+}
+
 # The caller owns the writer. Never open a caller-supplied path from the elevated process.
 function Write-UpdateEvent([string]$Kind, [string]$Stage = $script:updateStage,
                            [string]$Component = $script:updateFile,
@@ -49,10 +140,24 @@ function Write-UpdateEvent([string]$Kind, [string]$Stage = $script:updateStage,
                 # File system exceptions often wrap the Win32 error (e.g. sharing violation 32).
                 if (($entry.code -band 0xffff0000) -eq 0x80070000) { $entry.code = $entry.code -band 0xffff }
             }
+            if ($Kind -eq 'error' -and $Stage -in 'inventory','inuse','replace' -and
+                $entry.Contains('code') -and $entry.code -in 32,33 -and $Component -in $files) {
+                # A missing API, restricted PowerShell or a transient lock must not hide the original error.
+                $entry.holders = @()
+                try {
+                    $holders = @(Get-UpdateFileHolders (Join-Path $destination $Component))
+                    # Keep the diagnostic event below the 16 KiB pipe record limit.
+                    if ($holders.Count -gt 16) {
+                        $entry.holdersOmitted = $holders.Count - 16
+                        $holders = $holders[0..15]
+                    }
+                    $entry.holders = $holders
+                } catch {}
+            }
         }
         if ($Rollback) { $entry.rollback = $Rollback }
         if ($Backup) { $entry.backup = $Backup }
-        $Diagnostics.WriteLine((ConvertTo-Json -InputObject $entry -Compress))
+        $Diagnostics.WriteLine((ConvertTo-Json -InputObject $entry -Depth 4 -Compress))
         $Diagnostics.Flush()
         if ($Kind -eq 'error') { $script:reportedFailure = $true }
     } catch {

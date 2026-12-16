@@ -902,6 +902,18 @@ Remote app %1, RDCP %2</translation>
         <translation>File</translation>
     </message>
     <message>
+        <source>占用进程</source>
+        <translation>Processes using the file</translation>
+    </message>
+    <message>
+        <source>未能确认占用进程</source>
+        <translation>Could not identify which processes are using the file.</translation>
+    </message>
+    <message>
+        <source>另有 %1 个进程未显示</source>
+        <translation>Additional processes not shown: %1</translation>
+    </message>
+    <message>
         <source>失败原因</source>
         <translation>Reason</translation>
     </message>
