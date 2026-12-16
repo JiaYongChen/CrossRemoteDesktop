@@ -87,25 +87,38 @@ Result readRecord(const QJsonObject& server, const QString& codeFile)
     return {State::Available, record};
 }
 
-Result query(const QString& configFile, const QString& codeFile)
+static State readConfig(const QString& configFile, QJsonObject& server)
 {
     QByteArray bytes;
     const auto state = readExisting(configFile, 64 * 1024 * 1024, bytes);
-    QJsonObject server;
     if (state == State::Available) {
         const auto doc = QJsonDocument::fromJson(bytes);
         const auto field = doc.object().value("Server");
-        if (!doc.isObject() || (!field.isUndefined() && !field.isObject())) return {State::ReadError, {}};
+        if (!doc.isObject() || (!field.isUndefined() && !field.isObject())) return State::ReadError;
         server = field.toObject();
         // 兼容旧开关，但永不在终端迁移、解密或输出旧版密码。
         const auto enabled = server.value("passwordEnabled");
-        if (!enabled.isUndefined() && !enabled.isBool()) return {State::ReadError, {}};
-        if (!enabled.toBool(true)) return {State::Disabled, {}};
+        if (!enabled.isUndefined() && !enabled.isBool()) return State::ReadError;
+        if (!enabled.toBool(true)) return State::Disabled;
         const auto initialized = server.value("accessCodeInitialized");
-        if (!initialized.isUndefined() && !initialized.toBool()) return {State::ReadError, {}};
+        if (!initialized.isUndefined() && !initialized.toBool()) return State::ReadError;
     } else if (state != State::Uninitialized) {
-        return {state, {}};
+        return state;
     }
+    return State::Available;
+}
+
+State checkConfig(const QString& configFile)
+{
+    QJsonObject server;
+    return readConfig(configFile, server);
+}
+
+Result query(const QString& configFile, const QString& codeFile)
+{
+    QJsonObject server;
+    const auto state = readConfig(configFile, server);
+    if (state != State::Available) return {state, {}};
     return readRecord(server, codeFile);
 }
 } // namespace LocalAccessCode

@@ -38,13 +38,14 @@ target_link_libraries(UltraDesktopAgent PRIVATE ud_wire LibJpegTurbo::turbojpeg 
 
 add_library(UltraDesktopCredentialProvider SHARED Provider.cpp Provider.def)
 set_target_properties(UltraDesktopCredentialProvider PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
-target_link_libraries(UltraDesktopCredentialProvider PRIVATE advapi32 ole32 shlwapi secur32 credui user32 uuid)
+target_link_libraries(UltraDesktopCredentialProvider PRIVATE advapi32 ole32 shlwapi secur32 credui user32 gdi32 uuid)
 set_property(TARGET UltraDesktopCredentialProvider PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 configure_file(ServiceVersion.rc.in ServiceVersion.rc @ONLY)
 add_executable(UltraDesktopService Service.cpp Vault.cpp "${CMAKE_CURRENT_BINARY_DIR}/ServiceVersion.rc")
 target_compile_definitions(UltraDesktopService PRIVATE APP_VERSION_STR="${PROJECT_VERSION}")
-target_link_libraries(UltraDesktopService PRIVATE ud_tls wtsapi32 userenv netapi32 iphlpapi)
+target_include_directories(UltraDesktopService PRIVATE "${TURBOJPEG_INCLUDE_DIR}")
+target_link_libraries(UltraDesktopService PRIVATE ud_tls LibJpegTurbo::turbojpeg wtsapi32 userenv netapi32 iphlpapi shell32 ole32 uuid)
 add_dependencies(CrossRemoteDesktop UltraDesktopAgent UltraDesktopService UltraDesktopCredentialProvider)
 add_custom_target(ud_unattended_script
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:UltraDesktopService>"

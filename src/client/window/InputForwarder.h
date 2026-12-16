@@ -37,6 +37,9 @@ public:
     /// 启用/禁用输入转发
     void setEnabled(bool enabled) { m_enabled = enabled; }
 
+    // 系统登录阶段禁止转发，不改动工具栏的仅查看偏好。
+    void setDesktopBlocked(bool blocked) { m_desktopBlocked = blocked; }
+
     /// 查询输入转发是否启用
     bool isEnabled() const { return m_enabled; }
 
@@ -59,4 +62,5 @@ private:
     GLTextureViewport* m_viewport = nullptr;
     CursorManager* m_cursorManager = nullptr;
     bool m_enabled = true;
+    bool m_desktopBlocked = false;
 };

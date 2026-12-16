@@ -37,6 +37,7 @@ void DecodePipeline::start() {
     m_worker = new DecodeWorker(nullptr);
     m_worker->moveToThread(decodeThread);
     m_worker->setFrameBuffer(&m_frameBuffer);
+    m_worker->invalidateFrames(m_generation);
 
     // 先注入解码目标/视口，再排队 GL 初始化——postEvent 的内部同步保证
     // DecodeThread 消费 initializeGL 时 m_decodeTarget 写入已可见，
@@ -170,10 +171,17 @@ void DecodePipeline::notifyGLReady() {
     m_glReady = true;
 }
 
+void DecodePipeline::invalidateFrames() {
+    ++m_generation;
+    if (m_worker) m_worker->invalidateFrames(m_generation);
+    if (m_glViewportForUpload) m_glViewportForUpload->invalidateFrames(m_generation);
+}
+
 void DecodePipeline::setDecodeTarget(GpuDecodeTarget* target) {
     m_decodeTarget = target;
 }
 
 void DecodePipeline::setGLViewport(GLTextureViewport* vp) {
     m_glViewportForUpload = vp;
+    if (vp) vp->invalidateFrames(m_generation);
 }

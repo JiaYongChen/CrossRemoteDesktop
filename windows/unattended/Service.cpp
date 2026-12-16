@@ -4,22 +4,28 @@
 #include <functional>
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QDateTime>
 #include <QtCore/QFile>
+#include <QtCore/QRandomGenerator>
 #include <QtCore/QString>
 #include <QtCore/QTimer>
 #include <QtNetwork/QNetworkProxy>
 #include <QtNetwork/QTcpServer>
 #include <QtNetwork/QTcpSocket>
 
+#include <turbojpeg.h>
+
 #include "common/config/NetworkConstants.h"
 #include "common/logging/LoggingCategories.h"
 #include "common/platform/DeviceIdentity.h"
 #include "server/service/TcpServer.h"
 #include "AgentChannel.h"
+#include "ConsoleRecord.h"
 #include "ControlPipe.h"
 #include "Peer.h"
 #include "LoginEnvelope.h"
 #include "ServiceHealth.h"
+#include "SignInFrame.h"
 #include "UpdatePolicy.h"
 
 namespace Unattended {
@@ -71,12 +77,17 @@ class Service final : public QObject {
     AccessSettings config;
     LegacyDesktopGrant legacyGrant;
     Peer* owner{};
+    Peer* preview{};
+    QElapsedTimer previewAge;
+    QElapsedTimer pendingSince;
+    SignInSection pending;
     quint64 nonce{};
     QElapsedTimer timeout;
     QElapsedTimer lastSubmit;
     LoginEnvelope envelope;
     LoginFields fields;
     QByteArray challenge;
+    QByteArray withdrawn;
     Target requested;
     std::wstring requestedSid;
     bool reported = false;
@@ -107,14 +118,88 @@ class Service final : public QObject {
         return !current.sid.empty() && current.state == Console::Unlocked
             && grant(current.sid) == bytes(config.desktopGrant);
     }
+    bool previewAllowed(const Target& current) const {
+        return preview && preview->nativeSignIn() && preview->state() == QAbstractSocket::ConnectedState
+            && !legacyGrant.pending && !nonce && (!owner || owner == preview)
+            && !changed && !stopping && !awaitingUpdate && target == current
+            && signInTarget(current, !current.sid.empty() && grant(current.sid) == bytes(config.desktopGrant));
+    }
+    void clearPreview() {
+        pending.reset();
+        previewAge.invalidate();
+        preview = nullptr;
+        withdrawn.clear();
+    }
+    void offerPreview(HANDLE pipe, Reply& reply) {
+        if (pending.frame || !previewAllowed(target) || !verifiedLogonUI(pipe, target.session)
+            || !previewAllowed(consoleTarget())) return;
+        const auto token = QRandomGenerator::system()->generate64();
+        if (!pending.create(token)) return;
+        pendingSince.start();
+        reply.error = ERROR_MORE_DATA;
+        reply.nonce = token;
+    }
+    static QByteArray encodePreview(const SignInFrame& frame) {
+        if (!frame.usable()) return {};
+        tjhandle encoder = tjInitCompress();
+        if (!encoder) return {};
+        unsigned char* jpeg{};
+        unsigned long size{};
+        const int result = tjCompress2(encoder, reinterpret_cast<const unsigned char*>(frame.pixels),
+            frame.width, 0, frame.height, TJPF_BGRX, &jpeg, &size, TJSAMP_420, 82, TJFLAG_FASTDCT);
+        tjDestroy(encoder);
+        ScreenData data;
+        if (result == 0 && size && size <= 2 * 1024 * 1024) {
+            data.width = data.originalWidth = static_cast<quint16>(frame.width);
+            data.height = data.originalHeight = static_cast<quint16>(frame.height);
+            data.dataSize = size;
+            data.imageData = QByteArray(reinterpret_cast<char*>(jpeg), size);
+            data.captureTimestamp = QDateTime::currentMSecsSinceEpoch();
+        }
+        tjFree(jpeg);
+        if (data.imageData.isEmpty()) return {};
+        return Protocol::createMessage(MessageType::SCREEN_DATA, data);
+    }
+    void pollPreview() {
+        if (!pending.frame) return;
+        if (!previewAllowed(target)) { pending.reset(); return; }
+        const auto ready = InterlockedCompareExchange(&pending.frame->ready, 0, 0);
+        const auto expired = pendingSince.hasExpired(1200);
+        if (!ready && !expired) return;
+        QByteArray packet;
+        if (ready == 1 && !expired && previewAllowed(consoleTarget()))
+            packet = encodePreview(*pending.frame);
+        if (ready) SecureZeroMemory(pending.frame, sizeof(SignInFrame));
+        pending.reset();
+        if (!previewAllowed(consoleTarget())) return;
+        if (packet.isEmpty()) {
+            previewAge.invalidate();
+            preview->report(DesktopState::NativeUnavailable);
+            return;
+        }
+        if (preview->presentSignIn(packet)) previewAge.start();
+    }
     void requestLogin(Peer* peer, const Target& current, bool retry = false) {
         if (!peer || !peer->access.maySignIn() || peer->state() != QAbstractSocket::ConnectedState
             || owner || changed || stopping
             || (current.state != Console::Locked && current.state != Console::SignedOut)) return;
+        if (current.state == Console::Locked && !legacyGrant.pending
+            && !signInTarget(current, !current.sid.empty() && grant(current.sid) == bytes(config.desktopGrant))) return;
         if (retry && (retried || current != requested)) return;
-        if (!retry && lastSubmit.isValid() && !lastSubmit.hasExpired(30000)) { failed = true; return; }
+        if (!retry && !peer->nativeSignIn() && lastSubmit.isValid() && !lastSubmit.hasExpired(30000)) {
+            failed = true;
+            return;
+        }
         challenge = envelope.issue();
         if (challenge.isEmpty()) { failed = true; return; }
+        if (!retry) {
+            if (preview && preview != peer) preview->report(DesktopState::Manual);
+            clearPreview();
+            if (peer->nativeSignIn()) {
+                peer->report(DesktopState::Waiting);
+                preview = peer;
+            }
+        }
         requested = current;
         owner = peer;
         retried = retry;
@@ -124,6 +209,8 @@ class Service final : public QObject {
     }
     void finish(LoginOutcome outcome = LoginOutcome::Interrupted) {
         auto* recipient = std::exchange(owner, nullptr);
+        if (recipient && recipient == preview && outcome == LoginOutcome::Interrupted)
+            withdrawn = challenge;
         const auto result = challenge + static_cast<char>(outcome);
         envelope.clear();
         challenge.clear();
@@ -140,6 +227,7 @@ class Service final : public QObject {
     }
     void disconnectAll() {
         owner = nullptr;
+        clearPreview();
         finish();
         failed = false;
         const auto snapshot = peers;
@@ -230,8 +318,33 @@ class Service final : public QObject {
         }
         reply.error = ERROR_RETRY;
     }
+    Reply inspect(HANDLE pipe, const Request& request) const {
+        using ServiceStatus::Sync;
+        const auto version = QCoreApplication::applicationVersion();
+        const auto denied = ServiceStatus::describe(version, Sync::Denied);
+        if (awaitingUpdate || changed || stopping) return ServiceStatus::describe(version, Sync::Busy);
+        const auto caller = consoleTarget();
+        ULONG pid{};
+        // 终端是独立进程，不能占用已有 GUI 的绑定或重置连接、授权和限速状态。
+        LocalFrontend query;
+        if (!caller.isUnlockedConsole() || !localConsoleCaller(pipe)
+            || !GetNamedPipeClientProcessId(pipe, &pid) || !query.bind(pid, bytes(request.device), caller)
+            || consoleTarget() != caller || changed || stopping) return denied;
+        if (config.mode != Mode::AccessCode || !validSettings(config))
+            return ServiceStatus::describe(version, Sync::NotConfigured);
+        if (legacyGrant.pending || !permitted(caller)) return denied;
+        const auto sync = compareRecord(config, readConsoleRecord(caller));
+        if (sync == Sync::Denied || !query.active(caller) || consoleTarget() != caller || changed || stopping)
+            return denied;
+        const auto port = listener.isListening() ? listener.QTcpServer::serverPort() : quint16{};
+        return ServiceStatus::describe(version, sync, port);
+    }
     void manage(HANDLE pipe, const Request& request, Reply& reply) {
         if (stopping) return;
+        if (request.command == Command::Inspect) {
+            reply = inspect(pipe, request);
+            return;
+        }
         if (request.command == Command::Health) {
             const auto port = listener.isListening() ? listener.QTcpServer::serverPort() : quint16{};
             reply = ServiceHealth::describe(QCoreApplication::applicationVersion(), config.port, port);
@@ -271,6 +384,10 @@ class Service final : public QObject {
             }
             return;
         }
+        if (request.command == Command::Query && request.nonce == PreviewQuery && !nonce) {
+            offerPreview(pipe, reply);
+            return;
+        }
         if (!owner || !nonce || !verifiedLogonUI(pipe, requested.session)) return;
         if (coordinator.phase() == Phase::Submitted) {
             if (request.nonce != nonce || reported) return;
@@ -308,6 +425,10 @@ class Service final : public QObject {
     }
     void receive(Peer* peer, const QByteArray& data) {
         if (owner != peer || nonce) return;
+        pending.reset();
+        previewAge.invalidate();
+        if (peer == preview) peer->report(requested.state == Console::Locked
+            ? DesktopState::Unlocking : DesktopState::SigningIn);
         const auto current = consoleTarget();
         nonce = QRandomGenerator::system()->generate64();
         if (changed || stopping || current != requested || timeout.hasExpired(90000)
@@ -343,6 +464,20 @@ class Service final : public QObject {
             requestLogin(peer, consoleTarget());
         };
         peer->onEnvelope = [this, peer](const QByteArray& data) { receive(peer, data); };
+        peer->onCancel = [this, peer](const QByteArray& token) {
+            // 取消仅绑定本连接尚未提交的挑战。登录画面的只读授权仍有效。
+            if (owner != peer || nonce || !peer->nativeSignIn() || token.size() != 32 || token != challenge)
+                return;
+            finish();
+            failed = false;
+        };
+        peer->onRequest = [this, peer](const QByteArray& token) {
+            // 只有仍持有该登录会话的连接可请求一次全新挑战，绝不重用旧密钥。
+            if (owner || nonce || peer != preview || !peer->nativeSignIn()
+                || token.size() != 32 || token != withdrawn || target != requested
+                || consoleTarget() != target) return;
+            requestLogin(peer, target);
+        };
         peer->onInput = [this, peer](const QByteArray& packet) {
             if (streaming && !changed && !stopping && peer->desktopAllowed(frontend, target, permitted(target))
                 && consoleTarget() == target) agent.sendInput(packet);
@@ -355,6 +490,7 @@ class Service final : public QObject {
         };
         connect(peer, &QSslSocket::disconnected, this, [this, peer] {
             peer->unsubscribe();
+            if (peer == preview) clearPreview();
             if (peer == owner) { owner = nullptr; finish(); }
             peers.removeOne(peer);
             peer->deleteLater();
@@ -381,7 +517,12 @@ class Service final : public QObject {
             if (peer->isLocal() && (event || !peer->matchesDesktop(current) || !frontend.active(current)))
                 peer->abort();
         }
+        const bool enteredLogin = target != current && (current.state == Console::Locked
+            || current.state == Console::SignedOut);
         if (event || target != current) {
+            pending.reset();
+            previewAge.invalidate();
+            if (target != current && (!owner || requested != current)) clearPreview();
             agent.stop();
             streaming = false;
             firstFrame.invalidate();
@@ -404,18 +545,31 @@ class Service final : public QObject {
                 }
             }
         }
+        // 已连接后再次锁屏或注销，只展示手动登录。窗口取消不会在轮询时重复创建挑战。
+        if (enteredLogin && !owner && !preview) {
+            for (auto* peer : peers) {
+                if (!peer->nativeSignIn()) continue;
+                requestLogin(peer, current);
+                break;
+            }
+        }
         // 采集管道可以共享，但本机自连的权限不能传给外部连接。
         const auto viewers = peers;
         const auto remoteGrant = permitted(current);
         for (auto* peer : viewers) {
             if (!peer->access.mayView()) continue;
-            if (owner) peer->report(requested.state == Console::Locked ? DesktopState::Unlocking : DesktopState::SigningIn);
+            if (peer == preview && !nonce && (current.state == Console::Locked || current.state == Console::SignedOut)) {
+                if (!previewAllowed(current) || !previewAge.isValid() || previewAge.hasExpired(2200))
+                    peer->report(DesktopState::NativeUnavailable);
+            } else if (owner) peer->report(requested.state == Console::Locked ? DesktopState::Unlocking : DesktopState::SigningIn);
             else if (peer->desktopAllowed(frontend, current, remoteGrant)) {
                 if (streaming) continue;
                 if (!firstFrame.isValid()) firstFrame.start();
                 peer->report(firstFrame.hasExpired(5000) ? DesktopState::CaptureUnavailable
                                                         : DesktopState::CaptureStarting);
-            } else if (current.state == Console::Unlocked) peer->report(DesktopState::OtherUser);
+            } else if (current.state == Console::Unlocked || (current.state == Console::Locked
+                       && !legacyGrant.pending && grant(current.sid) != bytes(config.desktopGrant)))
+                peer->report(DesktopState::OtherUser);
             else if (current.state == Console::Unavailable) peer->report(DesktopState::SessionUnavailable);
             else peer->report(failed ? DesktopState::LoginFailed : DesktopState::Manual);
         }
@@ -434,6 +588,7 @@ class Service final : public QObject {
         const bool event = changed.exchange(false);
         if (event || !lastQuery.isValid() || lastQuery.hasExpired(250)) refresh(event);
         local.poll([this](HANDLE pipe, const Request& in, auto& out) { manage(pipe, in, out); });
+        pollPreview();
         const auto remoteGrant = permitted(target);
         const bool viewing = std::any_of(peers.cbegin(), peers.cend(),
             [this, remoteGrant](Peer* peer) { return peer->desktopAllowed(frontend, target, remoteGrant); });
@@ -469,6 +624,7 @@ class Service final : public QObject {
             return;
         }
         streaming = true;
+        firstFrame.invalidate();
         const auto viewers = peers;
         for (auto* peer : viewers)
             if (!changed && !stopping && peer->desktopAllowed(frontend, target, remoteGrant))

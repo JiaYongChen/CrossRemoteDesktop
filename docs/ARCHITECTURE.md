@@ -122,10 +122,19 @@ TcpClient 接收 → ProtocolSession 解码帧 → DecodePipeline → DecodeWork
 | 3 | 剪贴板及文件传输 | 可选 |
 | 4 | Windows 登录 | 可选 |
 | 5 | 编码偏好 | 可选 |
+| 6 | 原生登录预览与取消登录挑战（`NativeSignIn`） | 可选，依赖第 2、4 位 |
 
 每端在 `supported` 中声明支持的能力，在 `required` 中声明必要能力。两端均须将第 0、1 位列为必需，Windows 无人值守服务还要求第 2 位。支持集合的交集必须覆盖双方所有必需位。无法识别的必需位导致拒绝，可选功能只在交集内启用。能力协商不能授予操作权限，功能仍受仅查看模式、共享设置和桌面状态等条件限制。
 
 远程连接在协商成功后使用 `AUTHENTICATION_REQUEST` 和 `AUTHENTICATION_RESPONSE` 完成识别码双向验证。客户端核验 TLS 服务端身份及已有信任记录。Windows 登录凭据仅在完成认证、核验目标身份且需要登录时使用。已解锁的本机环回连接另有[后台身份核验](WINDOWS_LOCK_SCREEN.md)，不能凭地址或空盐值直接放行。
+
+### Windows 登录预览与取消
+
+RDCP 4 的 `NativeSignIn` 依赖 `DesktopState` 和 `WindowsLogin`。没有协商该能力时不发送预览状态或 `LOGIN_CANCEL`，已协商的 Windows 凭据登录仍可独立使用。沿用主程序、系统服务、会话 Agent 和凭据提供程序四个组件，工具栏不变。
+
+- 仅允许通过识别码认证、主动发起且获准登录的 Windows 远程连接查看预览。服务再次核验物理控制台，限无人登录或已授权的同一用户锁屏。后台重连、本机自连和其他用户的会话不能继承此权限。
+- 仅尝试获取系统允许 `LogonUI` 主窗口绘制的内容。可用时通过 `SCREEN_DATA` 发送只读预览，并以 `DESKTOP_STATE` 的 `NativeSignIn` 标记。不可用时以 `NativeUnavailable` 提示，不能沿用旧桌面帧。预览期间禁止向安全桌面注入键鼠，剪贴板和文件共享保持停用。具体限制见[只读登录预览](WINDOWS_LOCK_SCREEN.md#只读登录预览)。
+- `LOGIN_CANCEL`（`0x000B`）只携带本次 32 字节挑战，只能撤销本连接尚未提交的登录请求。取消后保持连接，已提交给 Windows 的登录不受影响。仅当用户点击手动登录时，控制端才通过 `LOGIN_REQUEST`（`0x000C`）引用已撤销的挑战。服务核验同一连接、会话与挑战后签发一次新挑战，必须由用户重新输入。登录凭据仍经原有 `LOGIN_ENVELOPE` 和凭据提供程序处理。保存的凭据仅在主动连接初次需要登录时，经 3 秒可取消倒计时提交一次。
 
 ### 消息类型
 

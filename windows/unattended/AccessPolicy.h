@@ -38,6 +38,13 @@ struct Target {
     }
 };
 
+// 签入画面只发给本次主动连接的授权方。不能沿用上一用户、后台重连或自连的授权。
+[[nodiscard]] inline bool signInTarget(const Target& current, bool sameUser) {
+    if (!current.session || current.session == UINT32_MAX) return false;
+    if (current.state == Console::SignedOut) return current.sid.empty();
+    return current.state == Console::Locked && sameUser && current.logonTime && !current.sid.empty();
+}
+
 // 一次请求只允许一个已认证连接向目标会话提交一次。
 class AutoLoginCoordinator {
 public:

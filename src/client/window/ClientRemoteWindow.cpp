@@ -112,8 +112,18 @@ void ClientRemoteWindow::restrictToViewing() {
 }
 
 void ClientRemoteWindow::setDesktopStatus(const QString& text) {
+    if (text.isEmpty()) {
+        if (m_status) {
+            m_status->hide();
+            m_status->clear();
+        }
+        return;
+    }
+    setLoginNotice({});
+    if (m_status && m_status->text() == text) return;
     if (!m_status) {
         m_status = new QLabel(this);
+        m_status->setObjectName(QStringLiteral("desktopStatus"));
         m_status->setAlignment(Qt::AlignCenter);
         m_status->setTextFormat(Qt::PlainText);
         m_status->setStyleSheet("background: #181818; color: #eeeeee; font-size: 16px;");
@@ -122,10 +132,39 @@ void ClientRemoteWindow::setDesktopStatus(const QString& text) {
     }
     m_status->setGeometry(rect());
     m_status->setText(text);
-    m_status->setVisible(!text.isEmpty());
+    m_status->show();
     m_status->raise();
     m_viewOnlyOverlay->raise();
     m_floatingToolbar->raise();
+}
+
+void ClientRemoteWindow::setLoginNotice(const QString& text) {
+    if (text.isEmpty()) {
+        m_loginNoticeTimer.stop();
+        if (m_loginNotice) {
+            m_loginNotice->hide();
+            m_loginNotice->clear();
+        }
+        return;
+    }
+    // 超时只隐藏，不清空文本，避免重复的状态通知延长显示或再次弹出。
+    if ((m_status && !m_status->isHidden()) || (m_loginNotice && m_loginNotice->text() == text)) return;
+    if (!m_loginNotice) {
+        m_loginNotice = new QLabel(this);
+        m_loginNotice->setObjectName(QStringLiteral("loginNotice"));
+        m_loginNotice->setTextFormat(Qt::PlainText);
+        m_loginNotice->setWordWrap(true);
+        m_loginNotice->setStyleSheet("background: rgba(0, 0, 0, 160); color: white;"
+                                    "border-radius: 6px; padding: 6px 10px; font-size: 13px;");
+        m_loginNotice->setAttribute(Qt::WA_TransparentForMouseEvents);
+        m_loginNoticeTimer.setSingleShot(true);
+        connect(&m_loginNoticeTimer, &QTimer::timeout, m_loginNotice, &QWidget::hide);
+    }
+    m_loginNotice->setText(text);
+    repositionLoginNotice();
+    m_loginNotice->show();
+    m_loginNotice->raise();
+    m_loginNoticeTimer.start(2500);
 }
 
 void ClientRemoteWindow::toggleViewOnly() {
@@ -265,9 +304,17 @@ void ClientRemoteWindow::repositionToolbar() {
     m_floatingToolbar->raise();  // Z 序保护：resize 后保持在 GL 视口之上
 }
 
+void ClientRemoteWindow::repositionLoginNotice() {
+    constexpr int margin = 12;
+    const int w = qMin(m_loginNotice->sizeHint().width(), width() - 2 * margin);
+    const int h = qMin(m_loginNotice->heightForWidth(w), height() / 4);
+    m_loginNotice->setGeometry(margin, height() - margin - h, w, h);
+}
+
 void ClientRemoteWindow::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
     if (m_status) m_status->setGeometry(rect());
+    if (m_loginNotice && !m_loginNotice->isHidden()) repositionLoginNotice();
 
     if (m_glViewport) {
         m_glViewport->setGeometry(rect());

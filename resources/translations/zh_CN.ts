@@ -662,23 +662,7 @@
 <context>
     <name>RemoteDesktopSession</name>
     <message>
-        <source>正在检查 Windows 会话…</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>正在登录 Windows…</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>正在解锁 Windows…</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>其他用户正在使用此电脑，无法接管桌面。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>需要手动登录 Windows 或重新发起连接。</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -687,10 +671,6 @@
     </message>
     <message>
         <source>Windows 已登录，正在等待画面…</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>Windows 已登录，暂时无法获取桌面画面。</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -727,6 +707,26 @@
     </message>
     <message>
         <source>记住识别码</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>暂时无法获取桌面画面。请检查显示输出、远程桌面会话或系统安全提示。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>已取消登录，连接已保留。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>正在等待 Windows 会话…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>正在等待被控机登录。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Windows 登录画面暂不可用，可能受到系统或显示输出限制。可通过登录框或在被控机上登录。</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
@@ -998,11 +998,179 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>命令行参数无效。请单独使用 --show-access-code 或 --help。</source>
+        <source>无法确定当前用户的本地数据目录。</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>无法确定当前用户的本地数据目录。</source>
+        <source>只读查询本机 Windows 服务状态、版本、监听端口及识别码同步状态，不显示识别码。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>命令行参数无效。查询选项须单独使用，请运行 --help 查看用法。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>运行中</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>已停止</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>正在启动</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>正在停止</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>已暂停</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>正在暂停</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>正在恢复</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>状态未知</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>权限不足</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>文件无版本信息</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法读取或确认服务文件</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无权访问服务管道</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>本机设备身份缺失或无法读取</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>服务不支持只读核验或返回了无效响应</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>服务暂不可用或服务身份核验失败</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>服务正在更新或用户会话发生变化</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>权限不足，请在已解锁的本机桌面使用服务认可的应用和用户账户</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>服务尚无有效的识别码配置</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>本机识别码尚未初始化或用户记录缺失</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法读取或解密本机识别码记录</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>服务未提供比对结果</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无权读取本机配置</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>旧配置已关闭远程访问保护</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>本机配置无法读取或已损坏</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>当前应用版本：%1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>未安装</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>权限不足，无法查询服务</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>服务管理器暂不可用</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>服务：已安装（%1）</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>已安装服务文件版本：%1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>运行中的服务版本：%1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>服务未提供可核验的版本信息</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>实际监听端口：%1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>实际监听端口：未监听</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法确定运行中的服务进程</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>服务未处于运行状态</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>服务：%1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>已同步</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>不一致</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法核验（%1）</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>识别码同步状态：%1</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
@@ -1100,14 +1268,6 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>Windows 用户名或密码错误，请重新输入 %1 的登录凭据。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>请输入 %1 的本地 Windows 用户名和密码（不支持 PIN）。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>Windows 用户名</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1128,10 +1288,6 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>Windows 登录失败，请重新连接。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>Windows 账户已锁定，已停止登录。</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1145,6 +1301,38 @@
     </message>
     <message>
         <source>Windows 登录未完成，请重新连接。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>原生画面只读，取消后保持连接。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>取消后保持连接。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>%1 秒后自动登录 Windows</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>用户名或密码错误，请重试。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>本地账户</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>不支持 PIN</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Windows 登录未完成。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>手动登录 Windows</source>
         <translation type="unfinished"></translation>
     </message>
 </context>

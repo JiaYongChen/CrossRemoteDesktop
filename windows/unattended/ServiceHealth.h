@@ -29,16 +29,20 @@ inline constexpr std::uint64_t Signature = 0x5544483100000000ULL | ProtocolVersi
     return reply;
 }
 
-[[nodiscard]] inline QString version(const Reply& reply) {
-    // 端口暂不可用时仍应识别较新的服务版本，避免误判为旧版并降级。
-    if (reply.nonce != Signature || (reply.error != ERROR_SUCCESS && reply.error != ERROR_NOT_READY))
-        return {};
+[[nodiscard]] inline QString parseVersionField(const Reply& reply) {
     const auto begin = std::begin(reply.server);
     const auto end = std::end(reply.server);
     const auto nul = std::find(begin, end, BYTE{});
     if (nul == end || !std::all_of(nul, end, [](BYTE byte) { return byte == 0; })) return {};
     const auto text = QString::fromLatin1(reinterpret_cast<const char*>(begin), nul - begin);
     return AppVersion::parse(text) ? text : QString{};
+}
+
+[[nodiscard]] inline QString version(const Reply& reply) {
+    // 端口暂不可用时仍应识别较新的服务版本，避免误判为旧版并降级。
+    if (reply.nonce != Signature || (reply.error != ERROR_SUCCESS && reply.error != ERROR_NOT_READY))
+        return {};
+    return parseVersionField(reply);
 }
 
 [[nodiscard]] inline Reply query() {

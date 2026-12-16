@@ -25,7 +25,8 @@ inline constexpr DWORD ProtocolVersion = 2;
 // 保持既有管道编号。废弃的配置和设备审批指令不再接受。
 enum class Command : DWORD {
     Poll = 2, Query = 5, Redeem, Failed, Succeeded, LocalSession, LocalCertificate,
-    SyncAccess = 11, Health = 13, Attach, InvalidCredentials, AccountLocked, AccountDisabled
+    SyncAccess = 11, Health = 13, Attach, InvalidCredentials, AccountLocked, AccountDisabled,
+    Inspect = 18 // 只读，不建立或替换前端绑定
 };
 enum class Mode : DWORD { None, AccessCode = 3, Pending };
 
@@ -131,7 +132,8 @@ inline bool transfer(HANDLE h, bool write, void* buffer, DWORD size, DWORD timeo
 }
 
 template<typename Response>
-inline bool exchange(Request& request, Response& reply, DWORD timeout = 500) {
+inline bool exchange(Request& request, Response& reply, DWORD timeout = 500, DWORD expectedPid = 0,
+                     bool* accessDenied = nullptr) {
     static_assert(std::is_same_v<Response, Reply> || std::is_same_v<Response, CertificateReply>);
     if ((request.command == Command::LocalCertificate) != std::is_same_v<Response, CertificateReply>)
         return false;
@@ -143,9 +145,15 @@ inline bool exchange(Request& request, Response& reply, DWORD timeout = 500) {
     if (!pipe && GetLastError() == ERROR_PIPE_BUSY && WaitNamedPipeW(Channel, 100))
         pipe.reset(connect());
     DWORD pid{};
-    if (!pipe || !GetNamedPipeServerProcessId(pipe.value, &pid) || !isService(pid)) return false;
+    if (!pipe) {
+        if (accessDenied) *accessDenied = GetLastError() == ERROR_ACCESS_DENIED;
+        return false;
+    }
+    if (!GetNamedPipeServerProcessId(pipe.value, &pid)
+        || (expectedPid && pid != expectedPid) || !isService(pid)) return false;
     return transfer(pipe.value, true, &request, sizeof(request), timeout)
-        && transfer(pipe.value, false, &reply, sizeof(reply), timeout);
+        && transfer(pipe.value, false, &reply, sizeof(reply), timeout)
+        && (!expectedPid || isService(expectedPid));
 }
 
 inline std::wstring tokenSid(HANDLE token) {

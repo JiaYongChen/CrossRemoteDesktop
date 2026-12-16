@@ -132,6 +132,57 @@ private slots:
         QTest::newRow("shared-texture") << true;
     }
 
+    void testDesktopChangeRejectsLateFrame_data() { testRepaintWithoutNewFrame_data(); }
+
+    void testDesktopChangeRejectsLateFrame()
+    {
+        QFETCH(bool, workerUpload);
+        if (QApplication::platformName() == QStringLiteral("offscreen")
+            || QApplication::platformName() == QStringLiteral("minimal"))
+            QSKIP("当前 Qt 平台插件不支持 QOpenGLWidget");
+        TripleBuffer<FrameSlot> frames;
+        TestViewport vp;
+        vp.setAttribute(Qt::WA_DontShowOnScreen);
+        vp.resize(128, 128);
+        vp.show();
+        QTRY_VERIFY(vp.isValid());
+        vp.attachFrameBuffer(&frames);
+        auto* target = vp.decodeTarget();
+        QVERIFY(target && target->ensureWorkerContext());
+        const QPoint center(64, 64);
+        const auto publish = [&](quint64 generation, Qt::GlobalColor color) {
+            FrameSlot* slot = nullptr;
+            const int index = frames.acquireWrite(slot);
+            QImage image(64, 32, QImage::Format_RGB888);
+            image.fill(color);
+            slot->generation = generation;
+            slot->remoteSize = image.size();
+            if (workerUpload) {
+                QVERIFY(target->workerContext()->makeCurrent(target->offscreenSurface()));
+                slot->uploadFence = target->uploadPixels(image.constBits(), 64, 32);
+                slot->textureIndex = target->uploadedTextureIndex();
+                target->workerContext()->doneCurrent();
+                QVERIFY(slot->uploadFence);
+            } else {
+                slot->image = image;
+            }
+            frames.commitWrite(index);
+        };
+        publish(0, Qt::red);
+        QCOMPARE(vp.paintOverColor(Qt::green, center), QColor(Qt::red));
+        publish(0, Qt::magenta);
+        vp.invalidateFrames(1);
+        QCOMPARE(vp.paintOverColor(Qt::green, center), QColor(Qt::black));
+        QCOMPARE(vp.mapToRemote(center), center);
+        publish(0, Qt::yellow); // 切换之前已开始、切换之后才完成的帧
+        QCOMPARE(vp.paintOverColor(Qt::red, center), QColor(Qt::black));
+        vp.forceRepaint();
+        QCOMPARE(vp.paintOverColor(Qt::red, center), QColor(Qt::black));
+        publish(1, Qt::cyan);
+        QCOMPARE(vp.paintOverColor(Qt::green, center), QColor(Qt::cyan));
+        QCOMPARE(vp.mapToRemote(center), QPoint(32, 16));
+    }
+
     void testRepaintWithoutNewFrame()
     {
         QFETCH(bool, workerUpload);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QtCore/QString>
+#include <QtCore/QTimer>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QWidget>
 
@@ -38,6 +39,8 @@ public:
     void setViewOnly(bool enabled);
     void restrictToViewing();
     void setDesktopStatus(const QString& text);
+    /// 同一登录流程只短暂显示一次相同提示，传入空串以结束该流程。
+    void setLoginNotice(const QString& text);
 
     /// 运行时切换仅查看模式（供全屏工具栏调用）
     void toggleViewOnly();
@@ -77,6 +80,7 @@ private:
     void configureWindow();
     void setupUI();
     void repositionToolbar();
+    void repositionLoginNotice();
 
     ProtocolSession* m_protocolSession;
     bool m_isClosing;
@@ -96,6 +100,8 @@ private:
     // View-only overlay (icon + text container)
     QWidget* m_viewOnlyOverlay = nullptr;
     QLabel* m_status = nullptr;
+    QLabel* m_loginNotice = nullptr;
+    QTimer m_loginNoticeTimer;
     bool m_restricted = false;
 
     // GL texture viewport — sole render surface, fills entire widget

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QtCore/QObject>
+#include <QtCore/QPointer>
 #include <QtCore/QSize>
 #include <QtCore/QString>
 
@@ -40,6 +41,9 @@ public:
     /// 帧入队（线程安全，由 ProtocolSession 同线程直接调用）
     bool enqueueFrame(ScreenData data, const QSize& remoteSize);
 
+    /// GUI 线程调用。切换桌面时立即丢弃旧画面，不必等待正在解码的帧。
+    void invalidateFrames();
+
     /// GL 就绪通知（在 start() 之前从 Main 线程调用）。
     /// worker GL 上下文由 GpuDecodeTarget 在解码线程内自建，无需传入上下文指针
     void notifyGLReady();
@@ -55,11 +59,12 @@ signals:
 private:
     QString                  m_connectionId;
     TripleBuffer<FrameSlot>  m_frameBuffer;   ///< 管线自有帧缓冲
+    quint64                  m_generation = 0;
     DecodeWorker*            m_worker = nullptr;
     bool                     m_running = false;
     bool                     m_stopping = false;  ///< 重入守卫：processEvents 泵事件期间防二次进入
 
     bool               m_glReady = false;  ///< GL 是否已就绪（glContextReady 已触发）
     GpuDecodeTarget*   m_decodeTarget = nullptr;
-    GLTextureViewport* m_glViewportForUpload = nullptr;
+    QPointer<GLTextureViewport> m_glViewportForUpload;
 };

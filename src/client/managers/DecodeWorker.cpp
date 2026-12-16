@@ -39,6 +39,7 @@ bool DecodeWorker::enqueueFrame(ScreenData screenData, const QSize& remoteSize) 
         return false;
     }
     DecodeTask task;
+    task.generation = m_generation.load();
     task.screenData = std::move(screenData);
     task.remoteSize = remoteSize;
     task.enqueueTs = std::chrono::steady_clock::now();  // 诊断：入队时刻
@@ -47,6 +48,11 @@ bool DecodeWorker::enqueueFrame(ScreenData screenData, const QSize& remoteSize) 
         qCDebug(lcClient) << "DecodeQueue drained:" << dropped << "old frames dropped";
     }
     return true;
+}
+
+void DecodeWorker::invalidateFrames(quint64 generation) {
+    m_generation.store(generation);
+    m_queue.clear();
 }
 
 void DecodeWorker::setFrameBuffer(TripleBuffer<FrameSlot>* buffer) {
@@ -143,6 +149,7 @@ bool DecodeWorker::processOneFrame() {
     if (!m_queue.tryDequeue(task)) {
         return false;  // 队列为空
     }
+    if (task.generation != m_generation.load()) return true;
 
     using namespace std::chrono;
     const auto dequeueTs = steady_clock::now();
@@ -193,6 +200,11 @@ bool DecodeWorker::processOneFrame() {
         }
     }
 
+    if (task.generation != m_generation.load()) {
+        if (fence && QOpenGLContext::currentContext())
+            QOpenGLContext::currentContext()->extraFunctions()->glDeleteSync(fence);
+        return true;
+    }
     if (!decoded) {
         reportDecodeFailure(QStringLiteral("JPEG 解码失败"));
         return true;
@@ -224,15 +236,14 @@ bool DecodeWorker::processOneFrame() {
         slot->uploadFence = nullptr;
     }
 
+    slot->generation = task.generation;
     slot->remoteSize = remoteSize;
     slot->arrivalTs = steady_clock::now();
 
     // 4. GPU 上传结果（fence 已由解码器内部通过 target 生成）
-    if (fence) {
-        slot->uploadFence = fence;
-    } else if (!fallbackImage.isNull()) {
-        slot->image = fallbackImage;
-    }
+    slot->textureIndex = fence && m_decodeTarget ? m_decodeTarget->uploadedTextureIndex() : -1;
+    slot->uploadFence = fence;
+    slot->image = fence ? QImage{} : std::move(fallbackImage);
 
     // 5. 提交到 TripleBuffer
     m_frameBuffer->commitWrite(idx);

@@ -19,10 +19,11 @@ inline constexpr quint32 DesktopState = 1u << 2;
 inline constexpr quint32 Clipboard = 1u << 3; // 包括剪贴板文件和分块传输
 inline constexpr quint32 WindowsLogin = 1u << 4;
 inline constexpr quint32 EncodePrefs = 1u << 5;
+inline constexpr quint32 NativeSignIn = 1u << 6; // 只读系统登录窗口及撤销当前登录挑战
 inline constexpr quint32 Required = MutualProof | AccessIntent;
 inline constexpr quint32 ClientCapabilities = Required | DesktopState | Clipboard | EncodePrefs
 #ifdef Q_OS_WIN
-    | WindowsLogin
+    | WindowsLogin | NativeSignIn
 #endif
     ;
 
@@ -37,7 +38,7 @@ struct Offer {
 }
 
 [[nodiscard]] constexpr Offer serviceOffer() {
-    return {Version, Required | DesktopState | Clipboard | WindowsLogin, Required | DesktopState};
+    return {Version, Required | DesktopState | Clipboard | WindowsLogin | NativeSignIn, Required | DesktopState};
 }
 
 enum class Status : quint8 {
@@ -64,6 +65,10 @@ enum class Status : quint8 {
     if ((common & required) != required || (peer.required & Required) != Required
         || (local.required & Required) != Required) return Status::MissingCapability;
     negotiated = common;
+    if ((common & (WindowsLogin | DesktopState)) != (WindowsLogin | DesktopState)) {
+        negotiated &= ~NativeSignIn;
+        if (required & NativeSignIn) { negotiated = 0; return Status::MissingCapability; }
+    }
     return Status::Ok;
 }
 

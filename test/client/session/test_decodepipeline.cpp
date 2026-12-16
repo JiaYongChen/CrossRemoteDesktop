@@ -18,9 +18,36 @@ class DecodePipelineRestartTest : public QObject {
     Q_OBJECT
 private slots:
     void startStopStartCycleRestartsPipeline();
+    void desktopChangeDiscardsQueuedFrames();
     void decodedJpegReachesViewport_data();
     void decodedJpegReachesViewport();
 };
+
+void DecodePipelineRestartTest::desktopChangeDiscardsQueuedFrames() {
+    DecodePipeline pipeline(QStringLiteral("generation-test"));
+    pipeline.start();
+    QImage image(32, 16, QImage::Format_RGB888);
+    image.fill(Qt::cyan);
+    ScreenData data;
+    QBuffer buffer(&data.imageData);
+    QVERIFY(buffer.open(QIODevice::WriteOnly));
+    QVERIFY(image.save(&buffer, "JPEG"));
+    data.width = 32;
+    data.height = 16;
+    data.dataSize = static_cast<quint32>(data.imageData.size());
+    QVERIFY(pipeline.enqueueFrame(data, image.size()));
+    pipeline.invalidateFrames();
+    QVERIFY(pipeline.isRunning());
+    QVERIFY(pipeline.enqueueFrame(data, image.size()));
+    FrameSlot* slot = nullptr;
+    const auto received = [&] {
+        pipeline.frameBuffer()->getReadSlot(slot);
+        return slot && slot->generation == 1 && !slot->image.isNull();
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(received(), 3000);
+    QCOMPARE(slot->remoteSize, image.size());
+    pipeline.stop();
+}
 
 void DecodePipelineRestartTest::decodedJpegReachesViewport_data() {
     QTest::addColumn<bool>("workerUpload");

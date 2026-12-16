@@ -13,42 +13,33 @@ public:
         m_slots[2] = std::make_unique<T>();
     }
 
+    // 单生产者和单消费者各持一槽，与中间槽原子交换所有权。避免在读取
+    // 最新槽位与占用它之间被覆写，导致旧桌面像素与新帧标记混用。
     int acquireWrite(T*& out) {
-        for (int i = 0; i < 3; ++i) {
-            int candidate = (m_lastWrite + 1 + i) % 3;
-            if (candidate != m_readSlot.load(std::memory_order_acquire)) {
-                m_lastWrite = candidate;
-                out = m_slots[candidate].get();
-                return candidate;
-            }
-        }
-        int candidate = (m_readSlot.load(std::memory_order_acquire) + 1) % 3;
-        m_lastWrite = candidate;
-        out = m_slots[candidate].get();
-        return candidate;
+        out = m_slots[m_writeSlot].get();
+        return m_writeSlot;
     }
 
     void commitWrite(int slot) {
-        m_readySlot.store(slot, std::memory_order_release);
+        m_writeSlot = m_middle.exchange(slot | Published, std::memory_order_acq_rel) & ~Published;
     }
 
     int getReadSlot(T*& out) {
-        const int ready = m_readySlot.load(std::memory_order_acquire);
-        if (ready < 0 || ready == m_readSlot.load(std::memory_order_relaxed)) {
-            return -1;
-        }
-        m_readSlot.store(ready, std::memory_order_release);
-        out = m_slots[ready].get();
-        return ready;
+        if (!(m_middle.load(std::memory_order_acquire) & Published)) return -1;
+        m_readSlot = m_middle.exchange(m_readSlot, std::memory_order_acq_rel) & ~Published;
+        out = m_slots[m_readSlot].get();
+        return m_readSlot;
     }
 
     int peekReady() const {
-        return m_readySlot.load(std::memory_order_acquire);
+        const int middle = m_middle.load(std::memory_order_acquire);
+        return (middle & Published) ? (middle & ~Published) : -1;
     }
 
 private:
     std::array<std::unique_ptr<T>, 3> m_slots;
-    std::atomic<int> m_readSlot{-1};
-    std::atomic<int> m_readySlot{-1};
-    int m_lastWrite = -1;
+    static constexpr int Published = 4;
+    std::atomic<int> m_middle{1};
+    int m_writeSlot = 0;
+    int m_readSlot = 2;
 };

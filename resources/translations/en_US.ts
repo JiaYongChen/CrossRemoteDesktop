@@ -667,24 +667,8 @@ Remote app %1, RDCP %2</translation>
 <context>
     <name>RemoteDesktopSession</name>
     <message>
-        <source>正在检查 Windows 会话…</source>
-        <translation>Checking the Windows session…</translation>
-    </message>
-    <message>
-        <source>正在登录 Windows…</source>
-        <translation>Signing in to Windows…</translation>
-    </message>
-    <message>
-        <source>正在解锁 Windows…</source>
-        <translation>Unlocking Windows…</translation>
-    </message>
-    <message>
         <source>其他用户正在使用此电脑，无法接管桌面。</source>
         <translation>Another user is using this computer. Their desktop is unavailable.</translation>
-    </message>
-    <message>
-        <source>需要手动登录 Windows 或重新发起连接。</source>
-        <translation>Sign in to Windows manually or start a new connection.</translation>
     </message>
     <message>
         <source>控制台会话不可用，请检查远程桌面连接。</source>
@@ -693,10 +677,6 @@ Remote app %1, RDCP %2</translation>
     <message>
         <source>Windows 已登录，正在等待画面…</source>
         <translation>Signed in to Windows. Waiting for the desktop…</translation>
-    </message>
-    <message>
-        <source>Windows 已登录，暂时无法获取桌面画面。</source>
-        <translation>Signed in to Windows. The desktop image is temporarily unavailable.</translation>
     </message>
     <message>
         <source>认证失败</source>
@@ -733,6 +713,26 @@ Remote app %1, RDCP %2</translation>
     <message>
         <source>记住识别码</source>
         <translation>Remember access code</translation>
+    </message>
+    <message>
+        <source>暂时无法获取桌面画面。请检查显示输出、远程桌面会话或系统安全提示。</source>
+        <translation>The desktop is temporarily unavailable. Check the display output, Remote Desktop session, or system security prompts.</translation>
+    </message>
+    <message>
+        <source>已取消登录，连接已保留。</source>
+        <translation>Sign-in canceled. You are still connected.</translation>
+    </message>
+    <message>
+        <source>正在等待 Windows 会话…</source>
+        <translation>Waiting for the Windows session…</translation>
+    </message>
+    <message>
+        <source>正在等待被控机登录。</source>
+        <translation>Waiting for someone to sign in on the remote PC.</translation>
+    </message>
+    <message>
+        <source>Windows 登录画面暂不可用，可能受到系统或显示输出限制。可通过登录框或在被控机上登录。</source>
+        <translation>The Windows sign-in screen is unavailable. System policy or display output may prevent sharing. Use the sign-in dialog or sign in on the remote PC.</translation>
     </message>
 </context>
 <context>
@@ -1000,15 +1000,183 @@ Remote app %1, RDCP %2</translation>
     </message>
     <message>
         <source>仅显示当前用户的本机识别码并退出。请单独使用，注意保护终端输出。</source>
-        <translation>Print the current user's local access code and exit. Use this option alone and keep the output private.</translation>
-    </message>
-    <message>
-        <source>命令行参数无效。请单独使用 --show-access-code 或 --help。</source>
-        <translation>Invalid arguments. Use --show-access-code or --help on its own.</translation>
+        <translation>Print the current user&apos;s local access code and exit. Use this option alone and keep the output private.</translation>
     </message>
     <message>
         <source>无法确定当前用户的本地数据目录。</source>
-        <translation>Cannot determine the current user's local data directory.</translation>
+        <translation>Cannot determine the current user&apos;s local data directory.</translation>
+    </message>
+    <message>
+        <source>只读查询本机 Windows 服务状态、版本、监听端口及识别码同步状态，不显示识别码。</source>
+        <translation>Query the local Windows service, versions, listening port and access code sync status without displaying the code.</translation>
+    </message>
+    <message>
+        <source>命令行参数无效。查询选项须单独使用，请运行 --help 查看用法。</source>
+        <translation>Invalid arguments. Use each query option on its own. Run --help for usage.</translation>
+    </message>
+    <message>
+        <source>运行中</source>
+        <translation>Running</translation>
+    </message>
+    <message>
+        <source>已停止</source>
+        <translation>Stopped</translation>
+    </message>
+    <message>
+        <source>正在启动</source>
+        <translation>Starting</translation>
+    </message>
+    <message>
+        <source>正在停止</source>
+        <translation>Stopping</translation>
+    </message>
+    <message>
+        <source>已暂停</source>
+        <translation>Paused</translation>
+    </message>
+    <message>
+        <source>正在暂停</source>
+        <translation>Pausing</translation>
+    </message>
+    <message>
+        <source>正在恢复</source>
+        <translation>Resuming</translation>
+    </message>
+    <message>
+        <source>状态未知</source>
+        <translation>Unknown state</translation>
+    </message>
+    <message>
+        <source>权限不足</source>
+        <translation>Permission denied</translation>
+    </message>
+    <message>
+        <source>文件无版本信息</source>
+        <translation>No file version information</translation>
+    </message>
+    <message>
+        <source>无法读取或确认服务文件</source>
+        <translation>Cannot read or verify the service file</translation>
+    </message>
+    <message>
+        <source>无权访问服务管道</source>
+        <translation>Access to the service pipe was denied</translation>
+    </message>
+    <message>
+        <source>本机设备身份缺失或无法读取</source>
+        <translation>The local device identity is missing or unreadable</translation>
+    </message>
+    <message>
+        <source>服务不支持只读核验或返回了无效响应</source>
+        <translation>The service does not support read-only verification or returned an invalid response</translation>
+    </message>
+    <message>
+        <source>服务暂不可用或服务身份核验失败</source>
+        <translation>The service is temporarily unavailable or its identity could not be verified</translation>
+    </message>
+    <message>
+        <source>服务正在更新或用户会话发生变化</source>
+        <translation>The service is updating or the user session has changed</translation>
+    </message>
+    <message>
+        <source>权限不足，请在已解锁的本机桌面使用服务认可的应用和用户账户</source>
+        <translation>Access denied. Use an approved application and user account on the unlocked local desktop</translation>
+    </message>
+    <message>
+        <source>服务尚无有效的识别码配置</source>
+        <translation>The service has no valid access code configured</translation>
+    </message>
+    <message>
+        <source>本机识别码尚未初始化或用户记录缺失</source>
+        <translation>The local access code is uninitialized or the user record is missing</translation>
+    </message>
+    <message>
+        <source>无法读取或解密本机识别码记录</source>
+        <translation>Cannot read or decrypt the local access code record</translation>
+    </message>
+    <message>
+        <source>服务未提供比对结果</source>
+        <translation>The service did not provide a comparison result</translation>
+    </message>
+    <message>
+        <source>无权读取本机配置</source>
+        <translation>Permission denied when reading the local configuration</translation>
+    </message>
+    <message>
+        <source>旧配置已关闭远程访问保护</source>
+        <translation>Remote access protection was disabled in the previous configuration</translation>
+    </message>
+    <message>
+        <source>本机配置无法读取或已损坏</source>
+        <translation>The local configuration is unreadable or damaged</translation>
+    </message>
+    <message>
+        <source>当前应用版本：%1</source>
+        <translation>Current application version: %1</translation>
+    </message>
+    <message>
+        <source>未安装</source>
+        <translation>Not installed</translation>
+    </message>
+    <message>
+        <source>权限不足，无法查询服务</source>
+        <translation>Permission denied when querying the service</translation>
+    </message>
+    <message>
+        <source>服务管理器暂不可用</source>
+        <translation>Service Control Manager is temporarily unavailable</translation>
+    </message>
+    <message>
+        <source>服务：已安装（%1）</source>
+        <translation>Service: Installed (%1)</translation>
+    </message>
+    <message>
+        <source>已安装服务文件版本：%1</source>
+        <translation>Installed service file version: %1</translation>
+    </message>
+    <message>
+        <source>运行中的服务版本：%1</source>
+        <translation>Running service version: %1</translation>
+    </message>
+    <message>
+        <source>服务未提供可核验的版本信息</source>
+        <translation>No verifiable version information from the service</translation>
+    </message>
+    <message>
+        <source>实际监听端口：%1</source>
+        <translation>Listening port: %1</translation>
+    </message>
+    <message>
+        <source>实际监听端口：未监听</source>
+        <translation>Listening port: Not listening</translation>
+    </message>
+    <message>
+        <source>无法确定运行中的服务进程</source>
+        <translation>Cannot identify the running service process</translation>
+    </message>
+    <message>
+        <source>服务未处于运行状态</source>
+        <translation>The service is not running</translation>
+    </message>
+    <message>
+        <source>服务：%1</source>
+        <translation>Service: %1</translation>
+    </message>
+    <message>
+        <source>已同步</source>
+        <translation>In sync</translation>
+    </message>
+    <message>
+        <source>不一致</source>
+        <translation>Mismatch</translation>
+    </message>
+    <message>
+        <source>无法核验（%1）</source>
+        <translation>Unable to verify (%1)</translation>
+    </message>
+    <message>
+        <source>识别码同步状态：%1</source>
+        <translation>Access code sync status: %1</translation>
     </message>
 </context>
 <context>
@@ -1105,14 +1273,6 @@ Remote app %1, RDCP %2</translation>
         <translation>The server’s identity has changed. Windows sign-in was canceled.</translation>
     </message>
     <message>
-        <source>Windows 用户名或密码错误，请重新输入 %1 的登录凭据。</source>
-        <translation>Incorrect Windows username or password. Enter your credentials for %1 again.</translation>
-    </message>
-    <message>
-        <source>请输入 %1 的本地 Windows 用户名和密码（不支持 PIN）。</source>
-        <translation>Enter the local Windows username and password for %1. PINs are not supported.</translation>
-    </message>
-    <message>
         <source>Windows 用户名</source>
         <translation>Windows username</translation>
     </message>
@@ -1133,10 +1293,6 @@ Remote app %1, RDCP %2</translation>
         <translation>Cancel</translation>
     </message>
     <message>
-        <source>Windows 登录失败，请重新连接。</source>
-        <translation>Windows sign-in failed. Please reconnect.</translation>
-    </message>
-    <message>
         <source>Windows 账户已锁定，已停止登录。</source>
         <translation>The Windows account is locked. Sign-in has stopped.</translation>
     </message>
@@ -1151,6 +1307,38 @@ Remote app %1, RDCP %2</translation>
     <message>
         <source>Windows 登录未完成，请重新连接。</source>
         <translation>Windows sign-in did not finish. Please reconnect.</translation>
+    </message>
+    <message>
+        <source>原生画面只读，取消后保持连接。</source>
+        <translation>The Windows sign-in screen is read-only. Canceling keeps you connected.</translation>
+    </message>
+    <message>
+        <source>取消后保持连接。</source>
+        <translation>Canceling keeps you connected.</translation>
+    </message>
+    <message>
+        <source>%1 秒后自动登录 Windows</source>
+        <translation>Signing in to Windows in %1 seconds</translation>
+    </message>
+    <message>
+        <source>用户名或密码错误，请重试。</source>
+        <translation>Incorrect username or password. Try again.</translation>
+    </message>
+    <message>
+        <source>本地账户</source>
+        <translation>Local account</translation>
+    </message>
+    <message>
+        <source>不支持 PIN</source>
+        <translation>PINs are not supported</translation>
+    </message>
+    <message>
+        <source>Windows 登录未完成。</source>
+        <translation>Windows sign-in did not complete.</translation>
+    </message>
+    <message>
+        <source>手动登录 Windows</source>
+        <translation>Sign in to Windows manually</translation>
     </message>
 </context>
 </TS>

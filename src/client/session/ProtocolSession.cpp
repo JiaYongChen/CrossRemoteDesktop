@@ -17,6 +17,12 @@ ProtocolSession::ProtocolSession(ConnectionManager* connectionManager,
 }
 
 void ProtocolSession::setupConnections() {
+    if (m_pipeline) {
+        // 自动重连路径只发 reconnecting，手动重试可能不经过 disconnected。
+        connect(m_connectionManager, &ConnectionManager::connecting, m_pipeline, &DecodePipeline::invalidateFrames);
+        connect(m_connectionManager, &ConnectionManager::reconnecting, m_pipeline, &DecodePipeline::invalidateFrames);
+        connect(m_connectionManager, &ConnectionManager::disconnected, m_pipeline, &DecodePipeline::invalidateFrames);
+    }
     connect(m_connectionManager, &ConnectionManager::errorOccurred,
         this, &ProtocolSession::sessionError);
     connect(m_connectionManager, &ConnectionManager::messageReceived,
@@ -52,7 +58,8 @@ void ProtocolSession::onMessageReceived(MessageType type, const QByteArray& data
     switch (type) {
         case MessageType::DESKTOP_STATE:
             if (m_connectionManager && m_connectionManager->isAuthenticated() && data.size() == 2
-                && quint8(data[0]) <= quint8(DesktopState::CaptureStarting) && quint8(data[1]) <= 1)
+                && quint8(data[0]) <= quint8(m_connectionManager->nativeSignIn()
+                    ? DesktopState::NativeUnavailable : DesktopState::CaptureStarting) && quint8(data[1]) <= 1)
                 emit desktopStateChanged(static_cast<DesktopState>(quint8(data[0])), data[1] != 0);
             break;
         case MessageType::SCREEN_DATA:

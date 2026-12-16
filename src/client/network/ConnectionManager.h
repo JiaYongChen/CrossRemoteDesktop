@@ -48,6 +48,9 @@ public:
 
     // 状态查询
     virtual bool isConnected() const;
+    [[nodiscard]] bool nativeSignIn() const {
+        return m_authenticated && m_manualConnection && m_unattended && !m_self && (m_negotiated & Rdcp::NativeSignIn);
+    }
     [[nodiscard]] bool isUnattended() const { return m_unattended; }
 #ifdef Q_OS_WIN
     [[nodiscard]] QByteArray deviceDigest() const;
@@ -167,6 +170,7 @@ private:
     /// 不持久化——不会被 onTcpError/onConnectionTimeout 读取或修改。
     bool m_userInitiatedDisconnect = false;
     bool m_viewOnly = false;
+    bool m_systemSignIn = false;
     bool m_clipboardEnabled = false;
     bool m_clipboardActive = false;
     bool m_desktopAllowsClipboard = false;

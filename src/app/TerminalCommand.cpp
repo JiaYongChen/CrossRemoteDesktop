@@ -12,9 +12,13 @@
 #endif
 
 #include "common/config/LocalAccessCode.h"
+#ifdef Q_OS_WIN
+#include "TerminalServiceStatus.h"
+#endif
 
 namespace TerminalCommand {
 namespace {
+constexpr auto ServiceStatus = QLatin1StringView("--service-status");
 constexpr auto ShowCode = QLatin1StringView("--show-access-code");
 
 bool helpOption(QLatin1StringView arg)
@@ -98,7 +102,8 @@ bool requested(int argc, char* argv[])
 {
     for (int i = 1; i < argc; ++i) {
         const QLatin1StringView arg(argv[i]);
-        if (arg.startsWith(ShowCode) || helpOption(arg) || versionOption(arg)) return true;
+        if (arg.startsWith(ShowCode) || arg.startsWith(ServiceStatus)
+            || helpOption(arg) || versionOption(arg)) return true;
     }
     return false;
 }
@@ -110,6 +115,10 @@ void addOptions(QCommandLineParser& parser)
     parser.addVersionOption();
     parser.addOption(QCommandLineOption({QStringLiteral("c"), QStringLiteral("connect")},
         QCoreApplication::translate("TerminalCommand", "自动连接到指定的主机"), QStringLiteral("host:port")));
+#ifdef Q_OS_WIN
+    parser.addOption(QCommandLineOption(QString(ServiceStatus.sliced(2)),
+        QCoreApplication::translate("TerminalCommand", "只读查询本机 Windows 服务状态、版本、监听端口及识别码同步状态，不显示识别码。")));
+#endif
     parser.addOption(QCommandLineOption(QString(ShowCode.sliced(2)),
         QCoreApplication::translate("TerminalCommand", "仅显示当前用户的本机识别码并退出。请单独使用，注意保护终端输出。")));
 }
@@ -135,8 +144,16 @@ int run(int argc, char* argv[], const QString& configPath, const QString& codePa
         return writeLine(help) ? 0 : 7;
     }
     if (versionOption(arg)) return writeLine(app.applicationName() + ' ' + app.applicationVersion()) ? 0 : 7;
+#ifdef Q_OS_WIN
+    if (arg == ServiceStatus) {
+        QString output;
+        const auto status = serviceStatus(configPath.isEmpty() ? app.applicationDirPath() + "/config.json" : configPath,
+                                          output);
+        return writeLine(output) ? status : 7;
+    }
+#endif
     if (arg != ShowCode)
-        return fail(1, QCoreApplication::translate("TerminalCommand", "命令行参数无效。请单独使用 --show-access-code 或 --help。"));
+        return fail(1, QCoreApplication::translate("TerminalCommand", "命令行参数无效。查询选项须单独使用，请运行 --help 查看用法。"));
 
     if (!configPath.isEmpty()) return showCode(configPath, codePath);
     const auto userFile = LocalAccessCode::userFile();

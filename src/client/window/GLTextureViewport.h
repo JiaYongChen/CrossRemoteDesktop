@@ -53,6 +53,9 @@ public:
      */
     void forceRepaint();
 
+    /// 只允许显示新桌面的帧，含切换时正在等待 GPU 上传的画面。
+    void invalidateFrames(quint64 generation);
+
     /**
      * @brief 请求重绘（去重版）。线程安全，可从任意线程调用。
      *
@@ -179,6 +182,7 @@ private:
 
     // 仅在有效远程帧上传完成后才允许采样帧纹理。
     bool m_hasRemoteFrame = false;
+    quint64 m_generation = 0;
 
     /// 防止重复排队 update()：仅在 paintGL 消费完上一帧后才允许新的 paint 事件。
     /// 由 requestRepaint()（解码线程经 DecodeWorker 调用）写入 true，

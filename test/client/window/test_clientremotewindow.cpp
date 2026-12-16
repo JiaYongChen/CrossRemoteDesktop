@@ -54,20 +54,21 @@ private slots:
     void testConnectionErrorReportedOnce();
     void testDedicatedDialog_data();
     void testDedicatedDialog();
+    void testLoginNoticeDoesNotCoverDesktop();
+    void testLoginNoticeExpiresOnce();
     void testRestrictedDesktopState() {
         m_window->restrictToViewing();
         m_window->setInputEnabled(true);
         QVERIFY(!m_window->isInputEnabled());
         const auto text = QStringLiteral("Waiting for Windows");
         m_window->setDesktopStatus(text);
-        QLabel* status = nullptr;
-        for (auto* label : m_window->findChildren<QLabel*>()) {
-            if (label->text() == text) status = label;
-        }
+        auto* status = m_window->findChild<QLabel*>(QStringLiteral("desktopStatus"));
         QVERIFY(status && !status->isHidden());
+        QCOMPARE(status->text(), text);
         QCOMPARE(status->geometry(), m_window->rect());
         m_window->setDesktopStatus(QString());
         QVERIFY(status->isHidden());
+        QVERIFY(status->text().isEmpty());
         QVERIFY(!m_window->isInputEnabled());
     }
 
@@ -136,6 +137,57 @@ void TestClientRemoteWindow::cleanup()
         delete m_parentWidget;
         m_parentWidget = nullptr;
     }
+}
+
+void TestClientRemoteWindow::testLoginNoticeDoesNotCoverDesktop()
+{
+    m_window->setViewOnly(true);
+    const auto noticeText = QStringLiteral("Login cancelled");
+    const auto fault = QStringLiteral("Display unavailable");
+    m_window->setDesktopStatus({});
+    m_window->setLoginNotice(noticeText);
+    auto* notice = m_window->findChild<QLabel*>(QStringLiteral("loginNotice"));
+    QVERIFY(notice && !notice->isHidden());
+    QCOMPARE(notice->text(), noticeText);
+    QVERIFY(notice->testAttribute(Qt::WA_TransparentForMouseEvents));
+    QVERIFY(notice->geometry().isValid());
+    QVERIFY(m_window->rect().contains(notice->geometry()));
+    QVERIFY(notice->y() > m_window->height() / 2);
+
+    m_window->setDesktopStatus(fault);
+    m_window->setDesktopStatus(fault);
+    auto* status = m_window->findChild<QLabel*>(QStringLiteral("desktopStatus"));
+    QVERIFY(status && !status->isHidden());
+    QCOMPARE(m_window->findChildren<QLabel*>(QStringLiteral("desktopStatus")).size(), 1);
+    QCOMPARE(status->geometry(), m_window->rect());
+    QVERIFY(notice->isHidden());
+    m_window->setLoginNotice(noticeText);
+    QVERIFY(notice->isHidden());
+    QCOMPARE(status->text(), fault);
+
+    m_window->setDesktopStatus({});
+    m_window->setLoginNotice(noticeText);
+    QVERIFY(status->isHidden());
+    QVERIFY(!notice->isHidden());
+    m_window->setLoginNotice({});
+    QVERIFY(notice->isHidden());
+}
+
+void TestClientRemoteWindow::testLoginNoticeExpiresOnce()
+{
+    const auto text = QStringLiteral("Login cancelled");
+    m_window->setLoginNotice(text);
+    auto* notice = m_window->findChild<QLabel*>(QStringLiteral("loginNotice"));
+    QVERIFY(notice && !notice->isHidden());
+    m_window->setLoginNotice(text);
+    QTRY_VERIFY_WITH_TIMEOUT(notice->isHidden(), 3500);
+    m_window->setDesktopStatus({});
+    m_window->setLoginNotice(text);
+    QVERIFY(notice->isHidden());
+    QCOMPARE(m_window->findChildren<QLabel*>(QStringLiteral("loginNotice")).size(), 1);
+    m_window->setLoginNotice({});
+    m_window->setLoginNotice(text);
+    QVERIFY(!notice->isHidden());
 }
 
 void TestClientRemoteWindow::testDefaultWindowSize()

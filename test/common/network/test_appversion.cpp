@@ -86,6 +86,34 @@ private slots:
         }
     }
 
+    void nativeSignInRequiresLoginAndDesktopState() {
+        const auto app = QStringLiteral("5.0.0");
+        // 显式声明可选能力，测试不依赖运行测试的操作系统。
+        auto full = Rdcp::serviceOffer();
+        full.required = Rdcp::Required;
+        quint32 common = 0;
+        QCOMPARE(Rdcp::negotiate(app, full, app, Rdcp::serviceOffer(), common), Rdcp::Status::Ok);
+        QVERIFY(common & Rdcp::NativeSignIn);
+        QVERIFY(Rdcp::allows(common, MessageType::LOGIN_CANCEL));
+        for (auto missing : {Rdcp::NativeSignIn, Rdcp::WindowsLogin, Rdcp::DesktopState}) {
+            auto limited = full;
+            limited.supported &= ~missing;
+            QVERIFY(!Rdcp::allows(limited.supported, MessageType::LOGIN_CANCEL));
+            for (bool swap : {false, true}) {
+                auto peer = swap ? full : limited;
+                auto local = swap ? limited : full;
+                QCOMPARE(Rdcp::negotiate(app, peer, app, local, common), Rdcp::Status::Ok);
+                QCOMPARE(common, limited.supported & ~Rdcp::NativeSignIn);
+                QVERIFY(!Rdcp::allows(common, MessageType::LOGIN_CANCEL));
+                QCOMPARE(Rdcp::allows(common, MessageType::LOGIN_CHALLENGE), missing != Rdcp::WindowsLogin);
+                // 若任一方强制要求原生登录能力，则不能静默降级。
+                (swap ? peer : local).required |= Rdcp::NativeSignIn;
+                QCOMPARE(Rdcp::negotiate(app, peer, app, local, common), Rdcp::Status::MissingCapability);
+                QCOMPARE(common, 0u);
+            }
+        }
+    }
+
     void refusesDowngrade() {
         const auto app = QStringLiteral("5.0.0");
         const auto base = Rdcp::serverOffer();

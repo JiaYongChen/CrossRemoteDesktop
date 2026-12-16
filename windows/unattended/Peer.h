@@ -210,6 +210,12 @@ class Peer final : public QSslSocket {
         }
         if (type == MessageType::VERSION_EXCHANGE) { abort(); return; }
         if (!Rdcp::allows(negotiated, type)) return;
+        if (type == MessageType::LOGIN_CANCEL || type == MessageType::LOGIN_REQUEST) {
+            if (!nativeSignIn() || payload.size() != 32) return;
+            if (type == MessageType::LOGIN_CANCEL && onCancel) onCancel(payload);
+            if (type == MessageType::LOGIN_REQUEST && onRequest) onRequest(payload);
+            return;
+        }
         if (type == MessageType::LOGIN_ENVELOPE && access.maySignIn() && onEnvelope) {
             onEnvelope(payload);
             return;
@@ -258,6 +264,11 @@ public:
     }
     void unsubscribe() { subscribe(false); }
     std::function<void(const QByteArray&)> onEnvelope;
+    std::function<void(const QByteArray&)> onCancel;
+    std::function<void(const QByteArray&)> onRequest;
+    [[nodiscard]] bool nativeSignIn() const {
+        return access.maySignIn() && !isLocal() && (negotiated & Rdcp::NativeSignIn);
+    }
     std::function<Target()> onLocalConnection;
     [[nodiscard]] bool isLocal() const { return localTarget.has_value(); }
     [[nodiscard]] bool matchesDesktop(const Target& current) const {
@@ -360,6 +371,12 @@ public:
         message.data.append(static_cast<char>(state));
         message.data.append(static_cast<char>(!access.mayControl()));
         send(MessageType::DESKTOP_STATE, message);
+    }
+    bool presentSignIn(const QByteArray& frame) {
+        if (!nativeSignIn() || frame.isEmpty() || bytesToWrite() + encryptedBytesToWrite() > 256 * 1024) return false;
+        if (write(frame) != frame.size()) { abort(); return false; }
+        report(DesktopState::NativeSignIn);
+        return true;
     }
     void present(const QByteArray& frame) {
         if (!access.mayView() || bytesToWrite() + encryptedBytesToWrite() > 256 * 1024) return;

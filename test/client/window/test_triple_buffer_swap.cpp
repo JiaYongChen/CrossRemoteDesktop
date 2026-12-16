@@ -46,6 +46,28 @@ private slots:
         QVERIFY(rs >= 0);
         QCOMPARE(r->value, 99);
     }
+    void testConsumerKeepsReadSlotUntilNextExchange() {
+        TripleBuffer<TestPayload> tb;
+        TestPayload* write = nullptr;
+        int first = tb.acquireWrite(write);
+        write->value = 1;
+        tb.commitWrite(first);
+        QCOMPARE(tb.peekReady(), first);
+        TestPayload* read = nullptr;
+        QCOMPARE(tb.getReadSlot(read), first);
+        QCOMPARE(tb.peekReady(), -1);
+        for (int value = 2; value <= 100; ++value) {
+            int index = tb.acquireWrite(write);
+            QVERIFY(index != first);
+            QVERIFY(index != tb.peekReady());
+            write->value = value;
+            tb.commitWrite(index);
+            QCOMPARE(read->value, 1);
+        }
+        QVERIFY(tb.getReadSlot(read) >= 0);
+        QCOMPARE(read->value, 100);
+        QCOMPARE(tb.peekReady(), -1);
+    }
 };
 
 QTEST_MAIN(TestTripleBufferSwap)

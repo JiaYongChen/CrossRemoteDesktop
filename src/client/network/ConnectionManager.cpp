@@ -126,6 +126,7 @@ void ConnectionManager::startConnection(const QString& host, int port) {
     m_versionReceived = false;
     m_negotiated = 0;
     m_unattended = false;
+    m_systemSignIn = false;
     m_expectedProof.clear();
     m_currentHost = host;
     m_currentPort = port;
@@ -419,6 +420,7 @@ void ConnectionManager::onTcpMessageReceived(MessageType type, const QByteArray&
         return;
     }
     if (!Rdcp::allows(m_negotiated, type)) return;
+    if (type == MessageType::LOGIN_CANCEL || type == MessageType::LOGIN_REQUEST) return;
     if (type == MessageType::LOGIN_CHALLENGE || type == MessageType::LOGIN_RESULT
         || type == MessageType::LOGIN_ENVELOPE) {
         if (m_self) {
@@ -440,6 +442,13 @@ void ConnectionManager::onTcpMessageReceived(MessageType type, const QByteArray&
     // 剪贴板和所有文件相关消息必须共享同一授权状态，包括仅查看和断线重连。
     if (!m_clipboardActive && (serviceClipboardReply(type) || serviceClipboardRequest(type))) return;
     if (type == MessageType::DESKTOP_STATE && m_authenticated && isUnattended()) {
+        if (payload.size() != 2 || quint8(payload[1]) > 1
+            || quint8(payload[0]) > quint8(nativeSignIn() ? DesktopState::NativeUnavailable
+                                                       : DesktopState::CaptureStarting)) {
+            disconnectFromHost();
+            return;
+        }
+        m_systemSignIn = quint8(payload[0]) != quint8(DesktopState::Ready);
         m_desktopAllowsClipboard = payload.size() == 2
             && quint8(payload[0]) == quint8(DesktopState::Ready) && payload[1] == 0;
         updateClipboardState();
@@ -507,6 +516,7 @@ void ConnectionManager::handleVersionExchangeResponse(const QByteArray& data) {
 
     m_versionReceived = true;
     m_unattended = response.unattended;
+    m_systemSignIn = m_unattended;
     if (m_self) {
         if (!m_selfVerified || !response.saltHex.isEmpty() || response.iterations || response.keyLength)
             failSelfConnection(tr("本机服务未确认自连身份，已停止发送凭据。"));
@@ -669,7 +679,10 @@ QByteArray ConnectionManager::peerDigest() const {
 
 void ConnectionManager::sendMessage(MessageType type, const IMessageCodec& message) {
     if (!m_authenticated || m_userInitiatedDisconnect || !Rdcp::allows(m_negotiated, type)) return;
-    if (type == MessageType::LOGIN_ENVELOPE) {
+    if ((type == MessageType::MOUSE_EVENT || type == MessageType::KEYBOARD_EVENT)
+        && (m_systemSignIn || m_viewOnly)) return;
+    if (type == MessageType::LOGIN_ENVELOPE || type == MessageType::LOGIN_CANCEL
+        || type == MessageType::LOGIN_REQUEST) {
         if (!m_self && m_manualConnection && m_authenticated && isUnattended() && isConnected())
             m_tcpClient->sendMessage(type, message);
         return;

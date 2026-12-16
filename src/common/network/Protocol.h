@@ -33,6 +33,8 @@ enum class MessageType : quint32 {
     LOGIN_ENVELOPE              = 0x0008,
     LOGIN_RESULT                = 0x0009,
     // 0x000A 保留给旧版设备配对消息，不再使用。
+    LOGIN_CANCEL                = 0x000B, // 取消尚未提交的本次挑战，不包含登录凭据
+    LOGIN_REQUEST               = 0x000C, // 用户主动重新打开登录框，引用本连接撤销的挑战
 
     // 屏幕数据 (0x10xx)
     SCREEN_DATA             = 0x1001,
@@ -69,6 +71,10 @@ namespace Rdcp {
         return (negotiated & EncodePrefs) != 0;
     case MessageType::DESKTOP_STATE:
         return (negotiated & DesktopState) != 0;
+    case MessageType::LOGIN_REQUEST:
+    case MessageType::LOGIN_CANCEL:
+        return (negotiated & (NativeSignIn | WindowsLogin | DesktopState))
+            == (NativeSignIn | WindowsLogin | DesktopState);
     case MessageType::LOGIN_CHALLENGE:
     case MessageType::LOGIN_ENVELOPE:
     case MessageType::LOGIN_RESULT:
@@ -151,7 +157,7 @@ struct BaseMessage : public IMessageCodec {
 
 enum class DesktopState : quint8 {
     Waiting, SigningIn, Unlocking, Manual, OtherUser, CaptureUnavailable,
-    Ready, LoginFailed, SessionUnavailable, CaptureStarting
+    Ready, LoginFailed, SessionUnavailable, CaptureStarting, NativeSignIn, NativeUnavailable
 };
 
 // 连接意图只能缩小权限，授权来自服务端。

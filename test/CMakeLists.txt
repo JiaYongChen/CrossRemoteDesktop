@@ -361,7 +361,9 @@ add_rd_test(TARGET test_clienthandlerworker  NAME ClientHandlerWorkerTest
 # Windows 终端查询。替身使用真实参数解析与输出路径，隔离存储，绝不进入应用启动流程。
 if(WIN32)
     qt_add_executable(access_code_cli_fixture WIN32
-        app/access_code_cli_fixture.cpp ../src/app/TerminalCommand.cpp)
+        app/access_code_cli_fixture.cpp ../src/app/TerminalCommand.cpp
+        ../src/app/TerminalServiceStatus.cpp ../src/common/network/AppVersion.cpp)
+    target_include_directories(access_code_cli_fixture PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../windows/unattended")
     target_compile_definitions(access_code_cli_fixture PRIVATE APP_VERSION_STR="${CrossRemoteDesktop_VERSION}")
     target_link_libraries(access_code_cli_fixture PRIVATE Qt6::Core common_test_core)
     target_link_options(access_code_cli_fixture PRIVATE
@@ -378,6 +380,14 @@ endif()
 
 # unit / server auth
 if(WIN32)
+    # 使用内存凭据存储、临时身份目录和模拟连接，不链接真实网络连接或 Windows 凭据操作。
+    add_rd_test(TARGET test_windowslogin NAME WindowsLoginTest
+        SOURCES client/session/test_windowslogin.cpp
+        EXTRA_SOURCES ../src/client/session/WindowsLogin.cpp ../src/client/network/ConnectionManager.h
+        LIBRARIES Qt6::Core Qt6::Network Qt6::Widgets Qt6::Test ud_wire OpenSSL::Crypto
+        TIMEOUT 30 LABELS unit client auth gui)
+    target_include_directories(test_windowslogin PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../windows/unattended")
+    target_compile_definitions(test_windowslogin PRIVATE UD_TEST_IDENTITY UD_TEST_LOGIN_STORE)
     add_test(NAME ServiceUpdateTest COMMAND powershell.exe -NoProfile -NonInteractive
         -File "${CMAKE_CURRENT_SOURCE_DIR}/app/test_service_update.ps1")
     set_tests_properties(ServiceUpdateTest PROPERTIES TIMEOUT 60 LABELS "integration;app;update")
@@ -389,16 +399,19 @@ if(WIN32)
         TIMEOUT 30 LABELS unit server)
     add_rd_test(TARGET test_unattended NAME UnattendedTest
         SOURCES ../windows/unattended/test_unattended.cpp ../windows/unattended/Vault.cpp
+            ../src/app/WindowsServiceInfo.cpp
         EXTRA_SOURCES
             ../src/client/network/ConnectionManager.cpp
             ../src/client/network/TcpClient.cpp
             ../src/client/network/ServerTrustStore.cpp
         LIBRARIES Qt6::Core Qt6::Network Qt6::Test ud_tls
         TIMEOUT 90 LABELS integration server auth)
-    add_dependencies(test_unattended UltraDesktopCredentialProvider)
+    add_dependencies(test_unattended UltraDesktopCredentialProvider UltraDesktopService)
     target_compile_definitions(test_unattended PRIVATE UD_TEST_IDENTITY
+        UD_SERVICE_VERSION="${CrossRemoteDesktop_VERSION}"
+        UD_SERVICE_PATH="$<TARGET_FILE:UltraDesktopService>"
         UD_PROVIDER_PATH="$<TARGET_FILE:UltraDesktopCredentialProvider>")
-    target_link_libraries(test_unattended PRIVATE ole32 uuid credui netapi32 wtsapi32)
+    target_link_libraries(test_unattended PRIVATE ole32 uuid credui netapi32 wtsapi32 shell32 version)
 endif()
 
 add_rd_test(TARGET test_authhandler  NAME AuthHandlerTest

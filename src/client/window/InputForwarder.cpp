@@ -28,7 +28,7 @@ QPoint InputForwarder::mapToRemote(const QPoint& localPoint) const {
 }
 
 bool InputForwarder::eventFilter(QObject* obj, QEvent* event) {
-    if (!m_enabled) {
+    if (!m_enabled || m_desktopBlocked) {
         return QObject::eventFilter(obj, event);
     }
 

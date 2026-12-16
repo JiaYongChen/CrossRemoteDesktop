@@ -12,6 +12,7 @@
 #include "server/simulator/InputSimulator.h"
 #include "AgentClipboard.h"
 #include "AgentPacket.h"
+#include "FrameContent.h"
 #include "LocalProtocol.h"
 
 namespace {
@@ -108,6 +109,9 @@ int main(int argc, char** argv) {
         }
         const auto image = WindowsDesktopCapture::capturePrimaryScreen();
         if (image.isNull() || image.width() > 16384 || image.height() > 16384) break;
+        // 无显示输出时 GDI 仍可能成功返回全黑 DIB。停止本轮采集，让服务清屏并重试。
+        if (!hasVisiblePixels(reinterpret_cast<const std::uint32_t*>(image.constBits()),
+                              image.width(), image.height(), static_cast<int>(image.bytesPerLine() / 4))) break;
         unsigned char* jpeg{};
         unsigned long size{};
         int result = tjCompress2(compressor, image.constBits(), image.width(),

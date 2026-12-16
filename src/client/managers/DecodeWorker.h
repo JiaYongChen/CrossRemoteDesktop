@@ -29,6 +29,7 @@ public:
     /// 由 DecodePipeline 所在线程调用，投递待解码的帧（线程安全）。
     /// 接受 ScreenData 值传递，使用移动语义避免 QByteArray imageData 深拷贝。
     [[nodiscard]] bool enqueueFrame(ScreenData screenData, const QSize& remoteSize);
+    void invalidateFrames(quint64 generation);
 
     /// 在排队初始化前开放有界帧队列，保留初始化期间到达的首帧。
     void prepareToStart();
@@ -70,12 +71,14 @@ private:
     void reportDecodeFailure(const QString& reason);
 
     struct DecodeTask {
+        quint64    generation;
         ScreenData screenData;
         QSize      remoteSize;
         std::chrono::steady_clock::time_point enqueueTs;  ///< 入队时刻（诊断：队列等待计时起点）
     };
 
     ThreadSafeQueue<DecodeTask> m_queue{3};
+    std::atomic<quint64> m_generation{0};
     std::atomic<bool> m_running{false};
     std::atomic<bool> m_acceptFrames{false};
     /// 不可复活的停止闩锁：requestStop 置位后永不清除。

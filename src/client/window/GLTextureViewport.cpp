@@ -251,6 +251,18 @@ void GLTextureViewport::forceRepaint() {
     update();
 }
 
+void GLTextureViewport::invalidateFrames(quint64 generation) {
+    m_generation = generation;
+    m_hasRemoteFrame = false;
+    m_remoteSize = {};
+    m_textureSize = {};
+    m_renderRect = {};
+    m_consecutiveFenceTimeouts = 0;
+    m_pendingArrivalTs = {};
+    // fence 的释放留给下一次拥有 GL 上下文的 paintGL / cleanupGL。
+    update();
+}
+
 bool GLTextureViewport::requestRepaint() {
     // 仅当前一帧已被 paintGL 消费后才排队新的 paint 事件，
     // 避免在 GUI 线程事件队列中堆积冗余事件。
@@ -264,11 +276,9 @@ bool GLTextureViewport::requestRepaint() {
 }
 
 void GLTextureViewport::CheckForNewFrameAfterPaint(int consumedSlot) {
-    // 仅在本次 paintGL 确实消费了一帧之后才检查。
-    // 若 peekReady() 返回不同于 consumedSlot 的索引，说明在 paintGL 执行
-    // 期间解码线程又提交了新帧。此时立即 CAS 排队 update()，
-    // 将帧间等待时间从"下一个 VSync"缩短到"下一个事件循环迭代"。
-    if (!m_frameBuffer || consumedSlot < 0) {
+    // 清屏时可能尚无可读帧。若新桌面首帧恰在取槽后、重绘门闩复位前到达，
+    // 解码线程不会重复排队，因此即使本次没有消费帧，也要补一次更新。
+    if (!m_frameBuffer) {
         return;
     }
 
@@ -312,7 +322,7 @@ void GLTextureViewport::paintGL() {
         // fence 超时重试：若上次留有未就绪 fence 且期间无新帧提交，重查同一槽位；
         // 有新帧则丢弃过期 fence（latest-wins），改为消费新帧。
         if ( m_pendingFenceSlot ) {
-            if ( m_frameBuffer->peekReady() == m_pendingFenceIdx ) {
+            if ( m_frameBuffer->peekReady() < 0 ) {
                 slot = m_pendingFenceSlot;
                 idx = m_pendingFenceIdx;
             } else if ( m_pendingFenceSlot->uploadFence ) {
@@ -325,6 +335,16 @@ void GLTextureViewport::paintGL() {
 
         if ( !slot ) {
             idx = m_frameBuffer->getReadSlot(slot);
+        }
+        if (slot && slot->generation != m_generation) {
+            // 旧帧可能已在三缓冲中，或在切换时刚完成异步上传。
+            if (slot->uploadFence) {
+                context()->extraFunctions()->glDeleteSync(slot->uploadFence);
+                slot->uploadFence = nullptr;
+            }
+            slot->image = {};
+            slot = nullptr;
+            m_consumedSlot = idx;
         }
         // GL 上传路径中 image 可能为空（像素已通过 uploadFromWorker 写入纹理），
         // uploadFence 作为备选有效性指示器。
@@ -360,7 +380,8 @@ void GLTextureViewport::paintGL() {
                     // GPU upload complete — texture is ready to draw.
                     f->glDeleteSync(slot->uploadFence);
                     slot->uploadFence = nullptr;
-                    m_decodeTarget->swapDisplay();
+                    if (slot->textureIndex >= 0) m_decodeTarget->displayUpload(slot->textureIndex);
+                    else m_decodeTarget->swapDisplay();
                     m_useFallbackTexture = false;
                     m_hasRemoteFrame = true;
                     // 同步纹理尺寸
@@ -478,7 +499,7 @@ void GLTextureViewport::paintGL() {
     CheckForNewFrameAfterPaint(m_consumedSlot);
 
     // 光标叠加 — GL 原生渲染（在帧渲染之后、swapBuffers 之前）
-    if (m_cursorManager && m_cursorManager->hasCursor()) {
+    if (m_hasRemoteFrame && m_cursorManager && m_cursorManager->hasCursor()) {
         // 同步视口尺寸和渲染矩形（服务端坐标映射用，含 letterbox/pillarbox 偏移）
         m_cursorManager->setViewportSize(size());
         m_cursorManager->setRenderRect(m_renderRect);

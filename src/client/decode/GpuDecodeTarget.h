@@ -37,6 +37,8 @@ public:
     [[nodiscard]] GLsync uploadPixels(const unsigned char* data,
                                        int width, int height) override;
     void swapDisplay() override;
+    [[nodiscard]] int uploadedTextureIndex() const { return m_uploadedIndex; }
+    void displayUpload(int index);
     [[nodiscard]] GLuint displayTexture() const override;
     [[nodiscard]] int textureWidth() const override  { return m_texWidth; }
     [[nodiscard]] int textureHeight() const override { return m_texHeight; }
@@ -62,6 +64,7 @@ private:
     QOffscreenSurface* m_offSurface = nullptr;
     GLuint             m_textureId[GuiConstants::TexCount] = {0, 0};
     std::atomic<int>   m_displayTexIndex{0};
+    int                m_uploadedIndex = -1;  // 只在上传线程读取、写入
     QOpenGLBuffer      m_pbo[GuiConstants::PboCount] = {
         QOpenGLBuffer(QOpenGLBuffer::PixelUnpackBuffer),
         QOpenGLBuffer(QOpenGLBuffer::PixelUnpackBuffer)

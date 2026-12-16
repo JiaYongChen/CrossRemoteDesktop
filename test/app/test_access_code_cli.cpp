@@ -45,7 +45,7 @@ QByteArray snapshot(const QDir& dir)
 }
 
 // 在单独的隐藏控制台中启动替身，不传标准句柄，覆盖 Release 的 AttachConsole 路径。
-int runInConsole()
+int runInConsole(bool serviceStatus)
 {
     const auto output = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE,
         FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -56,13 +56,29 @@ int runInConsole()
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION child{};
-    auto command = ('"' + QDir::toNativeSeparators(program) + "\" " + query).toStdWString();
+    const auto option = serviceStatus ? QStringLiteral("--service-status") : query;
+    auto command = ('"' + QDir::toNativeSeparators(program) + "\" " + option).toStdWString();
     if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &child))
         return 93;
     const auto closeChild = qScopeGuard([&] { CloseHandle(child.hThread); CloseHandle(child.hProcess); });
     DWORD code = 1;
     if (WaitForSingleObject(child.hProcess, 5000) != WAIT_OBJECT_0
         || !GetExitCodeProcess(child.hProcess, &code) || code != 0) return 94;
+    if (serviceStatus) {
+        // 读取隐藏父终端的屏幕缓冲，不把内容复制到测试日志。
+        QString report;
+        for (SHORT offset = 0; offset < 12; ++offset) {
+            wchar_t row[256]{};
+            DWORD count{};
+            const COORD start{0, static_cast<SHORT>(info.dwCursorPosition.Y + offset)};
+            const auto length = qMin<DWORD>(info.dwSize.X, 256);
+            if (!ReadConsoleOutputCharacterW(output, row, length, start, &count)) return 95;
+            report += QString::fromWCharArray(row, count).trimmed();
+        }
+        return report.contains(APP_VERSION_STR) && report.contains("5.1.2") && report.contains("5.0.1")
+            && report.contains("6157") && (report.contains("已同步") || report.contains("In sync"))
+            && !report.contains(consoleValue) ? 0 : 96;
+    }
     wchar_t line[64]{};
     DWORD count = 0;
     if (!ReadConsoleOutputCharacterW(output, line, static_cast<DWORD>(consoleValue.size()),
@@ -89,7 +105,8 @@ private:
                 args->startupInfo->dwFlags |= STARTF_USESHOWWINDOW;
                 args->startupInfo->wShowWindow = SW_HIDE;
             });
-            process.start(QCoreApplication::applicationFilePath(), {"--hidden-console"});
+            process.start(QCoreApplication::applicationFilePath(),
+                          {arguments.contains("--service-status") ? "--hidden-status" : "--hidden-console"});
         } else {
             process.start(program, arguments);
         }
@@ -104,7 +121,7 @@ private:
         } else {
             QVERIFY(err.isEmpty());
             const bool matches = arguments.contains("--help")
-                ? out.contains("--show-access-code") && out.contains("--connect")
+                ? out.contains("--show-access-code") && out.contains("--connect") && out.contains("--service-status")
                 : out == expected;
             QVERIFY(matches);
         }
@@ -121,6 +138,96 @@ private slots:
         const QDir dir(tmp.path());
         check(dir, 0, {}, {"--help"});
         check(dir, 0, QByteArrayLiteral("UltraDesktop " APP_VERSION_STR "\n"), {"--version"});
+    }
+
+    void serviceStatus_data()
+    {
+        QTest::addColumn<int>("status");
+        QTest::addColumn<QByteArray>("version");
+        const auto add = [](const char* name, int status, const char* version = "") {
+            QTest::newRow(name) << status << QByteArray(version);
+        };
+        add("missing", 8);
+        add("denied", 4);
+        add("unavailable", 10);
+        add("stopped", 8);
+        add("paused", 8);
+        add("starting", 10);
+        add("no-pid", 10);
+        add("match", 0, "5.0.1");
+        add("different", 9, "5.0.1");
+        add("file-denied", 0, "5.0.1");
+        add("not-listening", 0, "5.0.1");
+        add("disabled", 10, "5.0.1");
+        add("corrupt", 10, "5.0.1");
+        add("forbidden", 4, "5.0.1");
+        add("busy", 10, "5.0.1");
+        add("not-configured", 10, "5.0.1");
+        add("no-record", 10, "5.0.1");
+        add("bad-record", 10, "5.0.1");
+        add("old", 10);
+        add("health", 10, "4.3.2");
+        add("timeout", 10);
+        add("identity", 10, "4.3.2");
+        add("pipe-denied", 4, "4.3.2");
+        add("malformed", 10, "4.3.2");
+    }
+
+    void serviceStatus()
+    {
+        QFETCH(int, status);
+        QFETCH(QByteArray, version);
+        const QByteArray name = QTest::currentDataTag();
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        QVERIFY(put(tmp.filePath("cli-test.marker"), {}));
+        QVERIFY(put(tmp.filePath("service.test"), name));
+        const auto encrypted = PasswordCrypto::seal(LocalAccessCode::Purpose, 'P' + consoleValue).toLatin1();
+        QVERIFY(!encrypted.isEmpty());
+        QVERIFY(put(tmp.filePath("fixture.bin"), encrypted));
+        QByteArray config = R"({"Server":{"listenPort":5921},"ConnectionHistory":[{"password":"NeverDisplayHistory"}]})";
+        if (name == "corrupt") config = "{broken";
+        if (name == "disabled") config = R"({"Server":{"passwordEnabled":false}})";
+        QVERIFY(put(tmp.filePath("fixture.json"), config));
+        const QDir dir(tmp.path());
+        const auto before = snapshot(dir);
+        if (name == "match") check(dir, 0, {}, {"--service-status"}, true);
+        QProcess process;
+        process.setWorkingDirectory(dir.path());
+        process.start(program, {"--service-status"});
+        QVERIFY(process.waitForFinished(10000));
+        QCOMPARE(process.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(process.exitCode(), status);
+        const auto out = process.readAllStandardOutput();
+        QVERIFY(process.readAllStandardError().isEmpty());
+        QVERIFY(before == snapshot(dir));
+        QVERIFY(!out.contains(consoleValue.toUtf8()) && !out.contains(encrypted) && !out.contains("NeverDisplayHistory"));
+        QVERIFY(!out.contains("5921"));
+        QCOMPARE(out.count(APP_VERSION_STR), 1);
+        for (const auto* value : {"4.3.2", "5.0.1"})
+            QCOMPARE(out.contains(value), version == value);
+        const bool fileKnown = name != "missing" && name != "denied" && name != "unavailable"
+            && name != "old" && name != "file-denied";
+        QCOMPARE(out.contains("5.1.2"), fileKnown);
+        const bool listening = version == "5.0.1" && name != "not-listening" && name != "forbidden"
+            && name != "busy" && name != "not-configured";
+        QCOMPARE(out.contains("6157"), listening);
+        QCOMPARE(out.contains("已同步") || out.contains("In sync"), status == 0);
+        QCOMPARE(out.contains("不一致") || out.contains("Mismatch"), status == 9);
+        QCOMPARE(out.contains("无法核验") || out.contains("Unable to verify"), status != 0 && status != 9);
+    }
+
+    void mutuallyExclusiveQueries()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        QVERIFY(put(tmp.filePath("cli-test.marker"), {}));
+        const QDir dir(tmp.path());
+        check(dir, 1, {}, {"--service-status", query});
+        check(dir, 1, {}, {query, "--service-status"});
+        check(dir, 1, {}, {"--service-status", "--connect", "localhost"});
+        check(dir, 1, {}, {"--service-status=local"});
+        check(dir, 1, {}, {"--service-status", "--service-status"});
     }
 
     void matchesGui()
@@ -230,7 +337,8 @@ private slots:
 int main(int argc, char* argv[])
 {
     QStandardPaths::setTestModeEnabled(true);
-    if (argc == 2 && QByteArray(argv[1]) == "--hidden-console") return runInConsole();
+    if (argc == 2 && QByteArray(argv[1]) == "--hidden-console") return runInConsole(false);
+    if (argc == 2 && QByteArray(argv[1]) == "--hidden-status") return runInConsole(true);
     QCoreApplication app(argc, argv);
     AccessCodeCliTest test;
     return QTest::qExec(&test, argc, argv);

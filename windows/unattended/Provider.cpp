@@ -1,5 +1,6 @@
 // 仅在系统登录/解锁场景枚举。没有待处理的服务授权时不提供凭据。
 #include "LocalProtocol.h"
+#include "SignInWindow.h"
 
 #include <credentialprovider.h>
 #include <ntsecapi.h>
@@ -178,24 +179,34 @@ class Provider final : public ICredentialProvider, public ICredentialProviderSet
     HWND window{};
     Reply available;
     bool enumerated = false;
+    bool drawing = false;
+    SignInWindow preview;
 
     // Timer on the advising apartment keeps COM callbacks on their owning thread.
     static void CALLBACK tick(HWND hwnd, UINT, UINT_PTR, DWORD) {
         auto* self = reinterpret_cast<Provider*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-        if (!self || !self->events) return;
+        if (!self || !self->events || self->drawing) return;
         self->AddRef();
         const auto old = self->available.nonce;
-        self->refresh();
+        self->refresh(true);
         if (old != self->available.nonce && self->events)
             self->events->CredentialsChanged(self->context);
         self->Release();
     }
 
-    void refresh() {
+    void refresh(bool periodic = false) {
         Request request;
         request.command = Command::Query;
+        if (periodic && events && (scenario == CPUS_LOGON || scenario == CPUS_UNLOCK_WORKSTATION))
+            request.nonce = PreviewQuery;
         Reply info;
-        if (!Unattended::exchange(request, info, 200) || info.error) info.nonce = 0;
+        const bool received = Unattended::exchange(request, info, 200);
+        if (received && request.nonce == PreviewQuery && info.error == ERROR_MORE_DATA && info.nonce) {
+            drawing = true;
+            preview.publish(info.nonce);
+            drawing = false;
+        }
+        if (!received || info.error) info = {};
         if (available.nonce != info.nonce) enumerated = false;
         available = info;
     }
@@ -216,6 +227,7 @@ public:
     IFACEMETHODIMP_(ULONG) Release() override { return drop(); }
     IFACEMETHODIMP SetUserArray(ICredentialProviderUserArray*) override { return S_OK; }
     IFACEMETHODIMP SetUsageScenario(CREDENTIAL_PROVIDER_USAGE_SCENARIO usage, DWORD) override {
+        preview.end();
         scenario = CPUS_INVALID;
         if (usage != CPUS_LOGON && usage != CPUS_UNLOCK_WORKSTATION) return E_NOTIMPL;
         scenario = usage;
@@ -233,11 +245,13 @@ public:
         SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
         if (!SetTimer(window, 1, 750, tick)) { UnAdvise(); return E_FAIL; }
         context = cookie;
+        preview.begin();
         events = callback;
         events->AddRef();
         return S_OK;
     }
     IFACEMETHODIMP UnAdvise() override {
+        preview.end();
         if (window) {
             SetWindowLongPtrW(window, GWLP_USERDATA, 0);
             KillTimer(window, 1);

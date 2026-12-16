@@ -233,7 +233,10 @@ GLsync GpuDecodeTarget::commitWriteBuffer() {
     }
 
     GLsync fence = finishUpload();
-    if (fence) m_pboWriteIdx = (m_pboWriteIdx + 1) % GuiConstants::PboCount;
+    if (fence) {
+        m_uploadedIndex = targetIdx;
+        m_pboWriteIdx = (m_pboWriteIdx + 1) % GuiConstants::PboCount;
+    }
     return fence;
 }
 
@@ -272,6 +275,12 @@ GLsync GpuDecodeTarget::uploadPixels(const unsigned char* data,
 
 void GpuDecodeTarget::swapDisplay() {
     m_displayTexIndex.store(1 - m_displayTexIndex.load(), std::memory_order_release);
+}
+
+void GpuDecodeTarget::displayUpload(int index) {
+    // 连续两次上传可能共用同一后台纹理。按 fence 对应的索引显示，
+    // 避免第二次盲目翻转后采样切换前的桌面。
+    m_displayTexIndex.store(index, std::memory_order_release);
 }
 
 GLuint GpuDecodeTarget::displayTexture() const {

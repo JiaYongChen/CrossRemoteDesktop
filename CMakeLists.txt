@@ -191,7 +191,7 @@ endif()
 
 # ── Windows: D3D11 + DXGI + 子系统 + DLL 部署 ──
 if(WIN32)
-    target_link_libraries(CrossRemoteDesktop PRIVATE d3d11.lib dxgi.lib dwmapi.lib gdi32.lib user32.lib wtsapi32.lib crypt32 advapi32 credui shell32 iphlpapi)
+    target_link_libraries(CrossRemoteDesktop PRIVATE d3d11.lib dxgi.lib dwmapi.lib gdi32.lib user32.lib wtsapi32.lib crypt32 advapi32 credui shell32 iphlpapi version ole32 uuid)
     target_include_directories(CrossRemoteDesktop PRIVATE "${PROJECT_SOURCE_DIR}/windows/unattended")
     add_subdirectory(windows/unattended)
     target_link_options(CrossRemoteDesktop PRIVATE
