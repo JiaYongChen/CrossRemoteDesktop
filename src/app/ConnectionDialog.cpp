@@ -1,10 +1,15 @@
 #include "ConnectionDialog.h"
+#include "AccessCodeClipboard.h"
 #include "ui_ConnectionDialog.h"
 #include "common/config/NetworkConstants.h"
+#include "common/config/RemoteAccessSettings.h"
+#include "common/platform/LoopbackIdentity.h"
 #include "common/theme/IconThemeProvider.h"
 #include "common/theme/TitleBarTheme.h"
 
 #include <QtCore/QEvent>
+#include <QtGui/QAction>
+#include <QtNetwork/QHostAddress>
 #include <QtWidgets/QAbstractButton>
 #include <QtWidgets/QDialogButtonBox>
 #include <QtWidgets/QMessageBox>
@@ -17,10 +22,11 @@ ConnectionDialog::ConnectionDialog(QWidget* parent)
 	, m_defaultPort(NetworkConstants::DefaultServerPort)
 {
 	ui->setupUi(this);
-	m_togglePasswordAction = ui->passwordLineEdit->addAction(
+	new AccessCodeClipboard(ui->accessCodeLineEdit);
+	m_toggleCodeAction = ui->accessCodeLineEdit->addAction(
 		IconThemeProvider::icon("eye-off"), QLineEdit::TrailingPosition);
-	connect(m_togglePasswordAction, &QAction::triggered,
-	        this, &ConnectionDialog::onTogglePasswordClicked);
+	connect(m_toggleCodeAction, &QAction::triggered,
+	        this, &ConnectionDialog::onToggleCodeClicked);
 	setupConnections();
 	for (QAbstractButton* button : ui->buttonBox->buttons()) {
 		button->installEventFilter(this);
@@ -38,6 +44,9 @@ void ConnectionDialog::changeEvent(QEvent* event)
 	QDialog::changeEvent(event);
 	if (event->type() == QEvent::LanguageChange) {
 		ui->retranslateUi(this);
+		if (!ui->accessCodeLineEdit->isEnabled()) {
+			ui->accessCodeLineEdit->setPlaceholderText(tr("本机自连无需识别码"));
+		}
 		retranslateButtons();
 	}
 }
@@ -53,15 +62,16 @@ bool ConnectionDialog::eventFilter(QObject* watched, QEvent* event)
 
 void ConnectionDialog::setupConnections()
 {
+	connect(ui->hostLineEdit, &QLineEdit::textChanged, this, &ConnectionDialog::updateEndpoint);
 	connect(ui->fullScreenCheckBox, &QCheckBox::toggled,
 	        this, &ConnectionDialog::onFullScreenToggled);
 }
 
-void ConnectionDialog::onTogglePasswordClicked()
+void ConnectionDialog::onToggleCodeClicked()
 {
-	const bool isMasked = (ui->passwordLineEdit->echoMode() == QLineEdit::Password);
-	ui->passwordLineEdit->setEchoMode(isMasked ? QLineEdit::Normal : QLineEdit::Password);
-	m_togglePasswordAction->setIcon(IconThemeProvider::icon(isMasked
+	const bool isMasked = (ui->accessCodeLineEdit->echoMode() == QLineEdit::Password);
+	ui->accessCodeLineEdit->setEchoMode(isMasked ? QLineEdit::Normal : QLineEdit::Password);
+	m_toggleCodeAction->setIcon(IconThemeProvider::icon(isMasked
 		? "eye"
 		: "eye-off"));
 }
@@ -97,8 +107,16 @@ bool ConnectionDialog::validateConnectionInfo(QString& errorMessage) const
 	QString host;
 	int port;
 	parseHostPort(input, m_defaultPort, host, port);
+	if (host.isEmpty() || (host.contains(':') && QHostAddress(host).protocol() != QAbstractSocket::IPv6Protocol)) {
+		errorMessage = tr("请输入有效的主机地址");
+		return false;
+	}
 	if (port < 1 || port > 65535) {
 		errorMessage = tr("端口号必须在1-65535之间");
+		return false;
+	}
+	if (requiresAccessCode(host) && !RemoteAccessSettings::validCode(ui->accessCodeLineEdit->text())) {
+		errorMessage = tr("请输入有效的识别码，不能全为空白或超过 256 个字符。");
 		return false;
 	}
 	return true;
@@ -107,27 +125,26 @@ bool ConnectionDialog::validateConnectionInfo(QString& errorMessage) const
 void ConnectionDialog::parseHostPort(const QString& input, int defaultPort,
                                      QString& host, int& port)
 {
+	host.clear();
+	port = 0;
 	if (input.startsWith('[')) {
-		const int closeBracket = input.indexOf(']');
-		if (closeBracket > 0) {
-			host = input.mid(1, closeBracket - 1);
-			if (input.size() > closeBracket + 1 && input.at(closeBracket + 1) == ':') {
-				port = input.mid(closeBracket + 2).toInt();
-			} else {
-				port = defaultPort;
-			}
-			return;
-		}
+		const auto close = input.indexOf(']');
+		if (close <= 1) return;
+		const QString address = input.mid(1, close - 1);
+		if (QHostAddress(address).protocol() != QAbstractSocket::IPv6Protocol) return;
+		const auto suffix = input.mid(close + 1);
+		if (!suffix.isEmpty() && !suffix.startsWith(':')) return;
+		host = address;
+		port = suffix.isEmpty() ? defaultPort : suffix.mid(1).toInt();
+		return;
 	}
-	const int colonIndex = input.lastIndexOf(':');
-	if (colonIndex > 0) {
-		const QString portStr = input.mid(colonIndex + 1);
-		bool isNumber = false;
-		port = portStr.toInt(&isNumber);
-		if (isNumber) {
-			host = input.left(colonIndex);
-			return;
-		}
+	if (input.contains('[') || input.contains(']')) return;
+	// IPv6 的端口必须写在方括号后。裸 ::1 的最后一段属于地址。
+	const auto colon = input.indexOf(':');
+	if (colon >= 0 && colon == input.lastIndexOf(':')) {
+		host = input.left(colon);
+		port = input.mid(colon + 1).toInt();
+		return;
 	}
 	host = input;
 	port = defaultPort;
@@ -153,12 +170,43 @@ void ConnectionDialog::showEvent(QShowEvent* event)
 
 void ConnectionDialog::setDefaultPort(int port)
 {
+	if (m_defaultPort == port) return;
 	m_defaultPort = port;
+	updateEndpoint();
 }
 
-void ConnectionDialog::setUsername(const QString& username)
+bool ConnectionDialog::requiresAccessCode(const QString& host)
 {
-	ui->usernameLineEdit->setText(username);
+#ifdef Q_OS_WIN
+	return !LocalDesktop::isSelfHost(host);
+#else
+	Q_UNUSED(host)
+	return true;
+#endif
+}
+
+void ConnectionDialog::updateEndpoint()
+{
+	QString host;
+	int port;
+	parseHostPort(ui->hostLineEdit->text().trimmed(), m_defaultPort, host, port);
+	const bool required = requiresAccessCode(host);
+	ui->accessCodeLabel->setEnabled(required);
+	ui->accessCodeLineEdit->setEnabled(required);
+	ui->rememberAccessCodeCheckBox->setEnabled(required);
+	ui->accessCodeLineEdit->setPlaceholderText(required ? tr("输入对方的识别码，区分大小写") : tr("本机自连无需识别码"));
+	// 跨主机或端口不能携带上一个目标的识别码。
+	setAccessCode({}, false);
+	if (required && !host.isEmpty() && port > 0 && port <= 65535) emit endpointChanged(host, port);
+}
+
+void ConnectionDialog::setAccessCode(const QString& code, bool remember)
+{
+	const bool enabled = ui->accessCodeLineEdit->isEnabled();
+	ui->accessCodeLineEdit->setEchoMode(QLineEdit::Password);
+	m_toggleCodeAction->setIcon(IconThemeProvider::icon("eye-off"));
+	ui->accessCodeLineEdit->setText(enabled ? code : QString{});
+	ui->rememberAccessCodeCheckBox->setChecked(enabled && remember);
 }
 
 void ConnectionDialog::resetToDefaults()
@@ -166,13 +214,7 @@ void ConnectionDialog::resetToDefaults()
 	// 连接信息（清空上次残留输入）
 	ui->hostnameLineEdit->clear();
 	ui->hostLineEdit->clear();
-	ui->usernameLineEdit->clear();
-	ui->passwordLineEdit->clear();
-	// 密码恢复遮罩显示 + eye-off 图标（上次可能切到了明文）
-	ui->passwordLineEdit->setEchoMode(QLineEdit::Password);
-	if (m_togglePasswordAction) {
-		m_togglePasswordAction->setIcon(IconThemeProvider::icon("eye-off"));
-	}
+	setAccessCode({}, false);
 
 	// 显示 & 功能（复位到默认值）
 	ui->colorDepthComboBox->setCurrentIndex(2);      // 32 位真彩色（ConnectionParams 默认）
@@ -196,10 +238,9 @@ void ConnectionDialog::resetToDefaults()
 void ConnectionDialog::setConnectionParams(const ConnectionParams& params)
 {
 	ui->hostnameLineEdit->setText(params.hostname);
-	ui->hostLineEdit->setText(
-		QStringLiteral("%1:%2").arg(params.host).arg(params.port));
-	ui->usernameLineEdit->setText(params.username);
-	ui->passwordLineEdit->setText(params.password);
+	const auto format = params.host.contains(':') ? QStringLiteral("[%1]:%2") : QStringLiteral("%1:%2");
+	ui->hostLineEdit->setText(format.arg(params.host).arg(params.port));
+	setAccessCode(params.accessCode, params.rememberAccessCode);
 	ui->fullScreenCheckBox->setChecked(params.fullScreen);
 	ui->windowWidthSpinBox->setValue(params.windowWidth);
 	ui->windowHeightSpinBox->setValue(params.windowHeight);
@@ -221,8 +262,10 @@ ConnectionParams ConnectionDialog::getConnectionParams() const
 	p.host     = getHostAddress();
 	p.hostname = getHostname();
 	p.port     = getPort();
-	p.username = getUsername();
-	p.password = getPassword();
+	if (requiresAccessCode(p.host)) {
+		p.accessCode = ui->accessCodeLineEdit->text();
+		p.rememberAccessCode = ui->rememberAccessCodeCheckBox->isChecked();
+	}
 	p.colorDepth     = getColorDepth();
 	p.fullScreen     = getFullScreen();
 	p.windowWidth    = getWindowWidth();
@@ -236,16 +279,6 @@ ConnectionParams ConnectionDialog::getConnectionParams() const
 	p.autoReconnect      = getAutoReconnect();
 	p.reconnectInterval  = getReconnectInterval() * 1000;
 	return p;
-}
-
-void ConnectionDialog::setEditingMode(bool editing)
-{
-	m_togglePasswordAction->setVisible(!editing);
-	// 编辑模式下强制密码遮盖，防止通过其他途径切换为明文
-	if (editing && ui->passwordLineEdit->echoMode() == QLineEdit::Normal) {
-		ui->passwordLineEdit->setEchoMode(QLineEdit::Password);
-		m_togglePasswordAction->setIcon(IconThemeProvider::icon("eye-off"));
-	}
 }
 
 QString ConnectionDialog::getHostname() const
@@ -267,16 +300,6 @@ int ConnectionDialog::getPort() const
 	int port;
 	parseHostPort(ui->hostLineEdit->text().trimmed(), m_defaultPort, host, port);
 	return port;
-}
-
-QString ConnectionDialog::getUsername() const
-{
-	return ui->usernameLineEdit->text().trimmed();
-}
-
-QString ConnectionDialog::getPassword() const
-{
-	return ui->passwordLineEdit->text();
 }
 
 int ConnectionDialog::getColorDepth() const

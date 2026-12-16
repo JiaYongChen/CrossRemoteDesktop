@@ -1,5 +1,7 @@
 #include "SettingsManager.h"
 
+#include <memory>
+
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
@@ -8,15 +10,42 @@
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
+#include <QtCore/QLockFile>
+#include <QtCore/QMetaType>
 #include <QtCore/QMutexLocker>
 #include <QtCore/QSaveFile>
 #include <QtCore/QSettings>
+#include <QtCore/QStandardPaths>
 #include <QtCore/QStringList>
 #include <QtCore/QThread>
 #include <QtCore/QTimer>
+#include <QtCore/QVariant>
 
 #include "common/config/ConnectionHistory.h"
+#include "common/config/RemoteAccessSettings.h"
+#include "common/crypto/PasswordCrypto.h"
 #include "common/logging/LoggingCategories.h"
+
+namespace {
+const auto CodePurpose = QByteArrayLiteral("UltraDesktop/local/v1");
+
+// 只有未设置旧密码或明确关闭旧密码时才可以首次生成。读取失败不自动覆盖。
+std::optional<QString> legacyCode(const QJsonObject& server)
+{
+    const auto flag = server.value("passwordEnabled");
+    const auto user = server.value("username");
+    const auto secret = server.value("password");
+    if ((!flag.isUndefined() && !flag.isBool()) || (!user.isUndefined() && !user.isString())
+        || (!secret.isUndefined() && !secret.isString())) return std::nullopt;
+    if (user.toString().isEmpty() && secret.toString().isEmpty() && !flag.toBool()) return QString{};
+    const auto name = user.toString();
+    if (name.isEmpty() || name.trimmed() != name || name.contains(QChar())
+        || !name.isValidUtf16() || name.toUtf8().size() > 256) return std::nullopt;
+    const auto code = PasswordCrypto::decrypt(name, secret.toString());
+    if (!RemoteAccessSettings::validCode(code)) return std::nullopt;
+    return flag.toBool(true) ? code : QString{};
+}
+} // namespace
 
 // ============================================================
 // 构造 / 析构
@@ -30,6 +59,14 @@ SettingsManager::SettingsManager(const QString &filePath, QObject *parent)
     } else {
         m_filePath = filePath;
     }
+
+#ifdef Q_OS_WIN
+    // Debug、Release 和移动后的程序共用当前用户的识别码。显式指定其他配置时保持隔离。
+    if (m_filePath == QCoreApplication::applicationDirPath() + "/config.json") {
+        const auto base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+        if (!base.isEmpty()) m_codeFile = base + QStringLiteral("/UltraDesktop/access-code.bin");
+    }
+#endif
 
     // 去抖保存定时器（500ms）
     m_saveTimer = new QTimer(this);
@@ -52,15 +89,32 @@ SettingsManager::~SettingsManager()
 bool SettingsManager::load()
 {
     QMutexLocker locker(&m_mutex);
+    m_codeGenerated = false;
 
     QFileInfo fi(m_filePath);
     if (!fi.exists()) {
+        m_loadFailed = false;
         // JSON 不存在：仅默认配置路径执行一次性遗留迁移（生产首跑的设计内行为）。
         // 任意其他路径（测试夹具等）绝不触碰宿主机全局遗留存储——
         // 迁移成功落盘会武装 clearLegacyQSettings()，永久擦除宿主机真实遗留设置
         const bool isDefaultPath =
             (m_filePath == QCoreApplication::applicationDirPath() + "/config.json");
-        const bool migrated = isDefaultPath && migrateFromQSettings();
+        bool migrated = false;
+        if (isDefaultPath) {
+            // 迁移路径沿用旧组织名和应用名，不能随品牌变化。
+            QSettings old(QStringLiteral("CrossRemoteDesktop"), QStringLiteral("Cross Remote Desktop"));
+            const auto legacy = readLegacySettings(old);
+            if (!legacy) {
+                m_loadFailed = true;
+                m_pendingLegacyCleanup = false;
+                qCCritical(lcCoreConfig) << "SettingsManager: Cannot read legacy settings, migration cancelled";
+                return false;
+            }
+            if (!legacy->isEmpty()) {
+                m_root = *legacy;
+                migrated = true;
+            }
+        }
         m_isModified = true;
         // 旧数据清理延迟到任意一次 saveLocked() 成功后执行（见 saveLocked 尾部），
         // 保证"新 JSON 落盘成功才销毁旧数据"在首次写盘失败、后续去抖/析构保存成功时依然闭环
@@ -74,6 +128,8 @@ bool SettingsManager::load()
         return true;
     }
 
+    // 只在整个配置读取成功后解除保护。主题、历史记录等自动保存不能清掉损坏文件里的访问保护。
+    m_loadFailed = true;
     QFile file(m_filePath);
     if (!file.open(QIODevice::ReadOnly)) {
         qCWarning(lcCoreConfig) << "SettingsManager: Cannot open config file for reading:"
@@ -82,33 +138,181 @@ bool SettingsManager::load()
     }
 
     QJsonParseError parseError;
-    QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &parseError);
+    const auto bytes = file.readAll();
+    if (file.error() != QFileDevice::NoError) {
+        qCCritical(lcCoreConfig) << "SettingsManager: Cannot read config file" << m_filePath;
+        return false;
+    }
+    QJsonDocument doc = QJsonDocument::fromJson(bytes, &parseError);
     file.close();
 
     if (parseError.error != QJsonParseError::NoError) {
-        // 产品决策：不做损坏文件备份（.bak），解析失败视为全新启动，
-        // 后续保存将覆写损坏文件——saveLocked() 的 QSaveFile 原子写入已从源头消除截断损坏
         qCCritical(lcCoreConfig) << "SettingsManager: JSON parse error:"
-                                 << parseError.errorString()
-                                 << "- config will be reset on next save";
+                                 << parseError.errorString();
         return false;
     }
 
-    if (!doc.isObject()) {
-        qCCritical(lcCoreConfig) << "SettingsManager: JSON root is not an object"
-                                 << "- config will be reset on next save";
+    if (!doc.isObject() || (doc.object().contains("Server") && !doc.object().value("Server").isObject())) {
+        qCCritical(lcCoreConfig) << "SettingsManager: Invalid config root or Server object";
         return false;
     }
 
     m_root = doc.object();
-    m_isModified = false;
+    const auto stored = m_root.value("ConnectionHistory").toArray();
+    bool converted = false;
+    for (const auto value : stored) {
+        const auto entry = value.toObject();
+        if (!entry.contains("username") && !entry.contains("password")) continue;
+        ConnectionHistory history;
+        history.load(stored);
+        const auto migrated = history.saveChecked();
+        if (!migrated) return false;
+        m_root["ConnectionHistory"] = *migrated;
+        converted = true;
+        break;
+    }
+    m_loadFailed = false;
+    m_isModified = converted;
+    if (converted && !saveLocked()) {
+        m_loadFailed = true;
+        return false;
+    }
     qCInfo(lcCoreConfig) << "SettingsManager: Loaded config from" << m_filePath;
+    return true;
+}
+
+bool SettingsManager::loadFailed() const
+{
+    QMutexLocker locker(&m_mutex);
+    return m_loadFailed;
+}
+
+// 内部空串表示从未初始化，nullopt 表示损坏。首字符在密文内标记 P 待同步、A 已确认。
+std::optional<QString> SettingsManager::codeRecordLocked() const
+{
+    const auto field = m_root.value("Server");
+    if (m_loadFailed || (!field.isUndefined() && !field.isObject())) return std::nullopt;
+    const auto server = field.toObject();
+    QString ciphertext;
+    if (!m_codeFile.isEmpty() && QFileInfo::exists(m_codeFile)) {
+        QFile file(m_codeFile);
+        if (!file.open(QIODevice::ReadOnly) || file.size() > 16384) return std::nullopt;
+        ciphertext = QString::fromLatin1(file.readAll());
+        if (file.error() != QFileDevice::NoError) return std::nullopt;
+    } else if (server.contains("accessCode")) {
+        ciphertext = server.value("accessCode").toString();
+    } else if (server.contains("accessCodeInitialized")) {
+        return std::nullopt;
+    } else {
+        return QString{};
+    }
+    const auto record = PasswordCrypto::unseal(CodePurpose, ciphertext);
+    if ((!record.startsWith('A') && !record.startsWith('P'))
+        || !RemoteAccessSettings::validCode(record.mid(1))) return std::nullopt;
+    return record;
+}
+
+std::optional<QString> SettingsManager::accessCode() const
+{
+    QMutexLocker locker(&m_mutex);
+    const auto record = codeRecordLocked();
+    if (!record || record->isEmpty()) return std::nullopt;
+    return record->mid(1);
+}
+
+bool SettingsManager::accessCodeGenerated() const
+{
+    QMutexLocker locker(&m_mutex);
+    return m_codeGenerated;
+}
+
+bool SettingsManager::accessCodePending() const
+{
+    QMutexLocker locker(&m_mutex);
+    const auto record = codeRecordLocked();
+    return record && record->startsWith('P');
+}
+
+bool SettingsManager::initializeAccessCode()
+{
+    return commitAccessCode(CodeAction::Initialize);
+}
+
+bool SettingsManager::confirmAccessCode()
+{
+    return commitAccessCode(CodeAction::Confirm);
+}
+
+bool SettingsManager::saveAccessCode(const QString &code)
+{
+    return RemoteAccessSettings::validCode(code) && commitAccessCode(CodeAction::Save, code);
+}
+
+bool SettingsManager::commitAccessCode(CodeAction action, const QString &code)
+{
+    QMutexLocker locker(&m_mutex);
+    const auto previous = m_root.value("Server");
+    if (m_loadFailed || (!previous.isUndefined() && !previous.isObject())) return false;
+    auto server = previous.toObject();
+    std::unique_ptr<QLockFile> guard;
+    if (!m_codeFile.isEmpty()) {
+        if (!QDir().mkpath(QFileInfo(m_codeFile).absolutePath())) return false;
+        guard = std::make_unique<QLockFile>(m_codeFile + QStringLiteral(".lock"));
+        if (!guard->tryLock(1000)) return false;
+    }
+    const auto before = codeRecordLocked();
+    if (!before && action != CodeAction::Save) return false;
+    auto record = before.value_or(QString{});
+    bool generated = false;
+    if (action == CodeAction::Save) {
+        record = 'A' + code;
+    } else if (action == CodeAction::Confirm) {
+        if (record.isEmpty()) return false;
+        record[0] = 'A';
+    } else if (record.isEmpty()) {
+        const auto legacy = legacyCode(server);
+        if (!legacy) return false;
+        generated = legacy->isEmpty();
+        record = generated ? 'P' + RemoteAccessSettings::generate() : 'A' + *legacy;
+    }
+
+    if (!before || record != *before || (!m_codeFile.isEmpty() && !QFileInfo::exists(m_codeFile))) {
+        const auto ciphertext = PasswordCrypto::seal(CodePurpose, record);
+        if (ciphertext.isEmpty()) return false;
+        if (m_codeFile.isEmpty()) {
+            server["accessCode"] = ciphertext;
+        } else {
+            QSaveFile file(m_codeFile);
+            const auto bytes = ciphertext.toLatin1();
+            if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
+                return false;
+        }
+    }
+    if (!m_codeFile.isEmpty()) server.remove("accessCode");
+    server["accessCodeInitialized"] = true;
+    server.remove("username");
+    server.remove("password");
+    server.remove("passwordEnabled");
+    if (server != previous.toObject()) {
+        m_root["Server"] = server;
+        if (!saveLocked()) {
+            m_root.insert("Server", previous);
+            if (m_codeFile.isEmpty()) return false;
+            // 独立的 DPAPI 记录已原子落盘。应用目录只读时保留原文件，下一次启动继续清理旧字段。
+            qCWarning(lcCoreConfig) << "Cannot update legacy access fields in application configuration";
+        }
+    }
+    if (action != CodeAction::Confirm) m_codeGenerated = generated;
+    guard.reset();
+    locker.unlock();
+    if (!before || record.mid(1) != before->mid(1)) emit remoteAccessChanged();
     return true;
 }
 
 bool SettingsManager::save()
 {
     QMutexLocker locker(&m_mutex);
+    if (m_loadFailed) return false;
     if (!m_isModified) {
         // 无修改：停掉可能武装的去抖定时器，跳过冗余的整份写盘
         // （写穿调用后去抖定时器仍会到期触发，届时经此早退，避免二次全量重写）
@@ -135,9 +339,8 @@ bool SettingsManager::saveLocked()
         return false;
     }
 
-    QJsonDocument doc(m_root);
-    file.write(doc.toJson(QJsonDocument::Indented));
-    if (!file.commit()) {
+    const auto json = QJsonDocument(m_root).toJson(QJsonDocument::Indented);
+    if (file.write(json) != json.size() || !file.commit()) {
         qCWarning(lcCoreConfig) << "SettingsManager: Failed to commit config file:"
                                 << m_filePath << file.errorString();
         return false;
@@ -317,25 +520,24 @@ QString oldStr(QSettings &s, const QString &key, const QString &def = {})
 }
 } // anonymous namespace
 
-bool SettingsManager::migrateFromQSettings()
+std::optional<QJsonObject> SettingsManager::readLegacySettings(QSettings &old)
 {
-    // 检测旧数据 — 使用旧 App 名称，确保跨版本迁移能找到历史数据
-    // （APP_ORGANIZATION/APP_NAME 可能随品牌更名而变化，迁移路径必须硬编码旧值）
-    QSettings old(QStringLiteral("CrossRemoteDesktop"),
-                  QStringLiteral("Cross Remote Desktop"));
-    if (old.allKeys().isEmpty()) {
+    const auto keys = old.allKeys();
+    if (old.status() != QSettings::NoError) return std::nullopt;
+    if (keys.isEmpty()) {
         qCInfo(lcCoreConfig) << "SettingsManager: No old QSettings data, starting fresh";
-        return false;
+        return QJsonObject{};
     }
 
     qCInfo(lcCoreConfig) << "SettingsManager: Migrating from QSettings to JSON...";
+    QJsonObject root;
 
     // ── 读取 General ──
     {
         QJsonObject general;
         general["language"] = oldStr(old, "General/language", "zh_CN");
         general["startWithSystem"] = old.value("General/startWithSystem", false).toBool();
-        m_root["General"] = general;
+        root["General"] = general;
     }
 
     // ── 读取 UI ──
@@ -343,16 +545,29 @@ bool SettingsManager::migrateFromQSettings()
         QJsonObject ui;
         ui["theme"] = oldStr(old, "UI/theme", "dark");
         ui["closeToTray"] = old.value("UI/closeToTray", false).toBool();
-        m_root["UI"] = ui;
+        root["UI"] = ui;
     }
 
     // ── 读取 Server ──
     {
         QJsonObject server;
         server["listenPort"] = old.value("Server/listenPort", 5921).toInt();
-        server["username"] = oldStr(old, "Server/username");
-        server["password"] = oldStr(old, "Server/password");
-        m_root["Server"] = server;
+        // QVariant::toString() 会将转换失败也返回为空，不能据此推断旧配置允许免密。
+        for (const auto& field : {QStringLiteral("username"), QStringLiteral("password")}) {
+            const auto key = QStringLiteral("Server/") + field;
+            QVariant value = (keys.contains(key) || old.contains(key)) ? old.value(key) : QVariant(QString{});
+            if (!value.convert(QMetaType::fromType<QString>())) return std::nullopt;
+            server[field] = value.toString();
+        }
+        if (old.contains("Server/passwordEnabled")) {
+            const auto flag = old.value("Server/passwordEnabled").toString().toLower();
+            if (flag == "true" || flag == "1") server["passwordEnabled"] = true;
+            else if (flag == "false" || flag == "0") server["passwordEnabled"] = false;
+            else return std::nullopt;
+        }
+        // QSettings 在新文件成功保存后即清理。先核验旧密文，失败时保留全部原数据。
+        if (!legacyCode(server)) return std::nullopt;
+        root["Server"] = server;
     }
 
     // ── 读取 Logging ──
@@ -360,15 +575,17 @@ bool SettingsManager::migrateFromQSettings()
         QJsonObject logging;
         logging["level"] = oldStr(old, "Logging/level", "info");
         logging["rules"] = oldStr(old, "Logging/rules");
-        m_root["Logging"] = logging;
+        root["Logging"] = logging;
     }
 
     // ── 读取 ConnectionHistory ──
-    m_root["ConnectionHistory"] = readLegacyConnectionHistory(old);
+    const auto history = readLegacyConnectionHistoryChecked(old);
+    if (!history || old.status() != QSettings::NoError) return std::nullopt;
+    root["ConnectionHistory"] = *history;
 
-    m_root["version"] = QStringLiteral("1.0");
+    root["version"] = QStringLiteral("1.0");
     qCInfo(lcCoreConfig) << "SettingsManager: Migration data prepared";
-    return true;
+    return root;
 }
 
 void SettingsManager::clearLegacyQSettings()
@@ -393,6 +610,11 @@ void SettingsManager::clearLegacyQSettings()
 }
 
 QJsonArray SettingsManager::readLegacyConnectionHistory(QSettings &oldSettings)
+{
+    return readLegacyConnectionHistoryChecked(oldSettings).value_or(QJsonArray{});
+}
+
+std::optional<QJsonArray> SettingsManager::readLegacyConnectionHistoryChecked(QSettings &oldSettings)
 {
     oldSettings.beginGroup("ConnectionHistory");
     const QStringList hosts       = oldSettings.value("hosts").toStringList();
@@ -477,9 +699,8 @@ QJsonArray SettingsManager::readLegacyConnectionHistory(QSettings &oldSettings)
                                 << "invalid legacy connection history entries during migration";
     }
 
-    // 统一处理：解密 + 验证 + 默认值 + 规范化（密码解密后以 ENC: 格式重新加密写回，
-    // load() 内部会对其剔除的条目自行告警）
+    // 按目标重新加密旧密码。加密失败时中止迁移，避免将空历史写回并清理原始数据。
     ConnectionHistory history;
     history.load(raw);
-    return history.save();
+    return history.saveChecked();
 }

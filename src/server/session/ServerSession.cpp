@@ -18,16 +18,16 @@ ServerSession::ServerSession(qintptr socketDescriptor,
                              const QSslCertificate& cert,
                              const QSslKey& key,
                              ThreadManager* threadMgr,
-                             const QString& serverUsername,
-                             const QString& serverPassword,
+                             const QString& accessCode,
+                             const std::shared_ptr<LoginThrottle>& throttle,
                              QObject* parent)
     : Worker(parent)
     , m_socketDescriptor(socketDescriptor)
     , m_cert(cert)
     , m_key(key)
     , m_threadManager(threadMgr)
-    , m_serverUsername(serverUsername)
-    , m_serverPassword(serverPassword) {
+    , m_accessCode(accessCode)
+    , m_throttle(throttle) {
     m_sessionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     setName(QString("ServerSession_%1").arg(m_sessionId.left(8)));
 }
@@ -48,8 +48,9 @@ bool ServerSession::initialize() {
     // 2. 创建 ClientHandlerWorker（子线程，暂不启动——启动顺序见步骤 5）
     m_clientHandler = new ClientHandlerWorker(m_socketDescriptor,
                                               &m_queues->processedQueue,
-                                              m_serverUsername, m_serverPassword,
+                                              m_accessCode, m_throttle,
                                               m_cert, m_key);
+    m_accessCode.clear();
 
     // 3. 创建 DataProcessingWorker（子线程，autoStart=false，认证成功后才启动）
     m_dataWorker = new DataProcessingWorker();
@@ -62,6 +63,7 @@ bool ServerSession::initialize() {
     // authenticated/disconnected，而连接建立前发射的信号会被 Qt 静默丢弃，
     // 造成 ServerSession 与 worker 认证态永久分裂（回归项：信号丢失→状态分裂）
     connect(m_clientHandler, &ClientHandlerWorker::authenticated, this, [this, dataThreadName]() {
+        if (m_shuttingDown || !m_clientHandler || !m_clientHandler->isConnected()) return;
         m_authenticated = true;
         // 启动 DataProcessingWorker
         (void)m_threadManager->startThread(dataThreadName);
@@ -127,7 +129,7 @@ bool ServerSession::initialize() {
 
     // 5. 启动线程：先注册 DataProc（autoStart=false），再启动 ClientHandler——
     // 后者的 initialize() 立即启动 TLS 握手，认证成功后触发的 authenticated 回调
-    // 需要 data 线程已注册。认证配置（无密码直通 / 有密码 PBKDF2 派生）由
+    // 需要 data 线程已注册。识别码的 PBKDF2 派生由
     // ClientHandlerWorker 在收到握手请求时于本线程同步完成。
     if (!m_threadManager->createThread(dataThreadName,
                                        std::unique_ptr<Worker>(m_dataWorker), false, true, 3)) {
@@ -207,6 +209,7 @@ void ServerSession::wireCursorUpdates(ScreenCaptureWorker* worker) {
 void ServerSession::shutdown() {
     if (m_shuttingDown) return;
     m_shuttingDown = true;
+    m_authenticated = false;
 
     qCInfo(lcServer) << "ServerSession::shutdown() —" << m_sessionId;
 

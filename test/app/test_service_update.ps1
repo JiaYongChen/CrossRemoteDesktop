@@ -1,0 +1,275 @@
+#Requires -Version 5.1
+# Run in a fresh PowerShell process. No elevation or installed service is required.
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+if ($env:OS -ne 'Windows_NT') { throw 'This test requires Windows file sharing semantics.' }
+
+# Load only these top-level declarations, never the script's parameter block or entry point.
+$managementScript = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\windows\unattended\Manage-Unattended.ps1')).ProviderPath
+$tokens = $null
+$parseErrors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($managementScript, [ref]$tokens, [ref]$parseErrors)
+if ($parseErrors.Count) { throw ($parseErrors -join [Environment]::NewLine) }
+foreach ($name in 'Get-PackageFiles', 'Assert-LocalItem', 'Test-ReleaseFiles', 'Get-FileDigest',
+         'Get-VerifiedFrontend', 'Get-VerifiedDigests', 'Copy-NewPackage', 'New-UpdateLock', 'Invoke-ServiceUpdate') {
+    $definitions = @($ast.EndBlock.Statements | Where-Object {
+        $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq $name
+    })
+    if ($definitions.Count -ne 1) { throw "Expected one definition of $name" }
+    $definition = $definitions[0]
+    $commands = $definition.Body.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.CommandAst]
+    }, $true)
+    foreach ($command in $commands) {
+        $called = $command.GetCommandName()
+        if (!$called -or $called -match '(^|\\)(\w+-Service|Start-Process|Invoke-Expression|sc|reg)(\.exe)?$') {
+            throw "Unexpected external operation in $name"
+        }
+    }
+    . ([scriptblock]::Create($definition.Extent.Text))
+}
+
+$files = @('UltraDesktopService.exe', 'UltraDesktopAgent.exe', 'UltraDesktopCredentialProvider.dll',
+           'Qt6Core.dll', 'tls\qopensslbackend.dll', 'tls\qschannelbackend.dll', 'platforms\qwindows.dll')
+$ExpectedVersion = ''
+$ExpectedDigest = ''
+# Known SHA-256 of the concatenated uppercase file hashes for the seven revision-2
+# fixtures in manifest order. Independent of the production digest calculation.
+$approvedDigest = '0cf03829357f9142125c7a4226dbd2ecd9e8664d491457a3b20bcd536760dd79'
+$fixtureName = 'UltraDesktop update ' + [guid]::NewGuid().ToString('N')
+$tempParent = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).ProviderPath
+$fixtureRoot = Join-Path $tempParent $fixtureName
+$null = New-Item -ItemType Directory -Path $fixtureRoot
+
+function New-TestBinary([string]$Path, [byte]$Revision, [byte]$Index) {
+    # Just the DOS header, PE signature and AMD64 machine type. Never executable.
+    $bytes = [byte[]]::new(256)
+    $bytes[0] = 0x4d
+    $bytes[1] = 0x5a
+    $bytes[60] = 0x80
+    $bytes[128] = 0x50
+    $bytes[129] = 0x45
+    $bytes[132] = 0x64
+    $bytes[133] = 0x86
+    $bytes[254] = $Index
+    $bytes[255] = $Revision
+    [IO.File]::WriteAllBytes($Path, $bytes)
+}
+
+function Get-TestSnapshot([string]$Directory) {
+    # Independent of production hash comparison and sensitive to mixed releases.
+    $contents = foreach ($relative in $files) {
+        $path = Join-Path $Directory $relative
+        if ([IO.File]::Exists($path)) { [Convert]::ToBase64String([IO.File]::ReadAllBytes($path)) }
+        else { 'MISSING' }
+    }
+    return ($contents -join '|')
+}
+
+function Get-ServicePhase { return $script:phase }
+
+function Stop-UpdateService {
+    $script:stops++
+    $script:phase = 'Stopped'
+    if ($script:lockLast -and $null -eq $script:heldFile) {
+        # Permit reading and backup, but block writes and replacement of the final TLS file.
+        $script:heldFile = [IO.File]::Open((Join-Path $destination $files[-2]),
+            [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+        $script:lockAcquired = $true
+    }
+}
+
+function Start-UpdateService {
+    $script:starts++
+    $script:phase = 'Running'
+    $script:startedSnapshots += (Get-TestSnapshot $destination)
+}
+
+function Test-UpdatedService {
+    $script:probes++
+    $script:probeSawNew = $script:phase -eq 'Running' -and (Get-TestSnapshot $destination) -ceq $script:newSnapshot
+    if ($StaleProcess -and $probes -eq 1) { return $false }
+    return ($script:probeSawNew -and !$script:failProbe)
+}
+
+function Test-UpdateCase([string]$CaseName, [string]$InitialPhase = 'Running',
+                         [switch]$Identical, [switch]$RejectProbe, [switch]$LockFile,
+                         [switch]$Partial, [switch]$CheckDigest, [switch]$WrongDigest, [switch]$Legacy,
+                         [switch]$StaleProcess) {
+    $caseRoot = Join-Path $fixtureRoot $CaseName
+    $script:Source = Join-Path $caseRoot 'Release files'
+    $script:destination = Join-Path $caseRoot 'Installed files'
+    foreach ($folder in $Source, $destination) {
+        $null = [IO.Directory]::CreateDirectory((Join-Path $folder 'tls'))
+        if (!$Legacy -or $folder -eq $Source) {
+            $null = [IO.Directory]::CreateDirectory((Join-Path $folder 'platforms'))
+        }
+    }
+    $script:ExpectedDigest = ''
+    if ($CheckDigest) { $script:ExpectedDigest = $approvedDigest }
+    if ($WrongDigest) { $script:ExpectedDigest = 'f' + $approvedDigest.Substring(1) }
+    $unchanged = @()
+    for ($index = 0; $index -lt $files.Count; $index++) {
+        $installedRevision = if ($Identical -or ($Partial -and $index -ne 0 -and $index -ne 4)) { 2 } else { 1 }
+        New-TestBinary (Join-Path $Source $files[$index]) 2 $index
+        if ($Legacy -and ($files[$index] -like 'platforms\*' -or $files[$index] -like 'Qt6*')) { continue }
+        $installed = Join-Path $destination $files[$index]
+        New-TestBinary $installed $installedRevision $index
+        if ($Partial -and $installedRevision -eq 2) { $unchanged += $installed }
+    }
+    $sentinel = Join-Path $destination 'device authorization.bin'
+    $marker = [guid]::NewGuid().ToString()
+    [IO.File]::WriteAllText($sentinel, $marker)
+    $original = Get-TestSnapshot $destination
+    $script:newSnapshot = Get-TestSnapshot $Source
+    $script:phase = $InitialPhase
+    $script:starts = 0
+    $script:stops = 0
+    $script:probes = 0
+    $script:startedSnapshots = @()
+    $script:probeSawNew = $false
+    $script:failProbe = $RejectProbe.IsPresent
+    $script:lockLast = $LockFile.IsPresent
+    $script:heldFile = $null
+    $script:lockAcquired = $false
+    $null = Test-ReleaseFiles
+
+    $failure = $null
+    $readLocks = @()
+    try {
+        # A partial update must not even attempt to replace matching components.
+        foreach ($path in $unchanged) {
+            $readLocks += [IO.File]::Open($path, 'Open', 'Read', 'Read')
+        }
+        try {
+            $null = Invoke-ServiceUpdate
+        } catch {
+            $failure = $_
+        }
+    } finally {
+        foreach ($handle in $readLocks) { $handle.Dispose() }
+        if ($null -ne $script:heldFile) { $script:heldFile.Dispose() }
+    }
+    if ([IO.File]::ReadAllText($sentinel) -cne $marker) { throw "Authorization changed in $CaseName" }
+    if ((Get-TestSnapshot $Source) -cne $newSnapshot) { throw "Source was modified in $CaseName" }
+    if ($WrongDigest) {
+        if (!$failure -or $failure.Exception.Message -notlike '*differ from the approved build*') {
+            throw "Expected release digest rejection in $CaseName"
+        }
+        if ($stops -or $starts -or $probes -or $phase -ne $InitialPhase -or
+            (Get-TestSnapshot $destination) -cne $original) {
+            throw "Digest rejection must not disturb the installed service in $CaseName"
+        }
+    } elseif ($RejectProbe -or $LockFile) {
+        if (!$failure) { throw "Expected update failure in $CaseName" }
+        if ($LockFile -and (!$lockAcquired -or $probes)) { throw "File lock did not block replacement in $CaseName" }
+        if ($RejectProbe -and (!$probes -or !$probeSawNew)) { throw "Probe never saw the new release in $CaseName" }
+        if ($phase -ne $InitialPhase -or (Get-TestSnapshot $destination) -cne $original) {
+            throw "Incomplete rollback in $CaseName"
+        }
+        if ($Legacy -and (Test-Path -LiteralPath (Join-Path $destination 'platforms'))) {
+            throw "Rollback left new plugin directory in $CaseName"
+        }
+        if ($InitialPhase -eq 'Running' -and (!$starts -or $startedSnapshots[-1] -cne $original)) {
+            throw "Original files must be restored before restarting in $CaseName"
+        }
+    } else {
+        if ($failure) { throw $failure }
+        if ($phase -ne 'Running' -or (Get-TestSnapshot $destination) -cne $newSnapshot) {
+            throw "Update did not install the complete release in $CaseName"
+        }
+        if ($StaleProcess) {
+            if ($probes -ne 2 -or $stops -ne 1 -or $starts -ne 1) { throw 'Expected the stale process to restart once' }
+        } elseif ($Identical) {
+            if ($stops -or $starts -ne [int]($InitialPhase -eq 'Stopped') -or !$probeSawNew) {
+                throw 'Expected the current service to be running and verified without restarting'
+            }
+        } elseif ($stops -ne [int]($InitialPhase -eq 'Running') -or $starts -ne 1 -or !$probeSawNew -or $startedSnapshots[0] -cne $newSnapshot) {
+            throw 'Expected the updated service to start and pass verification'
+        }
+    }
+    Write-Output "PASS $CaseName"
+}
+
+function Test-InstallPackage([string]$Build, [switch]$RejectDigest) {
+    $files = Get-PackageFiles $Build
+    $caseRoot = Join-Path $fixtureRoot "install $Build $RejectDigest"
+    $Source = Join-Path $caseRoot 'source'
+    $destination = Join-Path $caseRoot 'installed'
+    $null = [IO.Directory]::CreateDirectory($destination)
+    foreach ($file in $files) {
+        $path = Join-Path $Source $file
+        $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+        New-TestBinary $path 2 1
+    }
+    if ($files.Count -ne 13 -or ('platforms\qwindowsd.dll' -in $files) -ne ($Build -eq 'Debug') -or
+        ('Qt6Cored.dll' -in $files) -ne ($Build -eq 'Debug')) { throw "Wrong package layout: $Build" }
+    $ExpectedDigest = if ($RejectDigest) { '0' * 64 } else { '' }
+    $failed = $false
+    try { Copy-NewPackage } catch {
+        if ($_.Exception.Message -notlike '*differ from the approved build*') { throw }
+        $failed = $true
+    }
+    if ($failed -ne $RejectDigest.IsPresent) { throw "Unexpected approval state for $Build" }
+    if ($RejectDigest) {
+        if (Get-ChildItem -LiteralPath $destination -Force) { throw 'Unverified package copied' }
+    } elseif ((Get-TestSnapshot $Source) -cne (Get-TestSnapshot $destination)) {
+        throw "Incomplete $Build install"
+    }
+    Write-Output "PASS install $Build reject=$RejectDigest"
+}
+
+try {
+    Test-InstallPackage 'Debug'
+    Test-InstallPackage 'Release'
+    Test-InstallPackage 'Release' -RejectDigest
+    $destination = $fixtureRoot
+    $frontendPath = Join-Path $fixtureRoot 'UltraDesktop.exe'
+    New-TestBinary $frontendPath 2 0
+    $frontendDigest = Get-VerifiedFrontend $fixtureRoot ''
+    if ((Get-VerifiedFrontend $fixtureRoot $frontendDigest) -ne $frontendDigest) { throw 'Frontend identity mismatch' }
+    New-TestBinary $frontendPath 3 0
+    $rejected = $false
+    try { $null = Get-VerifiedFrontend $fixtureRoot $frontendDigest } catch {
+        if ($_.Exception.Message -ne 'Unexpected frontend executable.') { throw }
+        $rejected = $true
+    }
+    if (!$rejected) { throw 'Same-name replacement frontend must be rejected' }
+    $lock = New-UpdateLock
+    try {
+        $blocked = $false
+        try { $second = New-UpdateLock; $second.Dispose() } catch { $blocked = $true }
+        if (!$blocked) { throw 'An update in progress must exclude a second updater.' }
+    } finally { $lock.Dispose() }
+    if (Test-Path -LiteralPath (Join-Path $destination '.update.lock')) { throw 'Update lock remained on disk' }
+    Write-Output 'PASS concurrent update lock'
+    Test-UpdateCase 'same files' -Identical
+    Test-UpdateCase 'start stopped service' -Identical -InitialPhase Stopped
+    Test-UpdateCase 'startup probe failure' -Identical -InitialPhase Stopped -RejectProbe
+    Test-UpdateCase 'running process version changed' -Identical -StaleProcess
+    Test-UpdateCase 'update stopped service' -InitialPhase Stopped
+    Test-UpdateCase 'add missing dependencies' -Legacy -CheckDigest
+    Test-UpdateCase 'rollback legacy package' -Legacy -RejectProbe
+    Test-UpdateCase 'update with TLS plugins'
+    Test-UpdateCase 'approved release digest' -CheckDigest
+    Test-UpdateCase 'wrong release digest running' -WrongDigest
+    Test-UpdateCase 'wrong release digest stopped' -WrongDigest -InitialPhase Stopped
+    Test-UpdateCase 'partial service and TLS update' -Partial -CheckDigest
+    Test-UpdateCase 'probe rollback running' -RejectProbe
+    Test-UpdateCase 'probe rollback stopped' -InitialPhase Stopped -RejectProbe
+    Test-UpdateCase 'locked TLS plugin' -LockFile
+} finally {
+    $resolved = (Resolve-Path -LiteralPath $fixtureRoot).ProviderPath
+    if ($resolved -ne (Join-Path $tempParent $fixtureName) -or
+        ((Get-Item -LiteralPath $resolved -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Refusing to clean up an unexpected fixture path'
+    }
+    foreach ($entry in Get-ChildItem -LiteralPath $resolved -Force -Recurse) {
+        if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            !$entry.FullName.StartsWith($resolved + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Refusing to follow links outside the fixture'
+        }
+    }
+    Remove-Item -LiteralPath $resolved -Recurse -Force
+}

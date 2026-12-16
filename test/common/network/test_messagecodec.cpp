@@ -1,3 +1,4 @@
+#include "common/network/AccessProof.h"
 #include <QtTest/QTest>
 #include <QtCore/QDataStream>
 #include <QtCore/QIODevice>
@@ -132,8 +133,47 @@ private slots:
         QCOMPARE(dst.clientOS, src.clientOS);
     }
 
+    void versionExchange_rdcpWireContract() {
+        VersionExchange request;
+        request.appVersion = QStringLiteral("5.1.2");
+        request.rdcp.supported = Rdcp::Required | Rdcp::DesktopState;
+        const auto data = request.encode();
+        // 固定小端序和字段偏移，防止编解码两边同步误改而往返测试仍通过。
+        QCOMPARE(data, QByteArray::fromHex("05000000 352e312e32 00000000 00000000 "
+                                           "52444350 0400 07000000 03000000 0000"));
+        VersionExchange decoded;
+        QVERIFY(decoded.decode(data));
+        QCOMPARE(decoded.rdcp.version, Rdcp::Version);
+        QCOMPARE(decoded.rdcp.supported, request.rdcp.supported);
+        QCOMPARE(decoded.rdcp.required, Rdcp::Required);
+        auto legacy = data;
+        legacy.remove(17, 14);
+        QVERIFY(!decoded.decode(legacy));
+        auto corrupt = data;
+        corrupt[17] = char(0);
+        QVERIFY(!decoded.decode(corrupt));
+
+        VersionExchangeResponse reply;
+        reply.appVersion = QStringLiteral("5.0.0");
+        reply.rdcp = Rdcp::serviceOffer();
+        reply.status = Rdcp::Status::MissingCapability;
+        reply.unattended = true;
+        const auto response = reply.encode();
+        VersionExchangeResponse result;
+        QVERIFY(result.decode(response));
+        QCOMPARE(result.rdcp.version, Rdcp::Version);
+        QCOMPARE(result.rdcp.supported, reply.rdcp.supported);
+        QCOMPARE(result.rdcp.required, reply.rdcp.required);
+        QCOMPARE(result.status, Rdcp::Status::MissingCapability);
+        QVERIFY(!result.decode(response.chopped(16))); // 4.x 响应没有协商区
+        QVERIFY(!result.decode(response.chopped(15))); // 仅带服务角色的旧响应
+        auto malformed = response;
+        malformed[malformed.size() - 2] = '\xff';
+        QVERIFY(!result.decode(malformed));
+    }
+
     // ── VersionExchangeResponse（身份字段 + 认证参数）──
-    void versionExchangeResponse_roundtrip_passwordMode() {
+    void versionExchangeResponse_roundtrip_accessCode() {
         VersionExchangeResponse src;
         src.appVersion = QStringLiteral("1.0.0");
         src.serverName = QStringLiteral("UltraDesktop Server");
@@ -151,9 +191,16 @@ private slots:
         QCOMPARE(dst.iterations, src.iterations);
         QCOMPARE(dst.keyLength, src.keyLength);
         QCOMPARE(dst.saltHex, src.saltHex);
+        QVERIFY(!dst.unattended);
+        src.unattended = true;
+        QVERIFY(dst.decode(src.encode()));
+        QVERIFY(dst.unattended);
+        auto malformed = src.encode();
+        malformed.back() = char(2);
+        QVERIFY(!dst.decode(malformed));
     }
 
-    // 无密码模式：盐值为空、参数为 0，客户端据此等待服务端直通认证
+    // 已核验的本机环回连接允许空盐
     void versionExchangeResponse_roundtrip_noPasswordMode() {
         VersionExchangeResponse src;
         src.appVersion = QStringLiteral("1.0.0");
@@ -337,14 +384,43 @@ private slots:
         QVERIFY(!dst.decode(payload));
     }
 
+    void authenticationRequest_containsOnlyProof() {
+        AuthenticationRequest src;
+        src.passwordHash = QString(64, 'a');
+        const auto data = src.encode();
+        QCOMPARE(data.size(), 4 + 64);
+        AuthenticationRequest dst;
+        QVERIFY(dst.decode(data));
+        QCOMPARE(dst.passwordHash, src.passwordHash);
+        QVERIFY(!dst.decode(QByteArray(4, 0) + data));  // 拒绝旧格式
+    }
+
     void authenticationRequest_decode_trailingBytes_fails() {
         AuthenticationRequest src;
-        src.username = QStringLiteral("user");
         src.passwordHash = QStringLiteral("0123456789abcdef");
         QByteArray payload = src.encode();
         payload.append('\x99');
         AuthenticationRequest dst;
         QVERIFY(!dst.decode(payload));
+    }
+
+    void serverProofIsBoundToCertificateAndDirection() {
+        const QByteArray key(32, 'k'), certificate(32, 'a');
+        AuthenticationResponse src{};
+        src.result = AuthResult::SUCCESS;
+        src.serverProof = AccessProof::server(key, certificate);
+        QCOMPARE(src.serverProof.size(), 32);
+        QVERIFY(src.serverProof != AccessProof::client(key, certificate));
+        QVERIFY(src.serverProof != AccessProof::server(key, QByteArray(32, 'b')));
+        QVERIFY(AccessProof::server({}, certificate).isEmpty());
+        const auto raw = src.encode();
+        AuthenticationResponse decoded{};
+        QVERIFY(decoded.decode(raw));
+        QCOMPARE(decoded.serverProof, src.serverProof);
+        QVERIFY(!decoded.decode(raw.chopped(1)));
+        QVERIFY(!decoded.decode(raw + 'x'));
+        src.result = AuthResult::INVALID_CREDENTIALS;
+        QVERIFY(src.encode().isEmpty());
     }
 
     void authenticationResponse_decode_trailingBytes_fails() {
@@ -376,10 +452,9 @@ private slots:
         QByteArray payload;
         QDataStream out(&payload, QIODevice::WriteOnly);
         out.setByteOrder(QDataStream::LittleEndian);
-        out << quint32(1);                 // username 长度=1
+        out << quint32(1);                 // 识别码证明长度=1
         const QByteArray badUtf8(1, '\xFF');
         out.writeRawData(badUtf8.constData(), badUtf8.size());
-        out << quint32(0);                 // passwordHash 空
         AuthenticationRequest dst;
         QVERIFY(!dst.decode(payload));
     }

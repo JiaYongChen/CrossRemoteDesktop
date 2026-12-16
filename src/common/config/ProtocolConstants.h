@@ -8,6 +8,9 @@ namespace ProtocolConstants {
 inline constexpr quint32 ProtocolMagic     = 0x52444350;   // "RDCP"
 inline constexpr quint32 SerializedHeaderSize{4 * sizeof(quint32) + sizeof(quint64)}; // 24 bytes, brace init prevents narrowing
 
+// 仅标识请求意图。两端都必须独立验证当前环回连接的本机身份。
+inline constexpr char SelfClientName[] = "UltraDesktop Self";
+
 // ---- 消息字段长度上限 ----
 inline constexpr quint32 MaxAppVersionLength     = 32;  // 版本字符串线上长度上限
 inline constexpr quint32 MaxUsernameLength       = 256; // 用户名长度上限（UTF-8 字节数）

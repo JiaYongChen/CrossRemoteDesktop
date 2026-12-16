@@ -14,6 +14,7 @@
 
 class ClientHandlerWorker;
 class DataProcessingWorker;
+class LoginThrottle;
 class ScreenCaptureWorker;
 class ThreadManager;
 
@@ -33,8 +34,8 @@ public:
                            const QSslCertificate& cert,
                            const QSslKey& key,
                            ThreadManager* threadMgr,
-                           const QString& serverUsername,
-                           const QString& serverPassword,
+                           const QString& accessCode,
+                           const std::shared_ptr<LoginThrottle>& throttle,
                            QObject* parent = nullptr);
     ~ServerSession() override;
 
@@ -143,8 +144,8 @@ private:
     QString m_clientHandlerThreadName;
 
     QString m_sessionId;
-    QString m_serverUsername;
-    QString m_serverPassword;
+    QString m_accessCode;
+    std::shared_ptr<LoginThrottle> m_throttle;
     std::atomic<bool> m_authenticated{false};
     bool m_shuttingDown = false;
 };

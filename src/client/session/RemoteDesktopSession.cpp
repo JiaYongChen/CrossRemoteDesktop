@@ -3,7 +3,9 @@
 #include <QtCore/QFileInfo>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QTimer>
+#include <QtWidgets/QAbstractButton>
 #include <QtWidgets/QApplication>
+#include <QtWidgets/QCheckBox>
 #include <QtWidgets/QDialog>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLabel>
@@ -23,6 +25,7 @@
 #include "client/window/GLTextureViewport.h"
 #include "client/window/InputForwarder.h"
 #include "common/clipboard/ClipboardManager.h"
+#include "common/config/RemoteAccessSettings.h"
 #include "common/config/SettingsManager.h"
 #include "common/logging/LoggingCategories.h"
 #include "common/network/Protocol.h"
@@ -57,13 +60,17 @@ RemoteDesktopSession::~RemoteDesktopSession() {
     }
 }
 
+void RemoteDesktopSession::setLocalServiceIdentity(quint16 port, const QByteArray& identity) {
+    m_connectionManager->setLocalServiceIdentity(port, identity);
+}
+
 void RemoteDesktopSession::createNetworkComponents() {
     // ConnectionManager 构造函数内部创建 TcpClient（Qt 父子关系）
     m_connectionManager = new ConnectionManager(this, m_settings);
     m_connectionManager->setViewOnly(m_params.viewOnly);
 
     // ── 预设认证凭证（在 connectToHost 前，handleHandshakeResponse 会自动使用）──
-    m_connectionManager->setCredentials(m_params.username, m_params.password);
+    m_connectionManager->setAccessCode(m_params.accessCode);
 
     // ── 网络参数配置 ──
     m_connectionManager->setConnectionTimeout(m_params.connectionTimeout);
@@ -176,11 +183,7 @@ void RemoteDesktopSession::createWindow() {
     // 剪贴板共享标志（供 toggleViewOnly 恢复时使用）
     m_window->setShareClipboard(m_params.shareClipboard);
 
-    // 剪贴板同步
-    ClipboardManager* clipboardMgr = m_window->findChild<ClipboardManager*>();
-    if (clipboardMgr) {
-        clipboardMgr->setEnabled(m_params.shareClipboard && !m_params.viewOnly);
-    }
+    m_connectionManager->setClipboardEnabled(m_params.shareClipboard && !m_params.viewOnly);
 
     // 远程光标显隐
     if (cursorMgr) {
@@ -195,9 +198,12 @@ void RemoteDesktopSession::createWindow() {
 
 void RemoteDesktopSession::wireSignals() {
 #ifdef Q_OS_WIN
-    new WindowsLogin(m_connectionManager, m_window, m_params.host, static_cast<quint16>(m_params.port));
+    auto* login = new WindowsLogin(m_connectionManager, m_window, m_params.host, static_cast<quint16>(m_params.port));
+    connect(login, &WindowsLogin::failed, this, &RemoteDesktopSession::onConnectionError);
 #endif
     ConnectionLifecycle* lifecycle = m_window->connectionLifecycle();
+    lifecycle->setEndpoint(m_params.host, static_cast<quint16>(m_params.port));
+    connect(lifecycle, &ConnectionLifecycle::retryRequested, this, &RemoteDesktopSession::start);
     connect(m_protocolSession, &ProtocolSession::desktopStateChanged, m_window,
             [this](DesktopState state, bool viewOnly) {
         if (!m_window) return;
@@ -227,6 +233,8 @@ void RemoteDesktopSession::wireSignals() {
             lifecycle, &ConnectionLifecycle::onConnecting);
     connect(m_connectionManager, &ConnectionManager::connected,
             lifecycle, &ConnectionLifecycle::onConnected);
+    connect(m_connectionManager, &ConnectionManager::authenticated,
+            lifecycle, &ConnectionLifecycle::onAuthenticated);
     connect(m_connectionManager, &ConnectionManager::disconnected,
             lifecycle, &ConnectionLifecycle::onDisconnected);
     connect(m_connectionManager, &ConnectionManager::reconnecting,
@@ -235,68 +243,40 @@ void RemoteDesktopSession::wireSignals() {
     // ── 认证成功：启动会话 + 补发剪贴板 + 上报实际通过验证的凭据 ──
     connect(m_connectionManager, &ConnectionManager::authenticated,
             this, [this] {
-                if ( !m_window ) return;
+                if (m_closing || !m_window) return;
                 m_protocolSession->startSession();
-                if (ClipboardManager* clipboardMgr = m_window->findChild<ClipboardManager*>()) {
-                    if (m_connectionManager->isPaired()) {
-                        m_window->setShareClipboard(false);
-                        clipboardMgr->setEnabled(false);
-                    } else if (clipboardMgr->isEnabled()) {
-                        clipboardMgr->resync();
-                    }
+                if (!m_connectionManager->isUnattended()) {
+                    auto* clipboard = m_window->findChild<ClipboardManager*>();
+                    if (clipboard && clipboard->isEnabled()) clipboard->resync();
                 }
-                emit authenticated(m_connectionId, m_connectionManager->username(),
-                                   m_connectionManager->password());
+                const bool self = m_connectionManager->isSelfConnection();
+                emit authenticated(m_connectionId, self ? QString{} : m_connectionManager->accessCode(),
+                                   !self && m_params.rememberAccessCode);
             });
 
     // ── 认证失败（预期结果，非系统故障）──
     connect(m_connectionManager, &ConnectionManager::authenticationFailed,
-            this, [this, lifecycle](AuthResult result, const QString& message) {
-                switch ( result ) {
-                case AuthResult::INVALID_CREDENTIALS:
-                    if ( m_authDialogPending ) return;  // 重入守卫：防 200ms 窗口期重复弹框
+            this, [this](AuthResult result, const QString& message) {
+                if (m_closing || !m_window || m_authDialogPending) return;
+                if (result == AuthResult::INVALID_CREDENTIALS) {
                     m_authDialogPending = true;
-                    lifecycle->setAuthRetryPending(true);
-                    QTimer::singleShot(200, m_window, [this, message]() {
-                        if ( m_window ) showCredentialDialog(message);
-                    });
-                    break;
-                case AuthResult::ACCESS_DENIED:
-                    // 终态：提示锁定信息后静默关窗。无重试入口，MessageBox 确认即关窗
-                    if ( m_authDialogPending ) return;
-                    m_authDialogPending = true;
-                    QTimer::singleShot(200, m_window, [this, message]() {
-                        if ( !m_window ) { m_authDialogPending = false; return; }
-                        QMessageBox::warning(m_window, tr("登录已锁定"), message);
-                        m_authDialogPending = false;
-                        m_window->close();
-                    });
-                    break;
+                    m_window->connectionLifecycle()->setAuthRetryPending(true);
+                    showCredentialDialog(message);
+                } else {
+                    const auto title = result == AuthResult::ACCESS_DENIED ? tr("登录已锁定") : tr("认证失败");
+                    showTerminalWarning(title, message);
                 }
             });
 
-    // ── 版本不匹配（握手版本闸门不通过）──
+    // 协商失败单独提示，保留两端应用和协议版本便于排查。
     connect(m_connectionManager, &ConnectionManager::versionMismatched,
-            this, [this, lifecycle](const QString& serverVer, const QString& localVer) {
-                // 同样挂起终端处理：versionMismatched 后连接立即断开，
-                // 对话框 exec 期间不得触发关窗
-                lifecycle->setAuthRetryPending(true);
-                showVersionMismatchDialog(serverVer, localVer);
-                lifecycle->setAuthRetryPending(false);
+            this, [this](const QString& reason, const QString& details) {
+                showTerminalWarning(tr("版本不兼容"), reason, details);
             });
 
-    // ── 连接层故障 → UI + 上层（TcpClient 经 ConnectionManager 直传，保留中文诊断）──
-    connect(m_connectionManager, &ConnectionManager::errorOccurred,
-            this, [this](const RdError& error) {
-                if ( m_window ) {
-                    m_window->connectionLifecycle()->onErrorOccurred(error);
-                }
-                emit errorOccurred(error);
-            });
-
-    // ── 转发协议层错误 ──
+    // ProtocolSession 已转发 ConnectionManager 的故障，仅在这里分发给窗口和主界面。
     connect(m_protocolSession, &ProtocolSession::sessionError,
-            this, &RemoteDesktopSession::errorOccurred);
+            this, &RemoteDesktopSession::onConnectionError);
 
     // ── 转发解码错误（DecodeWorker 失败流首帧上报）──
     connect(m_decodePipeline, &DecodePipeline::decodeError,
@@ -319,6 +299,13 @@ void RemoteDesktopSession::wireSignals() {
     // ── 剪贴板 ──
     ClipboardManager* clipboardMgr = m_window->findChild<ClipboardManager*>();
     if (clipboardMgr) {
+        connect(m_window, &ClientRemoteWindow::clipboardSharingChanged,
+                m_connectionManager, &ConnectionManager::setClipboardEnabled);
+        connect(m_connectionManager, &ConnectionManager::clipboardActiveChanged,
+                clipboardMgr, [this, clipboardMgr](bool active) {
+            clipboardMgr->setEnabled(active);
+            if (!active) m_fileTransferManager->cancelAllTransfers();
+        });
         connect(clipboardMgr, &ClipboardManager::clipboardTextChanged,
             m_protocolSession, &ProtocolSession::sendClipboardText);
         connect(clipboardMgr, &ClipboardManager::clipboardImageChanged,
@@ -339,10 +326,12 @@ void RemoteDesktopSession::wireSignals() {
                 this, [this](const ClipboardFileList& files) {
             FileTransferManager* ftm = m_fileTransferManager;
             if (!ftm) return;
+            ftm->releaseCompletedDownloads();
             for (int i = 0; i < files.files.size(); ++i) {
                 if (files.files.at(i).isDirectory) continue;
-                if (ftm->hasTransfer(i)) continue;  // 已有活跃/已完成传输，跳过
+                if (ftm->hasTransfer(i)) continue;  // 保留同一索引上尚未完成的传输
                 ftm->requestRemoteFile(i, files);
+                if (!ftm->hasTransfer(i)) continue;
                 if (files.files.at(i).fileSize <= FileTransferManager::kSmallFileThreshold)
                     m_protocolSession->sendClipboardFileRequest(static_cast<quint32>(i));
                 else
@@ -430,7 +419,14 @@ void RemoteDesktopSession::wireSignals() {
         this, &RemoteDesktopSession::close);
 }
 
+void RemoteDesktopSession::onConnectionError(const RdError& error) {
+    if (m_closing || !m_window || m_authDialogPending) return;
+    m_window->connectionLifecycle()->onErrorOccurred(error);
+    emit errorOccurred(error);
+}
+
 void RemoteDesktopSession::start() {
+    if (m_closing || !m_window || m_authDialogPending) return;
     qCInfo(lcClientSession) << "RemoteDesktopSession::start() — connecting to"
                       << m_params.host << ":" << m_params.port
                       << "[" << m_connectionId << "]";
@@ -445,6 +441,7 @@ void RemoteDesktopSession::close() {
     qCInfo(lcClientSession) << "RemoteDesktopSession::close() — starting for" << m_connectionId;
 
     if (m_window) {
+        m_window->connectionLifecycle()->onUserDisconnect();
         disconnect(m_window, &ClientRemoteWindow::windowClosed, this, &RemoteDesktopSession::close);
     }
 
@@ -473,31 +470,28 @@ void RemoteDesktopSession::close() {
 }
 
 void RemoteDesktopSession::showCredentialDialog(const QString& errorMessage) {
-    if (!m_window) return;
+    auto* dialog = new QDialog(m_window);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowTitle(tr("认证失败"));
+    dialog->setMinimumWidth(320);
 
-    // 不使用 m_window 作为父对象——m_window 有 WA_DeleteOnClose，
-    // 嵌套事件循环中若窗口关闭会导致 Qt 对栈对象调用 delete（未定义行为）
-    QDialog dialog(nullptr);
-    dialog.setWindowTitle(tr("认证失败"));
-    dialog.setMinimumWidth(320);
-
-    auto* layout = new QVBoxLayout(&dialog);
+    auto* layout = new QVBoxLayout(dialog);
 
     // 错误信息（红色）
     auto* errorLabel = new QLabel(errorMessage);
+    errorLabel->setTextFormat(Qt::PlainText);
     errorLabel->setStyleSheet("color: #d32f2f; font-weight: bold;");
     layout->addWidget(errorLabel);
 
-    // 用户名可编辑（服务端已统一失败响应，用户名/密码错误不可区分）
-    layout->addWidget(new QLabel(tr("用户名:")));
-    auto* usernameEdit = new QLineEdit(m_connectionManager->username());
-    layout->addWidget(usernameEdit);
-
-    // 密码（始终可编辑）
-    layout->addWidget(new QLabel(tr("密码:")));
-    auto* passwordEdit = new QLineEdit();
-    passwordEdit->setEchoMode(QLineEdit::Password);
-    layout->addWidget(passwordEdit);
+    layout->addWidget(new QLabel(tr("识别码")));
+    auto* code = new QLineEdit(dialog);
+    code->setObjectName(QStringLiteral("accessCodeEdit"));
+    code->setMaxLength(256);
+    code->setEchoMode(QLineEdit::Password);
+    layout->addWidget(code);
+    auto* remember = new QCheckBox(tr("记住识别码"), dialog);
+    remember->setChecked(m_params.rememberAccessCode);
+    layout->addWidget(remember);
 
     // 按钮
     auto* buttonLayout = new QHBoxLayout();
@@ -508,39 +502,44 @@ void RemoteDesktopSession::showCredentialDialog(const QString& errorMessage) {
     buttonLayout->addWidget(cancelBtn);
     layout->addLayout(buttonLayout);
 
-    connect(retryBtn, &QPushButton::clicked, &dialog, &QDialog::accept);
-    connect(cancelBtn, &QPushButton::clicked, &dialog, &QDialog::reject);
-
-    // 布局完成后定位到窗口中心（adjustSize 确保 rect 为实际尺寸而非默认值）
-    dialog.adjustSize();
-    if (m_window->isVisible()) {
-        dialog.move(m_window->geometry().center() - dialog.rect().center());
-    }
-
-    if (dialog.exec() == QDialog::Accepted) {
-        m_connectionManager->updateCredentials(usernameEdit->text().trimmed(),
-                                               passwordEdit->text());
-        m_connectionManager->connectToHost(m_params.host, m_params.port);
-    } else {
-        m_window->close();
-    }
-
-    m_window->connectionLifecycle()->setAuthRetryPending(false);
-    m_authDialogPending = false;   // 解除重入守卫，允许下次失败重弹
+    retryBtn->setEnabled(false);
+    retryBtn->setDefault(true);
+    connect(code, &QLineEdit::textChanged, dialog, [retryBtn](const QString& value) {
+        retryBtn->setEnabled(RemoteAccessSettings::validCode(value));
+    });
+    connect(retryBtn, &QPushButton::clicked, dialog, &QDialog::accept);
+    connect(cancelBtn, &QPushButton::clicked, dialog, &QDialog::reject);
+    connect(dialog, &QDialog::finished, this, [this, code, remember](int result) {
+        if (m_closing || !m_window) return;
+        if (result != QDialog::Accepted || !RemoteAccessSettings::validCode(code->text())) {
+            close();
+            return;
+        }
+        m_params.accessCode = code->text();
+        m_params.rememberAccessCode = remember->isChecked();
+        m_connectionManager->setAccessCode(m_params.accessCode);
+        // 新连接可能同步报告错误，先解除旧认证对话框对终态提示的抑制。
+        m_authDialogPending = false;
+        m_window->connectionLifecycle()->setAuthRetryPending(false);
+        start();
+    });
+    dialog->open();
 }
 
-void RemoteDesktopSession::showVersionMismatchDialog(const QString& serverVer,
-                                                     const QString& localVer) {
-    if (!m_window) return;
-
-    QMessageBox msgBox(m_window);
-    msgBox.setWindowTitle(tr("版本不兼容"));
-    msgBox.setText(tr("远程主机版本与本机不兼容。"));
-    msgBox.setInformativeText(tr("远程: %1\n本机: %2").arg(serverVer, localVer));
-    msgBox.setIcon(QMessageBox::Warning);
-    msgBox.setStandardButtons(QMessageBox::Ok);
-    msgBox.setDefaultButton(QMessageBox::Ok);
-    msgBox.exec();
-
-    m_window->close();
+void RemoteDesktopSession::showTerminalWarning(const QString& title, const QString& message,
+                                               const QString& details) {
+    if (m_closing || !m_window || m_authDialogPending) return;
+    m_authDialogPending = true;
+    m_window->connectionLifecycle()->setAuthRetryPending(true);
+    auto* box = new QMessageBox(m_window);
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->setTextFormat(Qt::PlainText);
+    box->setWindowTitle(title);
+    box->setText(message);
+    box->setInformativeText(details);
+    box->setIcon(QMessageBox::Warning);
+    box->setStandardButtons(QMessageBox::Ok);
+    box->button(QMessageBox::Ok)->setText(tr("确定"));
+    connect(box, &QMessageBox::finished, this, &RemoteDesktopSession::close);
+    box->open();
 }

@@ -1,4 +1,4 @@
-# 独立构建，安装和注册须由本机管理员显式执行。
+# 独立构建服务组件。应用通过 Windows UAC 授权执行安装和更新。
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
 include_directories("${PROJECT_SOURCE_DIR}/src")
 add_compile_definitions(UNICODE _UNICODE)
@@ -13,15 +13,19 @@ target_link_libraries(ud_wire PUBLIC Qt6::Core)
 set_target_properties(ud_wire PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/lib")
 
 add_library(ud_tls STATIC
+    ${root}/server/clienthandler/AuthHandler.cpp
     ${root}/server/service/TcpServer.cpp
     ${root}/common/config/SettingsManager.cpp
     ${root}/common/config/ConnectionHistory.cpp
+    ${root}/common/crypto/SelfSignedCertificate.cpp
     ${root}/common/crypto/PasswordCrypto.cpp)
 target_link_libraries(ud_tls PUBLIC ud_wire Qt6::Network OpenSSL::SSL OpenSSL::Crypto crypt32 advapi32)
 set_target_properties(ud_tls PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/lib")
 
 
 add_executable(UltraDesktopAgent Agent.cpp
+    ${root}/common/clipboard/ClipboardManager.cpp
+    ${root}/core/transfer/FileTransferManager.cpp
     ${root}/server/capture/windows/WindowsDesktopCapture.cpp
     ${root}/server/simulator/InputSimulator.cpp
     ${root}/server/simulator/KeyboardSimulator.cpp
@@ -36,9 +40,10 @@ set_target_properties(UltraDesktopCredentialProvider PROPERTIES AUTOMOC OFF AUTO
 target_link_libraries(UltraDesktopCredentialProvider PRIVATE advapi32 ole32 shlwapi secur32 credui user32 uuid)
 set_property(TARGET UltraDesktopCredentialProvider PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-add_executable(UltraDesktopService Service.cpp Vault.cpp)
+configure_file(ServiceVersion.rc.in ServiceVersion.rc @ONLY)
+add_executable(UltraDesktopService Service.cpp Vault.cpp "${CMAKE_CURRENT_BINARY_DIR}/ServiceVersion.rc")
 target_compile_definitions(UltraDesktopService PRIVATE APP_VERSION_STR="${PROJECT_VERSION}")
-target_link_libraries(UltraDesktopService PRIVATE ud_tls wtsapi32 userenv netapi32)
+target_link_libraries(UltraDesktopService PRIVATE ud_tls wtsapi32 userenv netapi32 iphlpapi)
 add_dependencies(CrossRemoteDesktop UltraDesktopAgent UltraDesktopService UltraDesktopCredentialProvider)
 add_custom_target(ud_unattended_script
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:UltraDesktopService>"
@@ -47,3 +52,14 @@ add_custom_target(ud_unattended_script
         "$<TARGET_FILE_DIR:UltraDesktopService>/Manage-Unattended.ps1"
     VERBATIM)
 add_dependencies(UltraDesktopService ud_unattended_script)
+
+# 自动安装和升级仅使用本配置构建时固定的服务组件和管理脚本。
+add_custom_target(ud_update_manifest
+    COMMAND "${CMAKE_COMMAND}" "-Dconfig=$<CONFIG>" "-Dout=$<TARGET_FILE_DIR:UltraDesktopService>"
+        "-Dqt=${QT6_ROOT_DIR}" "-Dopenssl=${OPENSSL_TP_BIN}" "-Djpeg=${TURBOJPEG_TP_BIN}"
+        "-Dheader=${CMAKE_CURRENT_BINARY_DIR}/UpdateManifest.h"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/BuildUpdateManifest.cmake"
+    VERBATIM)
+add_dependencies(ud_update_manifest UltraDesktopService UltraDesktopAgent UltraDesktopCredentialProvider)
+add_dependencies(CrossRemoteDesktop ud_update_manifest)
+target_include_directories(CrossRemoteDesktop PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

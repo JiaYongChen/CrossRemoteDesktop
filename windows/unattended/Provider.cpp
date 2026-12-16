@@ -86,9 +86,9 @@ class Credential final : public ICredentialProviderCredential2, private Lifetime
     wchar_t sid[192]{};
     bool submitted = false;
 
-    void failed() const {
+    void failed(Command reason = Command::Failed) const {
         Request request;
-        request.command = Command::Failed;
+        request.command = reason;
         request.nonce = nonce;
         Reply reply;
         Unattended::exchange(request, reply);
@@ -153,12 +153,12 @@ public:
         *result = CPGSR_RETURN_CREDENTIAL_FINISHED;
         return S_OK;
     }
-    IFACEMETHODIMP ReportResult(NTSTATUS status, NTSTATUS, PWSTR* text,
+    IFACEMETHODIMP ReportResult(NTSTATUS status, NTSTATUS substatus, PWSTR* text,
                                 CREDENTIAL_PROVIDER_STATUS_ICON* icon) override {
         if (text) *text = nullptr;
         if (icon) *icon = CPSI_NONE;
         if (submitted) {
-            if (status < 0) failed();
+            if (status < 0) failed(loginFailure(static_cast<DWORD>(status), static_cast<DWORD>(substatus)));
             else if (status == 0) {
                 Request request;
                 request.command = Command::Succeeded;

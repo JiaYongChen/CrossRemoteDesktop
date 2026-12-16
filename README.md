@@ -1,13 +1,19 @@
 # UltraDesktop（极域桌面）
 
-跨平台远程桌面应用 —— 客户端和服务端集成在单个可执行文件中。
+跨平台远程桌面应用。Windows 通过独立系统服务提供远程访问，Linux 和 macOS 在主程序内运行服务端。
+
+## 版本兼容性
+
+UltraDesktop **5.0.0** 使用 **RDCP 4**。控制端和被控端可以运行不同的小版本或修订版本。双方需要支持同一通信协议、具备对方要求的必要能力，并达到最低安全版本（当前为 5.0.0）。可选功能仅在双方均支持且获得授权时启用。
+
+**旧版 UltraDesktop 4.x 无法连接新版。** 请升级仍在使用 4.x 的电脑。Windows 被控端还需运行一次新版主程序，让系统服务完成更新。详见 [RDCP 协商规则](docs/ARCHITECTURE.md#版本与兼容性)。
 
 ## 功能
 
 - **屏幕共享**：实时捕获桌面并通过 JPEG 编码传输
 - **远程控制**：键盘/鼠标事件转发，支持仅查看模式
-- **平台后端**：Windows 已接通 DXGI + NVJPEG；Linux 使用稳定的 QScreen + TurboJPEG；macOS 后端已接入构建，待缓存补齐后验证
-- **安全传输**：TLS 1.3 加密 + PKI 证书 + TOFU（首次信任）模型
+- **平台后端**：Windows 通过用户会话进程采集控制台桌面，支持 NVJPEG 解码；Linux 使用稳定的 QScreen + TurboJPEG；macOS 后端已接入构建，待缓存补齐后验证
+- **连接认证**：TLS 加密，使用被控端识别码完成双向验证，后续连接检查服务端证书是否变化
 - **剪贴板同步**：双向同步文本和图片
 - **光标同步**：远程光标形状实时显示
 - **全屏模式**：浮动工具栏 + 缩放控制
@@ -21,7 +27,7 @@
 
 | 功能 | Windows | Linux | macOS |
 |------|:-------:|:-----:|:-----:|
-| 屏幕捕获 | ✅ DXGI → 当前会话 GDI；RDP 使用 GDI | ✅ Qt QScreen；PipeWire 已禁用 | ⚠️ ScreenCaptureKit → Qt QScreen，待验证 |
+| 屏幕捕获 | ✅ 本地控制台 GDI | ✅ Qt QScreen；PipeWire 已禁用 | ⚠️ ScreenCaptureKit → Qt QScreen，待验证 |
 | JPEG 解码 | ✅ NVJPEG → TurboJPEG | ✅ TurboJPEG；VA-API 已禁用 | ⚠️ ImageIO/CoreGraphics → TurboJPEG，待验证 |
 | 输入模拟 | ✅ SendInput | ✅ X11/XTest | ⚠️ CGEvent 源码存在，未整体验证 |
 
@@ -31,30 +37,19 @@
 
 ### 服务端（被控端）
 
-1. 启动应用，点击左侧「启动服务器」
-2. 默认监听端口 `5921`（可在设置中修改）
-3. 状态栏显示"服务器运行中"即就绪
+1. Windows 请保留完整的程序目录，在本地桌面运行 UltraDesktop.exe。程序自动检查、安装、启动或更新系统服务，必要时 Windows 会请求管理员授权。取消授权后仍可连接其他电脑。Linux 和 macOS 沿用进程内服务。
+2. 在主窗口查看本机地址和默认遮掩的识别码。首次使用自动生成 12 位随机码。升级时沿用原有效访问密码。请仅将识别码提供给可信的控制端用户。
+3. 在「应用程序设置 → 通信」可调整监听端口（默认 5921）、自定义或重新生成识别码。识别码区分大小写，不能留空或只含空白字符。恢复默认值也会生成新码。确认状态栏显示「服务器：运行中（5921）」或实际配置的端口。
 
-Windows 使用系统远程桌面（RDP）时，应在要共享的 RDP 登录会话内运行服务端。程序捕获其所在会话的桌面，不会跨 Windows 登录会话采集。RDP 会话使用 GDI 捕获；从本地桌面切入 RDP 时也会自动切换。
-
-Windows x64 Release 默认勾选无人值守访问。受控端首次启动时确认安装，控制端首次连接时核对设备码。服务端无需绑定 Windows 账户。控制端可记住上次成功登录的本地 Windows 凭据，供下次手动连接时登录或解锁。真实锁屏和重启仍需在隔离环境验收，详见 [安装、配对与撤销步骤](docs/WINDOWS_LOCK_SCREEN.md)。
-
-**RDP 窗口最小化导致黑屏**：Windows 的 mstsc 客户端默认可能暂停远端桌面绘制；此时即使网络连接正常，服务端也可能无法获取有效画面。先将 mstsc 恢复到非最小化状态确认。需要保持最小化时，在**发起 mstsc 连接的电脑**上运行以下 PowerShell 命令，仅修改当前用户的 RDP 客户端设置，然后关闭并重新建立 mstsc 连接：
-
-```powershell
-$rdpClientKey = 'HKCU:\Software\Microsoft\Terminal Server Client'
-New-Item -Path $rdpClientKey -Force | Out-Null
-New-ItemProperty -Path $rdpClientKey -Name RemoteDesktop_SuppressWhenMinimized -PropertyType DWord -Value 2 -Force | Out-Null
-```
-
-应用不会自动修改此系统设置；恢复默认行为可删除该注册表值。该设置不能使已断开的 RDP 会话继续生成桌面画面。参考 [SmartBear 的 RDP 最小化说明](https://support.smartbear.com/testcomplete/docs/testing-with/running/via-rdp/in-minimized-window.html)。
-
+Windows 退出主程序后，服务会继续运行并随系统启动。常规页的开机自动启动只控制主程序。详见 [Windows 无人值守访问与登录](docs/WINDOWS_LOCK_SCREEN.md)。
 
 ### 客户端（控制端）
 
-1. 点击「新建连接」，输入服务端 IP 和端口
-2. 可选填写用户名和密码（与服务端设置一致）
-3. 点击「连接」
+1. 点击「新建连接」，输入目标 IP 地址或主机名及端口。
+2. 输入被控端识别码，按需勾选「记住识别码」，点击「连接」。多台控制端可分别使用同一个识别码，无需逐台配对。识别码失效时按提示重输，验证成功后才更新历史。
+3. Windows 被控端桌面已解锁时直接进入。锁屏或待登录时，按提示使用该电脑的 Windows 本地账户登录。Windows 登录凭据与识别码分别管理。服务面向本地控制台，不接管 RDP 会话。
+
+Windows 已解锁的本地控制台可用 `127.0.0.1`、`localhost` 或 `::1` 自连。只有实际环回连接通过后台身份核验后才免输识别码。局域网地址及其他网络地址仍需识别码。
 
 ## 构建
 
@@ -77,5 +72,7 @@ New-ItemProperty -Path $rdpClientKey -Name RemoteDesktop_SuppressWhenMinimized -
 详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ## 变更日志
+
+应用和 RDCP 独立维护。应用版本按未发布批次递增一次，修复与优化升 Patch，新增功能、界面、设置或命令行参数升 Minor。重大架构升级或重大不兼容变化可提议升 Major，执行前须取得用户针对该次升级的明确手动确认。详见[版本管理规则](.claude/memory/project_app_version_semver_rules.md)。
 
 详见 [docs/CHANGELOG.md](docs/CHANGELOG.md)。

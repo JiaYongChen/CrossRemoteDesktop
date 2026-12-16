@@ -7,23 +7,23 @@
 
 namespace Unattended {
 
-enum class Authentication { Refused, ExplicitPasswordless, PasswordVerified };
+enum class Authentication { Refused, CodeVerified, LocalConsole };
 enum class Console { Unavailable, SignedOut, Locked, Unlocked, OtherUser };
 
 struct Access {
     Authentication authentication = Authentication::Refused;
-    bool paired = false;
     bool allowLogin = false;
     bool allowControl = false;
     bool viewOnly = true;
     bool userInitiated = false;
 
     [[nodiscard]] bool mayView() const {
-        return paired && (authentication == Authentication::ExplicitPasswordless
-                          || authentication == Authentication::PasswordVerified);
+        return authentication == Authentication::CodeVerified || authentication == Authentication::LocalConsole;
     }
     [[nodiscard]] bool mayControl() const { return mayView() && allowControl && !viewOnly; }
-    [[nodiscard]] bool maySignIn() const { return mayView() && allowLogin && userInitiated; }
+    [[nodiscard]] bool maySignIn() const {
+        return authentication == Authentication::CodeVerified && allowLogin && userInitiated;
+    }
 };
 
 struct Target {
@@ -32,6 +32,10 @@ struct Target {
     Console state = Console::Unavailable;
     std::uint64_t logonTime = 0;
     bool operator==(const Target&) const = default;
+
+    [[nodiscard]] bool isUnlockedConsole() const {
+        return state == Console::Unlocked && session && session != UINT32_MAX && !sid.empty() && logonTime;
+    }
 };
 
 // 一次请求只允许一个已认证连接向目标会话提交一次。

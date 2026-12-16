@@ -20,7 +20,8 @@ public:
 	~ConnectionDialog();
 
 	void setDefaultPort(int port);
-	void setUsername(const QString& username);
+	void setAccessCode(const QString& code, bool remember);
+	static bool requiresAccessCode(const QString& host);
 
 	/// 重置全部控件到默认状态（新建连接每次打开时调用，清除上次残留输入）
 	void resetToDefaults();
@@ -30,14 +31,9 @@ public:
 	/// 从控件读取并构建 ConnectionParams（内部复用已有 getter）
 	ConnectionParams getConnectionParams() const;
 
-	/// 设置编辑模式：编辑历史记录时隐藏密码可见性切换按钮
-	void setEditingMode(bool editing);
-
 	QString getHostname() const;
 	QString getHostAddress() const;
 	int getPort() const;
-	QString getUsername() const;
-	QString getPassword() const;
 
 	int getColorDepth() const;
 	bool getFullScreen() const;
@@ -59,6 +55,9 @@ public:
 	static void parseHostPort(const QString& input, int defaultPort,
 	                          QString& host, int& port);
 
+signals:
+	void endpointChanged(const QString& host, int port);
+
 protected:
 	void accept() override;
 	void changeEvent(QEvent* event) override;
@@ -66,14 +65,15 @@ protected:
 	void showEvent(QShowEvent* event) override;
 
 private slots:
-	void onTogglePasswordClicked();
+	void onToggleCodeClicked();
 	void onFullScreenToggled(bool checked);
 
 private:
 	void setupConnections();
+	void updateEndpoint();
 	void retranslateButtons();
 
 	Ui::ConnectionDialog* ui;
 	int m_defaultPort;
-	QAction* m_togglePasswordAction = nullptr;
+	QAction* m_toggleCodeAction = nullptr;
 };

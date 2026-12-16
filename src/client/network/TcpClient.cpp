@@ -1,6 +1,8 @@
 #include "TcpClient.h"
 
 #include <QtCore/QDataStream>
+#include <QtCore/QDir>
+#include <QtCore/QFileInfo>
 #include <QtCore/QStringList>
 #include <QtCore/QTimer>
 #include <QtNetwork/QHostAddress>
@@ -13,6 +15,8 @@
 #include "common/logging/LoggingCategories.h"
 #ifdef Q_OS_WIN
 #include "common/platform/DeviceIdentity.h"
+#include "common/platform/LoopbackIdentity.h"
+#include "LocalServiceClient.h"
 #endif
 
 TcpClient::TcpClient(QObject* parent)
@@ -80,41 +84,62 @@ void TcpClient::connectToHost(const QString& hostName, quint16 port) {
     m_isConnected.store(false, std::memory_order_release);
 
 #ifdef Q_OS_WIN
-    // 首次配对也需要设备证书；只有请求客户端证书的 TLS 服务才能收到它。
-    QSslConfiguration clientConfig = QSslConfiguration::defaultConfiguration();
-    clientConfig.setProtocol(QSsl::TlsV1_2OrLater);
-    m_pairPin = Unattended::serverPin(hostName, port);
-    if (!m_pairPin.isEmpty() || QFile::exists(Unattended::identityPath())) {
-        QSslCertificate device;
-        QSslKey privateKey;
-        if ((!m_pairPin.isEmpty() && m_pairPin.size() != 32) || !Unattended::loadIdentity(device, privateKey)) {
-            emit errorOccurred(RdError(ErrorCode::NetworkTlsError,
-                QStringLiteral("UltraDesktop device identity unavailable"), "TcpClient"));
-            return;
-        }
-        clientConfig.setLocalCertificate(device);
-        clientConfig.setPrivateKey(privateKey);
-        clientConfig.setSslOption(QSsl::SslOptionDisableSessionSharing, true);
+    m_localPeer.clear();
+    m_serverPin = Unattended::serverPin(hostName, port);
+    if (!m_serverPin.isEmpty() && (m_serverPin.size() != 32
+        || (m_savedCert && m_savedCert->digest(QCryptographicHash::Sha256) != m_serverPin))) {
+        emit errorOccurred(RdError(ErrorCode::NetworkTlsError,
+            tr("无法核验已保存的服务端身份。"), "TcpClient"));
+        return;
     }
-    m_socket->setSslConfiguration(clientConfig);
 #endif
-
-    // 已注入受信证书 → 以其为 CA 执行 VerifyPeer 服务端身份验证
-    // 未注入（首次连接/测试场景）→ 维持 VerifyNone，由上层完成 TOFU 后注入证书再重连
-    if (!m_pairPin.isEmpty()) {
-        m_socket->setPeerVerifyMode(QSslSocket::VerifyPeer);
-    } else if ( m_savedCert.has_value() ) {
-        QSslConfiguration sslConfig = m_socket->sslConfiguration();
-        sslConfig.addCaCertificate(m_savedCert.value());
-        sslConfig.setPeerVerifyMode(QSslSocket::VerifyPeer);
-        m_socket->setSslConfiguration(sslConfig);
-    } else {
-        m_socket->setPeerVerifyMode(QSslSocket::VerifyNone);
-    }
+    // 远程连接不携带本机设备私钥。首连在识别码双向证明成功后才记录证书。
+    auto config = QSslConfiguration::defaultConfiguration();
+    config.setProtocol(QSsl::TlsV1_2OrLater);
+    config.setSslOption(QSsl::SslOptionDisableSessionSharing, true);
+    if (m_savedCert) config.addCaCertificate(*m_savedCert);
+    config.setPeerVerifyMode(m_savedCert || !m_serverPin.isEmpty()
+                             ? QSslSocket::VerifyPeer : QSslSocket::VerifyNone);
+    m_socket->setSslConfiguration(config);
 
     // 使用TLS加密连接
     m_socket->connectToHostEncrypted(hostName, port);
 }
+
+#ifdef Q_OS_WIN
+void TcpClient::connectToLocalHost(const QString& host, quint16 port, const QSslCertificate& certificate) {
+    const auto pin = Unattended::serverPin(host, port);
+    if (m_socket->state() != QAbstractSocket::UnconnectedState || !LocalDesktop::isSelfHost(host)
+        || !port || certificate.isNull()
+        || (!pin.isEmpty() && pin != certificate.digest(QCryptographicHash::Sha256))) {
+        emit errorOccurred(RdError(ErrorCode::NetworkTlsError,
+            tr("本机服务证书不可用或与已保存的身份不符。"), "TcpClient"));
+        return;
+    }
+
+    auto config = QSslConfiguration::defaultConfiguration();
+    config.setProtocol(QSsl::TlsV1_2OrLater);
+    config.setCaCertificates({certificate});
+    config.setPeerVerifyMode(QSslSocket::VerifyPeer);
+    config.setSslOption(QSsl::SslOptionDisableSessionSharing, true);
+    QSslCertificate device;
+    QSslKey key;
+    if (!Unattended::loadIdentity(device, key)) {
+        emit errorOccurred(RdError(ErrorCode::NetworkTlsError,
+            tr("无法读取 UltraDesktop 设备身份。"), "TcpClient"));
+        return;
+    }
+    config.setLocalCertificate(device);
+    config.setPrivateKey(key);
+    m_serverPin.clear();
+    m_savedCert.reset();
+    m_localPeer = certificate;
+    m_socket->setSslConfiguration(config);
+    // 不依赖 localhost 的名字解析结果，TLS 仍按用户输入的名称校验 SAN。
+    m_socket->connectToHostEncrypted(host == QStringLiteral("::1") ? host : QStringLiteral("127.0.0.1"),
+                                     port, host);
+}
+#endif
 
 void TcpClient::setTrustedCertificate(const QSslCertificate& cert) {
     m_savedCert = cert;
@@ -136,14 +161,9 @@ void TcpClient::disconnectFromHost() {
 
     // 如果仍处于连接状态，优雅断开连接
     if ( m_socket->state() == QAbstractSocket::ConnectedState ) {
-        // 使用非阻塞的优雅断开
+        // 可能同步发出 disconnected，先启动超时保护以便在信号中取消。
+        if (!m_destroying) m_disconnectTimeoutTimer->start();
         m_socket->disconnectFromHost();
-
-        // Fallback: if disconnect takes too long, abort after 1s.
-        // Guarded by m_destroying to prevent starting timers during destruction.
-        if ( !m_destroying ) {
-            m_disconnectTimeoutTimer->start();
-        }
     } else if ( m_socket->state() != QAbstractSocket::UnconnectedState ) {
         // 非连接状态（例如正在连接/正在关闭），直接强制断开
         m_socket->abort();
@@ -183,12 +203,25 @@ void TcpClient::sendMessage(MessageType type, const IMessageCodec& message) {
 
 void TcpClient::onEncrypted() {
     const auto peer = m_socket->peerCertificate();
-    if (!m_pairPin.isEmpty() && (peer.isNull() || peer.digest(QCryptographicHash::Sha256) != m_pairPin
+#ifdef Q_OS_WIN
+    if (!m_localPeer.isNull()) {
+        // peerProcessId 只接受实际环回连接的反向 TCP 四元组。
+        const DWORD pid = LocalDesktop::peerProcessId(*m_socket);
+        if (peer != m_localPeer || !LocalServiceClient::isService(pid)) {
+            emit errorOccurred(RdError(ErrorCode::NetworkTlsError,
+                tr("本机连接的服务进程或证书与预期不符。"), "TcpClient"));
+            abort();
+            return;
+        }
+    }
+#endif
+    if (peer.isNull() || (m_savedCert && peer != *m_savedCert)
+        || (!m_serverPin.isEmpty() && peer.digest(QCryptographicHash::Sha256) != m_serverPin)
         || peer.expiryDate() < QDateTime::currentDateTimeUtc()
-        || peer.effectiveDate() > QDateTime::currentDateTimeUtc())) {
-        m_socket->abort();
+        || peer.effectiveDate() > QDateTime::currentDateTimeUtc()) {
         emit errorOccurred(RdError(ErrorCode::NetworkTlsError,
-            QStringLiteral("UltraDesktop paired server certificate mismatch"), "TcpClient"));
+            tr("服务端证书与已保存的设备不符。"), "TcpClient"));
+        m_socket->abort();
         return;
     }
     qCInfo(lcClient) << "TcpClient::onEncrypted - TLS handshake completed successfully";
@@ -217,8 +250,14 @@ void TcpClient::configureSsl() {
 }
 
 void TcpClient::onSslErrors(const QList<QSslError>& errors) {
-    if (!m_pairPin.isEmpty()) {
-        if (m_socket->peerCertificate().digest(QCryptographicHash::Sha256) != m_pairPin) return;
+    if (!m_serverPin.isEmpty() || m_savedCert) {
+        const auto cert = m_socket->peerCertificate();
+        if ((m_savedCert && cert != *m_savedCert)
+            || (!m_serverPin.isEmpty() && cert.digest(QCryptographicHash::Sha256) != m_serverPin)) {
+            emit errorOccurred(RdError(ErrorCode::NetworkTlsError,
+                tr("服务端证书与已保存的设备不符。"), "TcpClient"));
+            return;
+        }
         for (const auto& error : errors)
             if (error.error() != QSslError::HostNameMismatch
                 && error.error() != QSslError::CertificateUntrusted
@@ -228,22 +267,23 @@ void TcpClient::onSslErrors(const QList<QSslError>& errors) {
         return;
     }
     // 证书链验证失败一律视为致命错误（防 MITM 攻击）。
-    // 提前上报后再忽略：抑制 Qt 随后自动生成的 SslHandshakeFailedError
     QStringList errorStrings;
     for ( const QSslError& error : errors ) {
         errorStrings.append(error.errorString());
     }
-    const QString errorMsg = tr("SSL 证书验证失败: %1").arg(errorStrings.join("; "));
+    const auto peer = m_socket->peerCertificate();
+    const bool changed = m_savedCert && !peer.isNull() && peer != *m_savedCert;
+    const QString errorMsg = changed
+        ? tr("服务端证书与上次保存的证书不一致。请先核实设备身份。%1").arg(errorStrings.join("; "))
+        : tr("SSL 证书验证失败: %1").arg(errorStrings.join("; "));
     qCWarning(lcClient) << "TcpClient::onSslErrors - 致命 SSL 错误:" << errorStrings.join("; ");
     emit errorOccurred(RdError(ErrorCode::NetworkTlsError, errorMsg, "TcpClient"));
-    // 告知 Qt 这些错误已被处理，阻止引擎随后触发 onError(SslHandshakeFailedError)
-    m_socket->ignoreSslErrors();
 }
 
 void TcpClient::onDisconnected() {
     qCInfo(lcClient) << "TcpClient::onDisconnected - TCP connection closed";
 
-    // 停止心跳检查定时器
+    m_disconnectTimeoutTimer->stop();
     m_heartbeatCheckTimer->stop();
 
     m_isConnected.store(false, std::memory_order_release);
@@ -264,7 +304,6 @@ void TcpClient::onDisconnected() {
 }
 
 void TcpClient::onError(QAbstractSocket::SocketError error) {
-    Q_UNUSED(error)
 
     // Guard: do not emit signals during destruction
     if ( m_destroying ) {
@@ -278,20 +317,20 @@ void TcpClient::onError(QAbstractSocket::SocketError error) {
         // 将常见的英文错误信息翻译为中文
         originalError = m_socket->errorString();
         if ( originalError.contains("remote host closed", Qt::CaseInsensitive) ) {
-            errorMsg = "远程主机关闭了连接";
+            errorMsg = tr("远程主机关闭了连接");
         } else if ( originalError.contains("connection refused", Qt::CaseInsensitive) ) {
-            errorMsg = "连接被拒绝";
+            errorMsg = tr("连接被拒绝");
         } else if ( originalError.contains("host not found", Qt::CaseInsensitive) ) {
-            errorMsg = "找不到主机";
+            errorMsg = tr("找不到主机");
         } else if ( originalError.contains("network unreachable", Qt::CaseInsensitive) ) {
-            errorMsg = "网络不可达";
+            errorMsg = tr("网络不可达");
         } else if ( originalError.contains("timeout", Qt::CaseInsensitive) ) {
-            errorMsg = "连接超时";
+            errorMsg = tr("连接超时");
         } else {
             errorMsg = originalError;
         }
     } else {
-        errorMsg = "未知错误";
+        errorMsg = tr("未知错误");
         originalError = "Socket is null";
     }
 
@@ -302,7 +341,9 @@ void TcpClient::onError(QAbstractSocket::SocketError error) {
         << "Original message:" << originalError
         << "Translated message:" << errorMsg;
 
-    emit errorOccurred(RdError(ErrorCode::NetworkConnectionFailed, errorMsg, "TcpClient"));
+    const auto code = error == QAbstractSocket::SslHandshakeFailedError
+        ? ErrorCode::NetworkTlsError : ErrorCode::NetworkConnectionFailed;
+    emit errorOccurred(RdError(code, errorMsg, "TcpClient"));
 }
 
 void TcpClient::onReadyRead() {
@@ -389,29 +430,22 @@ bool TcpClient::pinPeer(const QString& host, quint16 port, const QByteArray& dig
     const auto now = QDateTime::currentDateTimeUtc();
     if (!m_socket->isEncrypted() || digest.size() != 32 || cert.isNull()
         || cert.digest(QCryptographicHash::Sha256) != digest || cert.effectiveDate() > now
-        || cert.expiryDate() < now || deviceDigest().isEmpty()) return false;
+        || cert.expiryDate() < now) return false;
     const auto saved = Unattended::serverPin(host, port);
     if (saved.isEmpty()) {
         QSaveFile file(Unattended::pinFile(host, port));
+        if (!QDir().mkpath(QFileInfo(file.fileName()).absolutePath())) return false;
         if (!file.open(QIODevice::WriteOnly) || file.write(digest) != 32 || !file.commit()) return false;
     } else if (saved != digest) return false;
-    m_pairPin = digest;
+    m_serverPin = digest;
     return true;
 }
 #endif
 
-void TcpClient::pauseHeartbeat() {
-    m_heartbeatCheckTimer->stop();
-}
-
-void TcpClient::resumeHeartbeat() {
-    m_lastHeartbeat = QDateTime::currentDateTime();
-    m_heartbeatCheckTimer->start();
-}
 
 void TcpClient::checkHeartbeat() {
     if ( m_lastHeartbeat.secsTo(QDateTime::currentDateTime()) > NetworkConstants::HeartbeatTimeout / 1000 ) {
-        emit errorOccurred(RdError(ErrorCode::NetworkHeartbeatTimeout, "心跳超时", "TcpClient"));
+        emit errorOccurred(RdError(ErrorCode::NetworkHeartbeatTimeout, tr("心跳超时"), "TcpClient"));
         disconnectFromHost();
     }
 }

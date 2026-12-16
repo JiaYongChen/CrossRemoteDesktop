@@ -1,6 +1,5 @@
 #include "AppVersion.h"
 
-#include <QtCore/QCoreApplication>
 #include <QtCore/QStringList>
 
 namespace {
@@ -10,7 +9,7 @@ bool parseSegment(const QString& segment, int& out) {
     if ( segment.isEmpty() || segment.size() > 3 ) {
         return false;
     }
-    // 前导零拒绝：段长 >1 且首字符为 '0'（防止 "01"→1 绕过严格相等判定）
+    // 前导零拒绝：段长 >1 且首字符为 '0'（防止 "01"→1 产生歧义）
     if ( segment.size() > 1 && segment.at(0) == QLatin1Char('0') ) {
         return false;
     }
@@ -40,17 +39,4 @@ std::optional<AppVersion> AppVersion::parse(const QString& text) {
         return std::nullopt;
     }
     return version;
-}
-
-bool appVersionMatches(const QString& peerVersion) {
-    // 每次调用即时读取 applicationVersion，不缓存——避免 static 局部变量
-    // 在 setApplicationVersion 之前被首次调用时永久锁定为空串
-    const std::optional<AppVersion> localVersion =
-        AppVersion::parse(QCoreApplication::applicationVersion());
-    if ( !localVersion.has_value() ) {
-        return false;   // 本机版本未设置或无效：fail-closed 拒绝一切握手
-    }
-
-    const std::optional<AppVersion> peer = AppVersion::parse(peerVersion);
-    return peer.has_value() && *peer == *localVersion;
 }

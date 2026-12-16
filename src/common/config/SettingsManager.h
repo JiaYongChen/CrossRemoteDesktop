@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonObject>
 #include <QtCore/QMutex>
@@ -60,10 +62,21 @@ public:
      * 通过 INI 格式 QSettings 注入旧数据。
      */
     [[nodiscard]] static QJsonArray readLegacyConnectionHistory(QSettings &oldSettings);
+    /// 只读迁移快照。空对象表示没有旧数据，nullopt 表示读取失败，不得清理旧存储。
+    [[nodiscard]] static std::optional<QJsonObject> readLegacySettings(QSettings &oldSettings);
 
     // ---- 文件操作 ----
 
     bool load();
+    [[nodiscard]] bool loadFailed() const;
+    /// 读取成功后显式调用。仅从未初始化时生成，旧版本的有效密码只迁移一次。
+    [[nodiscard]] bool initializeAccessCode();
+    [[nodiscard]] bool accessCodeGenerated() const;
+    [[nodiscard]] bool accessCodePending() const;
+    [[nodiscard]] bool confirmAccessCode();
+    [[nodiscard]] std::optional<QString> accessCode() const;
+    /// 不允许空码或纯空白。写入失败时保留原有识别码。
+    [[nodiscard]] bool saveAccessCode(const QString &code);
     bool save();
 
     // ---- 基本存取（内部实现，外部通过便捷类型方法访问） ----
@@ -71,9 +84,15 @@ public:
     void setValue(const QString &key, const QVariant &value);
     QVariant value(const QString &key, const QVariant &defaultValue = {}) const;
 
+signals:
+    /// 访问策略或生效凭据已变更且成功落盘，允许接收方直接读取新设置。
+    void remoteAccessChanged();
+
 private:
-    /// 从旧 QSettings 迁移全部配置到 m_root，返回是否存在旧数据被迁移
-    [[nodiscard]] bool migrateFromQSettings();
+    enum class CodeAction { Initialize, Confirm, Save };
+    bool commitAccessCode(CodeAction action, const QString &code = {});
+    [[nodiscard]] std::optional<QString> codeRecordLocked() const;
+    [[nodiscard]] static std::optional<QJsonArray> readLegacyConnectionHistoryChecked(QSettings &oldSettings);
     /// 销毁旧 QSettings 存储（仅在迁移数据成功落盘后调用）
     void clearLegacyQSettings();
     void scheduleSave();
@@ -81,7 +100,10 @@ private:
 
     QJsonObject m_root;
     QString     m_filePath;
+    QString     m_codeFile;         ///< Windows 生产环境使用本机当前用户的独立加密存储
+    bool        m_codeGenerated = false;
     bool        m_isModified = false;
+    bool        m_loadFailed = false;  ///< 读取失败后禁止将默认值回写原配置
     // 迁移数据尚未落盘时为 true，saveLocked() 成功后执行旧数据清理并复位
     bool        m_pendingLegacyCleanup = false;
     mutable QMutex m_mutex;

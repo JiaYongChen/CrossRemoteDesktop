@@ -1,32 +1,55 @@
+#include <algorithm>
 #include <bit>
+#include <cstring>
 #include <functional>
 
+#include <QtCore/QDir>
 #include <QtCore/QLibrary>
-
+#include <QtCore/QScopeGuard>
 #include <QtCore/QTemporaryDir>
 #include <QtNetwork/QHostAddress>
 #include <QtNetwork/QNetworkProxy>
+#include <QtNetwork/QPasswordDigestor>
+#include <QtNetwork/QSslConfiguration>
 #include <QtNetwork/QSslSocket>
 #include <QtTest/QTest>
 
 #include "client/network/ConnectionManager.h"
+#include "common/config/ProtocolConstants.h"
+#include "common/config/SecurityConstants.h"
+#include "common/error/RdError.h"
+#include "common/network/AccessProof.h"
 #include "common/platform/DeviceIdentity.h"
+#include "common/platform/LoopbackIdentity.h"
 #include "server/service/TcpServer.h"
 #include "Peer.h"
 #include "LoginEnvelope.h"
 #include "Console.h"
+#include "ServiceHealth.h"
+#include "UpdatePolicy.h"
 
 #include <credentialprovider.h>
 
 QString Unattended::identityPath() {
     static QTemporaryDir location;
     if (!location.isValid()) return {};
-    return location.filePath("identity.bin");
+    const auto profile = QCoreApplication::instance()->property("testProfile").toString();
+    const auto path = profile.isEmpty() ? location.path() : location.filePath(profile);
+    return QDir().mkpath(path) ? QDir(path).filePath("identity.bin") : QString{};
 }
 
 using namespace Unattended;
 using Clock = AutoLoginCoordinator::Clock;
 using Phase = AutoLoginCoordinator::Phase;
+
+// 模拟前端的零填充消息。MSVC Debug 的 wcscpy_s 会将 NUL 后的缓冲区填充为 0xfe。
+template<size_t N>
+void copyField(wchar_t (&field)[N], const wchar_t* text) {
+    const auto size = wcslen(text);
+    QVERIFY(size < N);
+    std::fill_n(field, N, wchar_t{});
+    std::copy_n(text, size, field);
+}
 
 class UnattendedTest : public QObject {
     Q_OBJECT
@@ -34,7 +57,7 @@ class UnattendedTest : public QObject {
     TcpServer clientIdentity;
 private slots:
     void initTestCase() {
-        QCoreApplication::setApplicationVersion(QStringLiteral("4.0.0"));
+        QCoreApplication::setApplicationVersion(QStringLiteral("5.0.0"));
         QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
         QVERIFY(serverIdentity.generateSelfSignedCertificate());
         QVERIFY(clientIdentity.generateSelfSignedCertificate());
@@ -46,6 +69,12 @@ private slots:
         const auto stopped = token + static_cast<char>(LoginOutcome::Interrupted);
         LoginReceipt receipt;
         QCOMPARE(receipt.complete(ok, peer), CredentialAction::Ignore);
+        receipt.waitForInput(token, peer);
+        QVERIFY(!receipt.inFlight());
+        QCOMPARE(receipt.complete(ok, peer), CredentialAction::Ignore);
+        QCOMPARE(receipt.complete(stopped, token), CredentialAction::Ignore);
+        QCOMPARE(receipt.complete(stopped, peer), CredentialAction::Keep);
+        QCOMPARE(receipt.complete(stopped, peer), CredentialAction::Ignore);
         receipt.begin(token, peer, false, true);
         QCOMPARE(receipt.complete(ok, token), CredentialAction::Ignore);
         QCOMPARE(receipt.complete(peer + char(1), peer), CredentialAction::Ignore);
@@ -58,17 +87,32 @@ private slots:
         receipt.cancel();
         QCOMPARE(receipt.complete(ok, peer), CredentialAction::Ignore);
         receipt.begin(token, peer, false, false);
-        QCOMPARE(receipt.complete(ok, peer), CredentialAction::Keep);
-        receipt.begin(token, peer, true, false);
-        QCOMPARE(receipt.complete(denied, peer), CredentialAction::Forget);
+        QCOMPARE(receipt.complete(ok, peer), CredentialAction::Forget);
+        for (const auto result : {LoginOutcome::Rejected, LoginOutcome::Disabled,
+                                  LoginOutcome::Locked, LoginOutcome::Interrupted}) {
+            receipt.begin(token, peer, true, false);
+            QCOMPARE(receipt.complete(token + static_cast<char>(result), peer), CredentialAction::Keep);
+        }
         receipt.begin(token, peer, false, true);
         QCOMPARE(receipt.complete(denied, peer), CredentialAction::Keep);
     }
 
+    void windowsLoginStatus() {
+        QCOMPARE(loginFailure(0xc000006d, 0), Command::InvalidCredentials);
+        QCOMPARE(loginFailure(0xc000006d, 0xc0000064), Command::InvalidCredentials);
+        QCOMPARE(loginFailure(0xc000006d, 0xc000006a), Command::InvalidCredentials);
+        QCOMPARE(loginFailure(0xc0000234, 0), Command::AccountLocked);
+        QCOMPARE(loginFailure(0xc000006d, 0xc0000234), Command::AccountLocked);
+        QCOMPARE(loginFailure(0xc0000072, 0), Command::AccountDisabled);
+        QCOMPARE(loginFailure(0xc000006e, 0xc0000072), Command::AccountDisabled);
+        QCOMPARE(loginFailure(0xc000006d, 0xc0000071), Command::Failed);
+        QCOMPARE(loginFailure(0xc0000001, 0), Command::Failed);
+    }
+
     void disposableLoginEnvelope() {
         LoginFields input, output;
-        wcscpy_s(input.user, L"test-only");
-        wcscpy_s(input.secret.password, L"synthetic");
+        copyField(input.user, L"test-only");
+        copyField(input.secret.password, L"synthetic");
         LoginEnvelope recipient, wrong;
         const auto key = recipient.issue();
         QCOMPARE(key.size(), 32);
@@ -88,7 +132,7 @@ private slots:
     }
     void signedOutHasNoPreselectedAccount() {
         const auto now = Clock::now();
-        const Access access{Authentication::ExplicitPasswordless, true, true, false, true, true};
+        const Access access{Authentication::CodeVerified, true, false, true, true};
         AutoLoginCoordinator login;
         Target current{7, {}, Console::SignedOut, 0};
         QVERIFY(login.begin(access, 1, current, 31, now));
@@ -126,6 +170,108 @@ private slots:
         record.close();
         QVERIFY(!loadIdentity(cert, key, file));
         QVERIFY(key.isNull() && cert.isNull());
+    }
+
+    void upgradeDefersPolicyMigration() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QDir package(temp.path());
+        QVERIFY(!UpdatePolicy::awaitingUpdate(package));
+        QFile lock(package.filePath(".update.lock"));
+        QVERIFY(lock.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+        QVERIFY(UpdatePolicy::awaitingUpdate(package));
+        lock.close();
+        QVERIFY(lock.remove());
+        QVERIFY(!UpdatePolicy::awaitingUpdate(package));
+    }
+
+    void automaticUpdatePolicy() {
+        using namespace Unattended::UpdatePolicy;
+        const char* const files[] = {"service.exe", "tls/backend.dll"};
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QDir root(dir.path());
+        QVERIFY(root.mkdir("tls"));
+        QVERIFY(digest(root, files).isEmpty());
+        for (const auto* name : files) {
+            QFile file(root.filePath(QString::fromLatin1(name)));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write("old"), 3);
+        }
+        const auto previous = digest(root, files);
+        QCOMPARE(previous.size(), 64);
+        QFile plugin(root.filePath("tls/backend.dll"));
+        QVERIFY(plugin.open(QIODevice::WriteOnly));
+        QCOMPARE(plugin.write("new"), 3);
+        plugin.close();
+        const auto next = digest(root, files);
+        QVERIFY(next != previous);
+        const auto version = QStringLiteral("4.0.0");
+        QCOMPARE(decide(next, next, next, version, version), Decision::Unchanged);
+        QCOMPARE(decide(next, next, previous, version, version), Decision::Update);
+        QCOMPARE(decide(next, next, previous, version, {}), Decision::Update);
+        QCOMPARE(decide(next, previous, next, version, {}), Decision::InvalidPackage);
+        QCOMPARE(decide(next, next, {}, version, {}), Decision::InvalidInstallation);
+        QCOMPARE(decide(next, next, previous, version, "4.1.0"), Decision::NewerInstalled);
+        QCOMPARE(decide(next, next, {}, version, {}, Registration::Missing), Decision::Install);
+        QCOMPARE(decide(next, previous, {}, version, {}, Registration::Missing), Decision::InvalidPackage);
+        QCOMPARE(decide(next, next, next, version, {}, Registration::Stopped), Decision::Start);
+        QCOMPARE(decide(next, next, next, version, version, Registration::Running, false), Decision::Start);
+        QCOMPARE(decide(next, next, previous, version, {}, Registration::Stopped), Decision::Update);
+        QCOMPARE(decide(next, next, next, version, "3.9.0"), Decision::Update);
+        QCOMPARE(decide(next, next, next, version, {}, Registration::Invalid), Decision::InvalidInstallation);
+        const char* const withPlatform[] = {"service.exe", "tls/backend.dll", "platforms/qwindows.dll"};
+        QVERIFY(digest(root, withPlatform).isEmpty());
+        QCOMPARE(decide(next, next, digest(root, withPlatform, true), version, {}), Decision::Update);
+        const char* const missingService[] = {"UltraDesktopService.exe"};
+        QVERIFY(digest(root, missingService, true).isEmpty());
+    }
+
+    void serviceHealthChecksUpdateAndListener() {
+        const auto embedded = QStringLiteral("4.0.1");
+        const auto fresh = ServiceHealth::describe(embedded, 0, 0);
+        QVERIFY(ServiceHealth::matchesUpdate(fresh, embedded, embedded));
+        QVERIFY(!fresh.device[0] && !fresh.account[0] && !fresh.sid[0] && !fresh.secret.password[0]);
+
+        const auto listening = ServiceHealth::describe(embedded, 5921, 5921);
+        QVERIFY(ServiceHealth::matchesUpdate(listening, embedded, embedded));
+        QVERIFY(!ServiceHealth::matchesUpdate(listening, embedded, QStringLiteral("4.0.0")));
+        QVERIFY(!ServiceHealth::matchesUpdate(listening, embedded, {}));
+        const auto newer = ServiceHealth::describe(QStringLiteral("4.10.0"), 5921, 5921);
+        QCOMPARE(ServiceHealth::version(newer), QStringLiteral("4.10.0"));
+        QVERIFY(!ServiceHealth::matchesUpdate(newer, embedded, embedded));
+
+        for (const auto port : {quint16{0}, quint16{5922}}) {
+            const auto unavailable = ServiceHealth::describe(embedded, 5921, port);
+            QCOMPARE(unavailable.error, DWORD(ERROR_NOT_READY));
+            QCOMPARE(ServiceHealth::version(unavailable), embedded);
+            QVERIFY(!ServiceHealth::matchesUpdate(unavailable, embedded, embedded));
+        }
+    }
+
+    void serviceHealthRejectsLegacyOrMalformedReplies() {
+        const auto expected = QStringLiteral("4.0.1");
+        const auto good = ServiceHealth::describe(expected, 5921, 5921);
+        Reply reply;
+        QVERIFY(ServiceHealth::version(reply).isEmpty());
+        reply = good;
+        reply.nonce = 5921; // 旧版的监听器状态没有能力标识。
+        QVERIFY(ServiceHealth::version(reply).isEmpty());
+        reply = good;
+        reply.nonce ^= 1; // 协议版本不同。
+        QVERIFY(ServiceHealth::version(reply).isEmpty());
+        reply = good;
+        reply.error = ERROR_ACCESS_DENIED;
+        QVERIFY(ServiceHealth::version(reply).isEmpty());
+        reply = good;
+        reply.server[2] = 'x';
+        QVERIFY(ServiceHealth::version(reply).isEmpty());
+        reply = good;
+        reply.server[6] = 'x'; // 合法版本和 NUL 后不能携带其他数据。
+        QVERIFY(ServiceHealth::version(reply).isEmpty());
+        std::memset(reply.server, '1', sizeof(reply.server));
+        QVERIFY(ServiceHealth::version(reply).isEmpty());
+        QVERIFY(ServiceHealth::version(ServiceHealth::describe(QStringLiteral("4.01.0"), 0, 0)).isEmpty());
     }
 
     void isolatedPipeRoundTrip() {
@@ -177,15 +323,9 @@ private slots:
         object->Release();
         QCOMPARE(unload(), S_FALSE);
         QCOMPARE(provider->SetUsageScenario(CPUS_CREDUI, 0), E_NOTIMPL);
-        for (auto usage : {CPUS_LOGON, CPUS_UNLOCK_WORKSTATION}) {
+        // 只验证 COM 接口，GetCredentialCount 会主动查询实际系统服务。
+        for (auto usage : {CPUS_LOGON, CPUS_UNLOCK_WORKSTATION})
             QCOMPARE(provider->SetUsageScenario(usage, 0), S_OK);
-            DWORD count{}, selected{};
-            BOOL automatic = TRUE;
-            QCOMPARE(provider->GetCredentialCount(&count, &selected, &automatic), S_OK);
-            QCOMPARE(count, 0UL);
-            QCOMPARE(selected, DWORD(CREDENTIAL_PROVIDER_NO_DEFAULT));
-            QVERIFY(!automatic);
-        }
         provider->Release();
         QCOMPARE(unload(), S_OK);
         QVERIFY(library.unload());
@@ -194,34 +334,32 @@ private slots:
     void policy() {
         const Target locked{3, L"test", Console::Locked, 99};
         const auto now = Clock::now();
-        for (auto auth : {Authentication::ExplicitPasswordless, Authentication::PasswordVerified}) {
-            for (bool readOnly : {false, true}) {
-                const Access access{auth, true, true, true, readOnly, true};
-                QCOMPARE(access.mayControl(), !readOnly);
-                for (auto state : {Console::Locked, Console::SignedOut}) {
-                    Target current = locked;
-                    current.state = state;
-                    AutoLoginCoordinator login;
-                    QVERIFY(login.begin(access, 42, current, 7, now));
-                    QVERIFY(!login.begin(access, 43, current, 8, now));
-                    QVERIFY(!login.consume(12, current, now));
-                    auto other = current;
-                    ++other.session;
-                    QVERIFY(!login.consume(7, other, now));
-                    other = current;
-                    other.sid = L"other";
-                    QVERIFY(!login.consume(7, other, now));
-                    QVERIFY(login.consume(7, current, now));
-                    QVERIFY(!login.consume(7, current, now));
-                    current.state = Console::Unlocked;
-                    login.reconcile(current, now, current.session + 1);
-                    QCOMPARE(login.phase(), Phase::Submitted);
-                    login.reconcile(current, now);
-                    QCOMPARE(login.phase(), Phase::Submitted);
-                    login.reconcile(current, now, current.session);
-                    QCOMPARE(login.phase(), Phase::Idle);
-                    QVERIFY(!login.begin(access, 42, current, 7, now));
-                }
+        for (bool readOnly : {false, true}) {
+            const Access access{Authentication::CodeVerified, true, true, readOnly, true};
+            QCOMPARE(access.mayControl(), !readOnly);
+            for (auto state : {Console::Locked, Console::SignedOut}) {
+                Target current = locked;
+                current.state = state;
+                AutoLoginCoordinator login;
+                QVERIFY(login.begin(access, 42, current, 7, now));
+                QVERIFY(!login.begin(access, 43, current, 8, now));
+                QVERIFY(!login.consume(12, current, now));
+                auto other = current;
+                ++other.session;
+                QVERIFY(!login.consume(7, other, now));
+                other = current;
+                other.sid = L"other";
+                QVERIFY(!login.consume(7, other, now));
+                QVERIFY(login.consume(7, current, now));
+                QVERIFY(!login.consume(7, current, now));
+                current.state = Console::Unlocked;
+                login.reconcile(current, now, current.session + 1);
+                QCOMPARE(login.phase(), Phase::Submitted);
+                login.reconcile(current, now);
+                QCOMPARE(login.phase(), Phase::Submitted);
+                login.reconcile(current, now, current.session);
+                QCOMPARE(login.phase(), Phase::Idle);
+                QVERIFY(!login.begin(access, 42, current, 7, now));
             }
         }
     }
@@ -235,15 +373,276 @@ private slots:
         QVERIFY(throttle.allow(true, now + std::chrono::milliseconds(SecurityConstants::AuthMaxDelayMs)));
     }
 
+    void accessCodeRequired() {
+        AccessSettings current, next;
+        Request request;
+        request.command = Command::SyncAccess;
+        request.mode = Mode::AccessCode;
+        request.port = 5921;
+        QCOMPARE(compareAccess(current, request), DWORD(ERROR_NOT_FOUND));
+        for (const auto* invalid : {L"", L" \t", L"\u3000\u3000"}) {
+            request.appSecret = {};
+            copyField(request.appSecret.password, invalid);
+            QCOMPARE(prepareAccess(current, request, next), DWORD(ERROR_INVALID_PARAMETER));
+        }
+        request.appSecret = {};
+        copyField(request.appSecret.password, L" CaseSensitive ");
+        QCOMPARE(prepareAccess(current, request, current), DWORD(ERROR_SUCCESS));
+        QCOMPARE(compareAccess(current, request), DWORD(ERROR_SUCCESS));
+        request.appSecret.password[1] = L'c';
+        QCOMPARE(compareAccess(current, request), DWORD(ERROR_REVISION_MISMATCH));
+        request.nonce = 1;
+        QCOMPARE(prepareAccess(current, request, next), DWORD(ERROR_REVISION_MISMATCH));
+        request.nonce = 0;
+        current.viewOnly = true;
+        current.desktopGrant[0] = 41;
+        request.device[0] = 9;
+        QCOMPARE(prepareAccess(current, request, next), DWORD(ERROR_SUCCESS));
+        QCOMPARE(compareAccess(next, request), DWORD(ERROR_SUCCESS));
+        QVERIFY(next.viewOnly && next.desktopGrant[0] == 41);
+        request.mode = Mode::Pending;
+        request.appSecret = {};
+        QCOMPARE(prepareAccess(current, request, next), DWORD(ERROR_INVALID_PARAMETER));
+        request.mode = Mode::AccessCode;
+        QCOMPARE(prepareAccess(current, request, next), DWORD(ERROR_INVALID_PARAMETER));
+        QCOMPARE(next.appSecret.password[1], L'c');
+        request.appSecret.password[1] = L'x'; // 内嵌 NUL
+        QCOMPARE(prepareAccess(current, request, next), DWORD(ERROR_INVALID_PARAMETER));
+        request.appSecret.password[0] = wchar_t(0xd800);
+        QCOMPARE(prepareAccess(current, request, next), DWORD(ERROR_INVALID_PARAMETER));
+        std::fill_n(request.appSecret.password, 257, L'x');
+        QCOMPARE(prepareAccess(current, request, next), DWORD(ERROR_INVALID_PARAMETER));
+        request.appSecret.password[256] = 0;
+        QCOMPARE(prepareAccess(current, request, next), DWORD(ERROR_SUCCESS));
+        next.version += 1;
+        QCOMPARE(compareAccess(next, request), DWORD(ERROR_INVALID_DATA));
+    }
+
+    void upgradeAccessSettings() {
+        AccessSettings next;
+        LegacyAccessSettings legacy;
+        legacy.port = 5921;
+        legacy.mode = 1;
+        legacy.device[0] = 45;
+        legacy.desktopGrant[0] = 61;
+        legacy.viewOnly = true;
+        QVERIFY(migrateAccess(legacy, next));
+        QCOMPARE(next.mode, Mode::Pending);
+        QVERIFY(next.viewOnly && !next.desktopGrant[0]);
+        Request request;
+        request.command = Command::SyncAccess;
+        request.mode = Mode::AccessCode;
+        request.port = 5921;
+        copyField(request.appSecret.password, L"New-Access");
+        QCOMPARE(compareAccess(next, request), DWORD(ERROR_NOT_FOUND));
+        request.nonce = 1;
+        QCOMPARE(prepareAccess(next, request, next), DWORD(ERROR_SUCCESS));
+        QCOMPARE(compareAccess(next, request), DWORD(ERROR_SUCCESS));
+        copyField(legacy.appUser, L"old-user");
+        QVERIFY(!migrateAccess(legacy, next));
+        legacy.mode = 2;
+        QVERIFY(!migrateAccess(legacy, next));
+        copyField(legacy.appSecret.password, L"   ");
+        QVERIFY(!migrateAccess(legacy, next));
+        copyField(legacy.appSecret.password, L"old-code");
+        QVERIFY(migrateAccess(legacy, next));
+        QCOMPARE(next.mode, Mode::AccessCode);
+        QCOMPARE(next.port, legacy.port);
+        QCOMPARE(wcscmp(next.appSecret.password, L"old-code"), 0);
+        QCOMPARE(compareAccess(next, request), DWORD(ERROR_REVISION_MISMATCH));
+        QVERIFY(next.viewOnly && !next.desktopGrant[0]);
+        const QByteArray device(reinterpret_cast<const char*>(legacy.device), sizeof(legacy.device));
+        const auto previous = QCryptographicHash::hash(device + "test-user", QCryptographicHash::Sha256);
+        memcpy(legacy.desktopGrant, previous.constData(), sizeof(legacy.desktopGrant));
+        LegacyDesktopGrant grant;
+        QVERIFY(migrateAccess(legacy, next, &grant));
+        QVERIFY(grant.pending);
+        QVERIFY(!grant.permits({})); // 服务先于用户启动
+        QVERIFY(!grant.permits({}, true));
+        QVERIFY(!grant.permits(L"other-user"));
+        QVERIFY(!grant.permits(L"other-user", true));
+        QVERIFY(grant.permits(L"test-user")); // 用户本地登录后，不必先启动 GUI
+        QVERIFY(grant.permits(L"test-user", true));
+        QCOMPARE(QByteArray(reinterpret_cast<const char*>(next.desktopGrant), 32), QByteArray(32, 0));
+        std::fill_n(legacy.device, 32, BYTE{});
+        std::fill_n(legacy.desktopGrant, 32, BYTE{});
+        QVERIFY(migrateAccess(legacy, next, &grant));
+        QVERIFY(!grant.permits(L"test-user"));
+        QVERIFY(grant.permits(L"test-user", true));
+        // 只有旧版 DPAPI 记录允许完整的 Debug CRT 填充，新协议消息仍要求全零。
+        std::fill_n(legacy.appUser + 9, 129 - 9, wchar_t(0xfefe));
+        std::fill_n(legacy.appSecret.password + 9, 257 - 9, wchar_t(0xfefe));
+        QVERIFY(migrateAccess(legacy, next));
+        QVERIFY(!next.appSecret.password[9]);
+        request.nonce = 0;
+        request.appSecret = legacy.appSecret;
+        QCOMPARE(prepareAccess(next, request, next), DWORD(ERROR_INVALID_PARAMETER));
+        legacy.appSecret.password[10] = L'x';
+        QVERIFY(!migrateAccess(legacy, next));
+        legacy.version += 1;
+        QVERIFY(!migrateAccess(legacy, next));
+    }
+
+    void localAddressScope() {
+        QVERIFY(LocalDesktop::isSelfHost(QStringLiteral("127.0.0.1")));
+        QVERIFY(LocalDesktop::isSelfHost(QStringLiteral("LOCALHOST")));
+        QVERIFY(LocalDesktop::isSelfHost(QStringLiteral("::1")));
+        for (const auto* host : {"127.0.0.2", "::ffff:127.0.0.1", "localhost.", "192.168.1.20", "100.80.216.125"})
+            QVERIFY(!LocalDesktop::isSelfHost(QString::fromLatin1(host)));
+    }
+
+    void localSession_data() {
+        QTest::addColumn<bool>("configuredViewOnly");
+        QTest::addColumn<bool>("viewOnly");
+        QTest::addColumn<bool>("selfHello");
+        QTest::addColumn<bool>("compatible");
+        QTest::newRow("local-control") << false << false << true << true;
+        QTest::newRow("local-view") << false << true << true << true;
+        QTest::newRow("local-forced-view") << true << false << true << true;
+        QTest::newRow("normal-hello-on-local-route") << false << false << false << true;
+        QTest::newRow("local-incompatible-protocol") << false << false << true << false;
+    }
+    void localSession() {
+        QFETCH(bool, configuredViewOnly);
+        QFETCH(bool, viewOnly);
+        QFETCH(bool, selfHello);
+        QFETCH(bool, compatible);
+        const auto device = clientIdentity.sslCertificate().digest(QCryptographicHash::Sha256);
+        const auto caller = GetCurrentProcessId();
+        Handle token;
+        QVERIFY(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token.value));
+        DWORD session{};
+        QVERIFY(ProcessIdToSessionId(caller, &session));
+        Target desktop{session, tokenSid(token.value), Console::Unlocked, 123};
+        QVERIFY(desktop.isUnlockedConsole());
+        LocalFrontend production;
+        QVERIFY(!production.bind(caller, device, desktop)); // 测试程序不是正式前端
+        const auto approved = UpdatePolicy::frontendDigest(QCoreApplication::applicationFilePath());
+        QCOMPARE(approved.size(), 32);
+        LocalFrontend untrusted(L"test_unattended.exe", QByteArray(32, 'x'));
+        QVERIFY(!untrusted.bind(caller, device, desktop));
+        LocalFrontend frontend(L"test_unattended.exe", approved);
+        auto wrong = desktop;
+        wrong.sid = L"different-user";
+        QVERIFY(!frontend.bind(caller, device, wrong));
+        wrong = desktop;
+        ++wrong.session;
+        QVERIFY(!frontend.bind(caller, device, wrong));
+        wrong = desktop;
+        wrong.state = Console::Locked;
+        QVERIFY(!frontend.bind(caller, device, wrong));
+        QVERIFY(!frontend.bind(caller, QByteArray(32, 0), desktop));
+        QVERIFY(frontend.bind(caller, device, desktop));
+        QVERIFY(frontend.bind(caller, device, desktop));
+        QVERIFY(frontend.matches(caller, device, desktop));
+
+        TcpServer server;
+        Peer peer(nullptr);
+        QSslSocket client;
+        server.setIdentity(serverIdentity.sslCertificate(), serverIdentity.sslPrivateKey());
+        QVERIFY(server.startServer(0, QHostAddress::LocalHost));
+        auto tls = client.sslConfiguration();
+        tls.addCaCertificate(server.sslCertificate());
+        client.setSslConfiguration(tls);
+        client.setLocalCertificate(clientIdentity.sslCertificate());
+        client.setPrivateKey(clientIdentity.sslPrivateKey());
+        bool loadedRemoteSettings = false, authorized = false, submitted = false;
+        peer.onLocalConnection = [&] { return desktop; };
+        peer.onAuthorized = [&] { authorized = true; };
+        peer.onEnvelope = [&](const QByteArray&) { submitted = true; };
+        Request request;
+        request.command = Command::LocalSession;
+        request.port = server.serverPort();
+        QCOMPARE(LocalDesktop::listenerProcessId(server.serverPort()), GetCurrentProcessId());
+        memcpy(request.device, device.constData(), sizeof(request.device));
+        connect(&server, &TcpServer::newClientConnection, &peer, [&](qintptr fd) {
+            QVERIFY(peer.start(fd, server.sslCertificate(), server.sslPrivateKey(),
+                               [&](AccessSettings&) { loadedRemoteSettings = true; return false; }));
+            QVERIFY(peer.isLocal());
+            request.nonce = peer.peerPort();
+            QCOMPARE(peer.authorizeLocal(frontend, caller, request, desktop, configuredViewOnly),
+                     DWORD(ERROR_RETRY));
+        });
+        client.connectToHostEncrypted(QStringLiteral("127.0.0.1"), server.serverPort());
+        QTRY_VERIFY_WITH_TIMEOUT(peer.isEncrypted() && client.isEncrypted(), 5000);
+        QCOMPARE(request.nonce, client.localPort());
+        QCOMPARE(LocalDesktop::peerProcessId(peer), caller);
+        QVERIFY(!peer.access.mayView());
+        QVERIFY(!loadedRemoteSettings);
+
+        const auto verify = [&] { return peer.authorizeLocal(frontend, caller, request, desktop, configuredViewOnly); };
+        QCOMPARE(peer.authorizeLocal(frontend, caller + 1, request, desktop, configuredViewOnly),
+                 DWORD(ERROR_ACCESS_DENIED));
+        ++request.port;
+        QCOMPARE(verify(), DWORD(ERROR_ACCESS_DENIED));
+        --request.port;
+        ++request.nonce;
+        QCOMPARE(verify(), DWORD(ERROR_ACCESS_DENIED));
+        --request.nonce;
+        request.device[0] ^= 1;
+        QCOMPARE(verify(), DWORD(ERROR_ACCESS_DENIED));
+        // 来自正确前端的声明仍须匹配当前套接字实际证书。
+        const QByteArray mismatch(reinterpret_cast<const char*>(request.device), 32);
+        QVERIFY(!frontend.bind(caller, mismatch, desktop));
+        LocalFrontend restarted(L"test_unattended.exe", approved);
+        QVERIFY(restarted.bind(caller, mismatch, desktop));
+        QCOMPARE(peer.authorizeLocal(restarted, caller, request, desktop, configuredViewOnly),
+                 DWORD(ERROR_ACCESS_DENIED));
+        request.device[0] ^= 1;
+        QVERIFY(frontend.matches(caller, device, desktop));
+        desktop.state = Console::Locked;
+        QCOMPARE(verify(), DWORD(ERROR_ACCESS_DENIED));
+        desktop.state = Console::Unlocked;
+        ++desktop.logonTime;
+        QCOMPARE(verify(), DWORD(ERROR_ACCESS_DENIED));
+        --desktop.logonTime;
+        QVERIFY(!authorized && !peer.access.mayView() && !client.bytesAvailable());
+        QCOMPARE(verify(), DWORD(ERROR_SUCCESS));
+        QCOMPARE(verify(), DWORD(ERROR_ACCESS_DENIED));
+        QVERIFY(!authorized && !peer.access.mayView());
+        VersionExchange hello;
+        if (selfHello) hello.clientName = QString::fromLatin1(ProtocolConstants::SelfClientName);
+        if (!compatible) ++hello.rdcp.version;
+        hello.appVersion = QCoreApplication::applicationVersion();
+        hello.viewOnly = viewOnly;
+        hello.userInitiated = true;
+        client.write(Protocol::createMessage(MessageType::VERSION_EXCHANGE, hello));
+        if (!selfHello || !compatible) {
+            QTRY_COMPARE_WITH_TIMEOUT(peer.state(), QAbstractSocket::UnconnectedState, 3000);
+            QVERIFY(!authorized && !peer.access.mayView());
+            return;
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(authorized, 3000);
+        QVERIFY(!peer.access.maySignIn());
+        QCOMPARE(peer.access.authentication, Authentication::LocalConsole);
+        QCOMPARE(peer.access.mayControl(), !configuredViewOnly && !viewOnly);
+        QVERIFY(peer.desktopAllowed(frontend, desktop, false));
+        desktop.state = Console::Locked;
+        QVERIFY(!peer.desktopAllowed(frontend, desktop, true));
+        AutoLoginCoordinator login;
+        QVERIFY(!login.begin(peer.access, 1, desktop, 2, Clock::now()));
+        desktop.state = Console::Unlocked;
+        ++desktop.session;
+        QVERIFY(!peer.desktopAllowed(frontend, desktop, true));
+        --desktop.session;
+        desktop.sid = L"different-user";
+        QVERIFY(!peer.desktopAllowed(frontend, desktop, true));
+        client.write(Protocol::createMessage(MessageType::LOGIN_ENVELOPE, BaseMessage{}));
+        QTest::qWait(80);
+        QVERIFY(!submitted && !loadedRemoteSettings);
+        client.abort();
+        peer.abort();
+    }
+
     void abortAndTimeout() {
         const Target locked{3, L"test", Console::Locked, 99};
         const auto now = Clock::now();
         AutoLoginCoordinator login;
-        Access access{Authentication::ExplicitPasswordless, true, true, false, true, true};
-        for (const auto& bad : {Access{}, Access{Authentication::Refused, true, true, true, false, true},
-                 Access{Authentication::ExplicitPasswordless, false, true, true, false, true},
-                 Access{Authentication::PasswordVerified, true, false, true, false, true},
-                 Access{Authentication::PasswordVerified, true, true, true, false, false}})
+        Access access{Authentication::CodeVerified, true, false, true, true};
+        for (const auto& bad : {Access{}, Access{Authentication::Refused, true, true, false, true},
+                 Access{Authentication::LocalConsole, true, true, false, true},
+                 Access{Authentication::CodeVerified, false, true, false, true},
+                 Access{Authentication::CodeVerified, true, true, false, false}})
             QVERIFY(!login.begin(bad, 1, locked, 2, now));
         QVERIFY(login.begin(access, 1, locked, 2, now));
         login.disconnect(1);
@@ -264,106 +663,14 @@ private slots:
         QVERIFY(!login.begin(access, 3, locked, 5, now));
     }
 
-    void firstConnectionApproval_data() {
-        QTest::addColumn<bool>("clientFirst");
-        QTest::newRow("controller-first") << true;
-        QTest::newRow("host-first") << false;
-    }
-    void firstConnectionApproval() {
-        QFETCH(bool, clientFirst);
-        QVERIFY(saveIdentity(clientIdentity.sslCertificate(), clientIdentity.sslPrivateKey()));
-        TcpServer server;
-        server.setIdentity(serverIdentity.sslCertificate(), serverIdentity.sslPrivateKey());
-        QVERIFY(server.startServer(0, QHostAddress::LocalHost));
-        const auto host = QStringLiteral("127.0.0.1");
-        const auto port = server.serverPort();
-        QFile::remove(pinFile(host, port));
-        Peer peer(nullptr);
-        ConnectionManager client;
-        LoginEnvelope envelope;
-        AccessSettings record;
-        record.port = port;
-        record.mode = Mode::Passwordless;
-        const auto device = clientIdentity.sslCertificate().digest(QCryptographicHash::Sha256);
-        const auto expected = server.sslCertificate().digest(QCryptographicHash::Sha256);
-        bool prompted = false, approved = false, verified = false, success = false;
-        QByteArray challenge;
-        peer.onPair = [&](const QByteArray& digest) {
-            prompted = digest == device;
-            return prompted;
-        };
-        peer.onAuthorized = [&] {
-            QVERIFY(peer.access.maySignIn());
-            QVERIFY(!peer.access.mayControl());
-            challenge = envelope.issue();
-            peer.notify(MessageType::LOGIN_CHALLENGE, challenge);
-        };
-        peer.onEnvelope = [&](const QByteArray& data) {
-            LoginFields fields;
-            QVERIFY(envelope.openOnce(data, fields));
-            QVERIFY(!wcscmp(fields.user, L"test-user"));
-            QVERIFY(!wcscmp(fields.secret.password, L"dummy"));
-            verified = true;
-            peer.notify(MessageType::LOGIN_RESULT, challenge + char(1));
-        };
-        connect(&server, &TcpServer::newClientConnection, &peer, [&](qintptr fd) {
-            QVERIFY(peer.start(fd, server.sslCertificate(), server.sslPrivateKey(),
-                               QByteArray(32, 0), [](AccessSettings&) { return false; }));
-        });
-        connect(&client, &ConnectionManager::loginMessage, &peer, [&](MessageType type, const QByteArray& data) {
-            if (type == MessageType::DEVICE_APPROVAL && data == QByteArray(1, 0)) {
-                QVERIFY(prompted);
-                QVERIFY(!client.isAuthenticated());
-                QVERIFY(!client.isPaired());
-                QCOMPARE(pairingCode(client.deviceDigest(), client.peerDigest()), pairingCode(device, expected));
-                QVERIFY(!client.trustPeer(device));
-                if (clientFirst) {
-                    QVERIFY(client.trustPeer(expected));
-                    QCOMPARE(serverPin(host, port), expected);
-                }
-                memcpy(record.device, device.constData(), 32);
-                QVERIFY(peer.authorize(record));
-            } else if (type == MessageType::DEVICE_APPROVAL && data == QByteArray(1, 1)) {
-                approved = true;
-                if (!clientFirst) {
-                    QVERIFY(!client.isAuthenticated() && !peer.access.mayView());
-                    QVERIFY(client.trustPeer(expected));
-                    QCOMPARE(serverPin(host, port), expected);
-                }
-            } else if (type == MessageType::LOGIN_CHALLENGE) {
-                QVERIFY(approved && client.isPaired() && client.isAuthenticated());
-                LoginFields fields;
-                wcscpy_s(fields.user, L"test-user");
-                wcscpy_s(fields.secret.password, L"dummy");
-                BaseMessage message;
-                message.data = LoginEnvelope::seal(data, fields);
-                client.sendMessage(MessageType::LOGIN_ENVELOPE, message);
-            } else if (type == MessageType::LOGIN_RESULT) {
-                QCOMPARE(data, challenge + char(1));
-                success = verified;
-            }
-        });
-        client.setAutoReconnect(false);
-        client.setViewOnly(true);
-        client.connectToHost(host, port);
-        QTRY_VERIFY_WITH_TIMEOUT(success, 5000);
-        client.disconnectFromHost();
-        peer.abort();
-        server.stopServer(true);
-    }
-
     void desktopClient_data() {
-        QTest::addColumn<bool>("passwordless");
         QTest::addColumn<bool>("readOnly");
         QTest::addColumn<bool>("badPin");
-        QTest::newRow("full") << false << false << false;
-        QTest::newRow("view") << false << true << false;
-        QTest::newRow("passwordless-full") << true << false << false;
-        QTest::newRow("passwordless-view") << true << true << false;
-        QTest::newRow("bad-server-pin") << true << false << true;
+        QTest::newRow("full") << false << false;
+        QTest::newRow("view") << true << false;
+        QTest::newRow("bad-server-pin") << false << true;
     }
     void desktopClient() {
-        QFETCH(bool, passwordless);
         QFETCH(bool, readOnly);
         QFETCH(bool, badPin);
         QVERIFY(!identityPath().isEmpty());
@@ -380,104 +687,271 @@ private slots:
         QCOMPARE(pin.write(badPin ? device : server.sslCertificate().digest(QCryptographicHash::Sha256)), 32);
         pin.close();
         bool received = false, granted = false, failed = false;
+        int clipboardEvents = 0;
+        int readyReports = 0;
+        int clipboardPackets = 0;
+        int unexpectedRequests = 0;
+        peer.onClipboard = [&](quint64 id, const QByteArray& packet) {
+            QVERIFY(id != 0);
+            MessageHeader header{};
+            QByteArray payload;
+            QCOMPARE(Protocol::parseMessage(packet, header, payload), packet.size());
+            if (header.type == MessageType::CLIPBOARD_SUBSCRIBE) {
+                QCOMPARE(payload, QByteArray(1, static_cast<char>(peer.subscription() != 0)));
+                ++clipboardEvents;
+            } else {
+                QCOMPARE(header.type, MessageType::CLIPBOARD_DATA);
+                QCOMPARE(id, peer.subscription());
+                peer.notify(header.type, payload);
+            }
+        };
         peer.onAuthorized = [&] {
             granted = peer.access.maySignIn();
             peer.report(DesktopState::SigningIn);
         };
         connect(&server, &TcpServer::newClientConnection, &peer, [&](qintptr fd) {
-            QVERIFY(peer.start(fd, server.sslCertificate(), server.sslPrivateKey(), device,
-                [&](AccessSettings& out) {
-                    memcpy(out.device, device.constData(), 32);
+            QVERIFY(peer.start(fd, server.sslCertificate(), server.sslPrivateKey(),
+                [](AccessSettings& out) {
                     out.port = 5921;
-                    out.mode = passwordless ? Mode::Passwordless : Mode::Password;
-                    if (!passwordless) {
-                        wcscpy_s(out.appUser, L"alice");
-                        wcscpy_s(out.appSecret.password, L"dummy");
-                    }
+                    out.mode = Mode::AccessCode;
+                    copyField(out.appSecret.password, L"dummy");
                     return true;
                 }));
         });
         connect(&client, &ConnectionManager::messageReceived, &peer,
                 [&](MessageType type, const QByteArray& payload) {
+            if (type == MessageType::CLIPBOARD_DATA) ++clipboardPackets;
+            if (type == MessageType::FILE_TRANSFER_INIT) ++unexpectedRequests;
             if (type != MessageType::DESKTOP_STATE) return;
             QCOMPARE(payload.size(), 2);
+            if (payload.at(0) == static_cast<char>(DesktopState::Ready)) {
+                ++readyReports;
+                return;
+            }
             QCOMPARE(payload.at(0), static_cast<char>(DesktopState::SigningIn));
             QCOMPARE(payload.at(1), static_cast<char>(readOnly));
             received = true;
         });
         connect(&client, &ConnectionManager::errorOccurred, &peer, [&] { failed = true; });
         client.setAutoReconnect(false);
-        if (!passwordless) client.setCredentials("alice", "dummy");
+        client.setAccessCode(QStringLiteral("dummy"));
         client.setViewOnly(readOnly);
         client.connectToHost(host, server.serverPort());
         QTRY_VERIFY_WITH_TIMEOUT(received || failed, 5000);
         QCOMPARE(received, !badPin);
         QCOMPARE(granted, !badPin);
         QCOMPARE(client.isAuthenticated(), !badPin);
+        if (!badPin) QVERIFY(client.isUnattended());
         QCOMPARE(peer.access.mayControl(), !badPin && !readOnly);
+        if (!badPin) {
+            const ClipboardMessage text(QStringLiteral("test clipboard"));
+            client.setClipboardEnabled(true);
+            client.sendMessage(MessageType::CLIPBOARD_DATA, text);
+            client.setClipboardEnabled(false);
+            peer.report(DesktopState::Ready);
+            QTRY_COMPARE_WITH_TIMEOUT(readyReports, 1, 2000);
+            QCOMPARE(clipboardEvents, 0);
+            QCOMPARE(clipboardPackets, 0);
+            peer.notify(MessageType::CLIPBOARD_DATA, text.encode());
+            peer.report(DesktopState::SigningIn);
+            peer.report(DesktopState::Ready);
+            QTRY_COMPARE_WITH_TIMEOUT(readyReports, 2, 2000);
+            QCOMPARE(clipboardPackets, 0);
+            client.setClipboardEnabled(true);
+            if (readOnly) {
+                client.sendMessage(MessageType::CLIPBOARD_DATA, text);
+                peer.notify(MessageType::CLIPBOARD_DATA, text.encode());
+                peer.report(DesktopState::SigningIn);
+                peer.report(DesktopState::Ready);
+                QTRY_COMPARE_WITH_TIMEOUT(readyReports, 3, 2000);
+                QCOMPARE(clipboardEvents, 0);
+                QCOMPARE(clipboardPackets, 0);
+            } else {
+                QTRY_COMPARE_WITH_TIMEOUT(clipboardEvents, 1, 2000);
+                const auto original = peer.subscription();
+                QVERIFY(original != 0);
+                peer.notify(MessageType::FILE_TRANSFER_INIT, FileTransferInit{}.encode());
+                client.sendMessage(MessageType::CLIPBOARD_DATA, text);
+                QTRY_COMPARE_WITH_TIMEOUT(clipboardPackets, 1, 2000);
+                QCOMPARE(unexpectedRequests, 0);
+                client.setClipboardEnabled(false);
+                QTRY_COMPARE_WITH_TIMEOUT(clipboardEvents, 2, 2000);
+                QCOMPARE(peer.subscription(), 0);
+                client.setClipboardEnabled(true);
+                QTRY_COMPARE_WITH_TIMEOUT(clipboardEvents, 3, 2000);
+                QVERIFY(peer.subscription() != original);
+                peer.report(DesktopState::SigningIn);
+                peer.notify(MessageType::CLIPBOARD_DATA, text.encode());
+                peer.report(DesktopState::Ready);
+                QTRY_COMPARE_WITH_TIMEOUT(clipboardEvents, 5, 2000);
+                QCOMPARE(clipboardPackets, 1);
+            }
+        }
         client.disconnectFromHost();
         peer.abort();
         server.stopServer(true);
     }
 
-    void pairedTls_data() {
-        QTest::addColumn<bool>("noPassword");
-        QTest::addColumn<bool>("viewOnly");
-        QTest::addColumn<bool>("paired");
-        QTest::addColumn<bool>("wrong");
-        QTest::addColumn<bool>("restricted");
-        QTest::newRow("password-control") << false << false << true << false << false;
-        QTest::newRow("password-view") << false << true << true << false << false;
-        QTest::newRow("passwordless-control") << true << false << true << false << false;
-        QTest::newRow("passwordless-view") << true << true << true << false << false;
-        QTest::newRow("unpaired") << true << false << false << false << false;
-        QTest::newRow("wrong-password") << false << false << true << true << false;
-        QTest::newRow("forced-view") << true << false << true << false << true;
+    void separateControllers() {
+        // 不安装服务。以两个隔离的本地身份目录模拟不同控制端，使用真实 TLS + RDCP。
+        const auto profile = [](const QString& value) { qApp->setProperty("testProfile", value); };
+        const auto reset = qScopeGuard([profile] { profile({}); });
+        LoginThrottle throttle;
+        TcpServer server;
+        server.setIdentity(serverIdentity.sslCertificate(), serverIdentity.sslPrivateKey());
+        QVERIFY(server.startServer(0, QHostAddress::LocalHost));
+        const auto host = QStringLiteral("127.0.0.1");
+        const auto port = server.serverPort();
+        const auto expected = server.sslCertificate().digest(QCryptographicHash::Sha256);
+        const auto code = QStringLiteral("SharedCode234");
+        int accepted = 0;
+        connect(&server, &TcpServer::newClientConnection, &server, [&](qintptr fd) {
+            auto* peer = new Peer(&server, &throttle);
+            peer->onAuthorized = [&, peer] {
+                QVERIFY(peer->peerCertificate().isNull());
+                QVERIFY(peer->access.maySignIn());
+                ++accepted;
+            };
+            connect(peer, &QSslSocket::disconnected, peer, &QObject::deleteLater);
+            QVERIFY(peer->start(fd, server.sslCertificate(), server.sslPrivateKey(),
+                [](AccessSettings& out) {
+                    out.port = 5921;
+                    out.mode = Mode::AccessCode;
+                    copyField(out.appSecret.password, L"SharedCode234");
+                    return true;
+                }));
+        });
+        ConnectionManager first, second;
+        first.setAutoReconnect(false);
+        second.setAutoReconnect(false);
+        profile("first");
+        QVERIFY(!identityPath().isEmpty());
+        QVERIFY(serverPin(host, port).isEmpty());
+        first.setAccessCode(code);
+        first.connectToHost(host, port);
+        QTRY_VERIFY_WITH_TIMEOUT(first.isAuthenticated(), 5000);
+        QVERIFY(first.isUnattended());
+        QCOMPARE(serverPin(host, port), expected);
+        const auto firstPin = pinFile(host, port);
+        profile("second");
+        QVERIFY(!identityPath().isEmpty());
+        QVERIFY(firstPin != pinFile(host, port));
+        QVERIFY(serverPin(host, port).isEmpty());
+        bool rejected = false;
+        connect(&second, &ConnectionManager::authenticationFailed, &second, [&](AuthResult reason) {
+            rejected = reason == AuthResult::INVALID_CREDENTIALS;
+        });
+        second.setAccessCode(code.toLower());
+        second.connectToHost(host, port);
+        QTRY_VERIFY_WITH_TIMEOUT(rejected && !second.isConnected(), 5000);
+        QVERIFY(!second.isAuthenticated());
+        QVERIFY(serverPin(host, port).isEmpty());
+        QVERIFY(first.isAuthenticated());
+        second.setAccessCode(code);
+        second.connectToHost(host, port);
+        QTRY_VERIFY_WITH_TIMEOUT(second.isAuthenticated(), 5000);
+        QVERIFY(second.isUnattended());
+        QCOMPARE(serverPin(host, port), expected);
+        QVERIFY(first.isAuthenticated());
+        QCOMPARE(accepted, 2);
+        profile("first");
+        QCOMPARE(serverPin(host, port), expected);
+        first.disconnectFromHost();
+        QTRY_VERIFY_WITH_TIMEOUT(!first.isConnected(), 5000);
+        first.connectToHost(host, port);
+        QTRY_VERIFY_WITH_TIMEOUT(first.isAuthenticated(), 5000);
+        QCOMPARE(accepted, 3);
+        QVERIFY(second.isAuthenticated());
+        first.disconnectFromHost();
+        second.disconnectFromHost();
+        server.stopServer(true);
     }
 
-    void pairedTls() {
-        QFETCH(bool, noPassword);
+    void accessTls_data() {
+        QTest::addColumn<bool>("viewOnly");
+        QTest::addColumn<bool>("restricted");
+        QTest::addColumn<QString>("scenario");
+        QTest::newRow("control") << false << false << QStringLiteral("ok");
+        QTest::newRow("view") << true << false << QStringLiteral("ok");
+        QTest::newRow("forced-view") << false << true << QStringLiteral("ok");
+        for (const auto* scenario : {"wrong-code", "wrong-digest", "reflection", "pending",
+                                     "claim-self", "old-version", "auto-reconnect", "legacy-hello",
+                                     "truncated-hello", "wrong-protocol", "missing-desktop",
+                                     "other-release", "no-login", "no-sharing"})
+            QTest::newRow(scenario) << false << false << QString::fromLatin1(scenario);
+    }
+
+    void accessTls() {
         QFETCH(bool, viewOnly);
-        QFETCH(bool, paired);
-        QFETCH(bool, wrong);
         QFETCH(bool, restricted);
+        QFETCH(QString, scenario);
+        const bool pending = scenario == "pending";
+        const bool claimSelf = scenario == "claim-self";
+        const bool noLogin = scenario == "no-login";
+        const bool noSharing = scenario == "no-sharing";
+        Rdcp::Status expectedStatus = Rdcp::Status::Ok;
+        if (scenario == "old-version") expectedStatus = Rdcp::Status::UnsafeVersion;
+        if (scenario == "legacy-hello" || scenario == "truncated-hello") expectedStatus = Rdcp::Status::Malformed;
+        if (scenario == "wrong-protocol") expectedStatus = Rdcp::Status::Incompatible;
+        if (scenario == "missing-desktop") expectedStatus = Rdcp::Status::MissingCapability;
+        const bool incompatible = expectedStatus != Rdcp::Status::Ok;
+        const bool initiated = scenario != "auto-reconnect";
+        const bool wrong = scenario == "wrong-code" || scenario == "wrong-digest" || scenario == "reflection";
         AccessSettings record;
         record.port = 5921;
         record.viewOnly = restricted;
-        record.mode = noPassword ? Mode::Passwordless : Mode::Password;
-        if (!noPassword) {
-            wcscpy_s(record.appUser, L"alice");
-            wcscpy_s(record.appSecret.password, L"test-only");
-        }
-        const auto pin = clientIdentity.sslCertificate().digest(QCryptographicHash::Sha256);
-        QCOMPARE(pin.size(), 32);
-        if (paired) memcpy(record.device, pin.constData(), 32);
+        record.mode = pending ? Mode::Pending : Mode::AccessCode;
+        if (!pending) copyField(record.appSecret.password, L"Test-only");
         TcpServer server;
         Peer peer(nullptr);
-        bool accepted = false, response = false, completed = false;
+        bool accepted = false, response = false, completed = false, version = false;
+        QByteArray expectedProof;
         int inputs = 0;
         peer.onAuthorized = [&] {
-            accepted = peer.access.maySignIn();
+            QCOMPARE(peer.access.maySignIn(), initiated && !noLogin);
+            accepted = true;
+            // 验证未协商的可选消息不会发往控制端，后续桌面状态仍应正常送达。
+            if (noLogin) peer.notify(MessageType::LOGIN_CHALLENGE, QByteArray(32, 'x'));
+            if (noSharing) peer.notify(MessageType::CLIPBOARD_DATA, ClipboardMessage(QStringLiteral("test")).encode());
             peer.report(DesktopState::Ready);
         };
+        peer.onEnvelope = [](const QByteArray&) { QFAIL("Unexpected Windows login"); };
+        peer.onClipboard = [](quint64, const QByteArray&) { QFAIL("Unexpected clipboard subscription"); };
         peer.onInput = [&](const QByteArray&) { ++inputs; };
         connect(&server, &TcpServer::newClientConnection, &peer, [&](qintptr fd) {
             QVERIFY(peer.start(fd, serverIdentity.sslCertificate(), serverIdentity.sslPrivateKey(),
-                QByteArray(reinterpret_cast<const char*>(record.device), 32),
                 [&](AccessSettings& out) { out = record; return true; }));
         });
         server.setIdentity(serverIdentity.sslCertificate(), serverIdentity.sslPrivateKey());
         QVERIFY(server.startServer(0, QHostAddress::LocalHost));
         QSslSocket client;
-        client.setPeerVerifyMode(QSslSocket::VerifyNone);
-        client.setLocalCertificate(clientIdentity.sslCertificate());
-        client.setPrivateKey(clientIdentity.sslPrivateKey());
+        auto tls = client.sslConfiguration();
+        tls.addCaCertificate(server.sslCertificate());
+        tls.setPeerVerifyMode(QSslSocket::VerifyPeer);
+        client.setSslConfiguration(tls);
         connect(&client, &QSslSocket::encrypted, &client, [&] {
+            if (scenario == "legacy-hello") {
+                // 4.x 实际格式：应用版本、两个空字符串和两个意图字节，不含 RDCP 协商字段。
+                BaseMessage legacy;
+                legacy.data = QByteArray::fromHex("05000000 342e302e30 00000000 00000000 00 01");
+                client.write(Protocol::createMessage(MessageType::VERSION_EXCHANGE, legacy));
+                return;
+            }
             VersionExchange hello;
+            if (claimSelf) hello.clientName = QString::fromLatin1(ProtocolConstants::SelfClientName);
             hello.appVersion = QCoreApplication::applicationVersion();
-            hello.userInitiated = true;
+            if (scenario == "old-version") hello.appVersion = QStringLiteral("4.0.0");
+            if (scenario == "other-release") hello.appVersion = QStringLiteral("5.2.3");
+            if (scenario == "wrong-protocol") ++hello.rdcp.version;
+            if (scenario == "missing-desktop") hello.rdcp.supported &= ~Rdcp::DesktopState;
+            if (noLogin) hello.rdcp.supported &= ~Rdcp::WindowsLogin;
+            if (noSharing) hello.rdcp.supported &= ~Rdcp::Clipboard;
+            hello.userInitiated = initiated;
             hello.viewOnly = viewOnly;
-            client.write(Protocol::createMessage(MessageType::VERSION_EXCHANGE, hello));
+            BaseMessage request;
+            request.data = hello.encode();
+            if (scenario == "truncated-hello") request.data.chop(1);
+            client.write(Protocol::createMessage(MessageType::VERSION_EXCHANGE, request));
         });
         QByteArray wire;
         connect(&client, &QSslSocket::readyRead, &client, [&] {
@@ -489,45 +963,78 @@ private slots:
                 if (length < 0) return;
                 QVERIFY(length > 0);
                 wire.remove(0, length);
-                if (header.type == MessageType::DEVICE_APPROVAL) {
-                    QCOMPARE(payload, QByteArray(1, char(1)));
-                    BaseMessage ack;
-                    ack.data = QByteArray(1, char(2));
-                    client.write(Protocol::createMessage(MessageType::DEVICE_APPROVAL, ack));
-                } else if (header.type == MessageType::VERSION_EXCHANGE_RESPONSE && !noPassword) {
+                if (header.type == MessageType::VERSION_EXCHANGE_RESPONSE) {
                     VersionExchangeResponse hello;
                     QVERIFY(hello.decode(payload));
+                    QCOMPARE(hello.appVersion, QCoreApplication::applicationVersion());
+                    QVERIFY(hello.unattended);
+                    QCOMPARE(hello.rdcp.version, Rdcp::Version);
+                    QVERIFY(hello.rdcp.required & Rdcp::DesktopState);
+                    QCOMPARE(hello.status, expectedStatus);
+                    version = true;
+                    if (incompatible || pending) {
+                        QVERIFY(hello.saltHex.isEmpty());
+                        QCOMPARE(hello.iterations, 0u);
+                        QCOMPARE(hello.keyLength, 0u);
+                        continue;
+                    }
+                    QCOMPARE(hello.iterations, quint32(AccessProof::Iterations));
+                    QCOMPARE(hello.keyLength, quint32(AccessProof::Bytes));
+                    const auto salt = QByteArray::fromHex(hello.saltHex.toLatin1());
+                    QCOMPARE(salt.size(), AccessProof::Bytes);
+                    const auto key = QPasswordDigestor::deriveKeyPbkdf2(QCryptographicHash::Sha256,
+                        scenario == "wrong-code" ? "test-only" : "Test-only", salt,
+                        AccessProof::Iterations, AccessProof::Bytes);
+                    auto digest = client.peerCertificate().digest(QCryptographicHash::Sha256);
+                    if (scenario == "wrong-digest") digest[0] ^= 1;
+                    expectedProof = AccessProof::server(key, digest);
+                    const auto proof = scenario == "reflection" ? expectedProof : AccessProof::client(key, digest);
                     AuthenticationRequest auth;
-                    auth.username = QStringLiteral("alice");
-                    auth.passwordHash = QString::fromLatin1(QPasswordDigestor::deriveKeyPbkdf2(
-                        QCryptographicHash::Sha256, wrong ? "wrong" : "test-onlyalice",
-                        QByteArray::fromHex(hello.saltHex.toLatin1()), 100000, 32).toHex());
+                    auth.passwordHash = QString::fromLatin1(proof.toHex());
                     client.write(Protocol::createMessage(MessageType::AUTHENTICATION_REQUEST, auth));
                 } else if (header.type == MessageType::AUTHENTICATION_RESPONSE) {
                     AuthenticationResponse result;
                     QVERIFY(result.decode(payload));
-                    QCOMPARE(result.result, wrong ? AuthResult::INVALID_CREDENTIALS : AuthResult::SUCCESS);
+                    QVERIFY(version && !incompatible);
+                    const auto expected = pending ? AuthResult::ACCESS_DENIED
+                        : wrong ? AuthResult::INVALID_CREDENTIALS : AuthResult::SUCCESS;
+                    QCOMPARE(result.result, expected);
+                    QCOMPARE(result.serverProof, pending || wrong ? QByteArray{} : expectedProof);
                     response = true;
                 } else if (header.type == MessageType::DESKTOP_STATE) {
                     QCOMPARE(payload.size(), 2);
                     QCOMPARE(payload[1] != 0, viewOnly || restricted);
+                    // 故意请求未协商的功能，必须忽略，后续正常输入仍可用。
+                    if (noLogin) client.write(Protocol::createMessage(MessageType::LOGIN_ENVELOPE, BaseMessage{}));
+                    if (noSharing) {
+                        BaseMessage subscribe;
+                        subscribe.data = QByteArray(1, char(1));
+                        client.write(Protocol::createMessage(MessageType::CLIPBOARD_SUBSCRIBE, subscribe));
+                    }
                     MouseEvent move;
                     move.eventType = MouseEventType::MOVE;
                     move.x = move.y = move.wheelDelta = 0;
                     client.write(Protocol::createMessage(MessageType::MOUSE_EVENT, move));
                     completed = true;
+                } else {
+                    QFAIL("Unexpected message from unattended service");
                 }
             }
         });
         client.connectToHostEncrypted("127.0.0.1", server.serverPort());
-        if (!paired) {
+        if (claimSelf || incompatible) {
             QTRY_VERIFY_WITH_TIMEOUT(client.state() == QAbstractSocket::UnconnectedState, 5000);
             QVERIFY(!accepted && !response);
+            QCOMPARE(version, incompatible);
         } else {
             QTRY_VERIFY_WITH_TIMEOUT(response, 5000);
-            QCOMPARE(accepted, !wrong);
-            if (!wrong) {
+            QCOMPARE(accepted, !wrong && !pending);
+            if (accepted) {
                 QTRY_VERIFY_WITH_TIMEOUT(completed, 5000);
+                const Target desktop{3, L"test", Console::Unlocked, 123};
+                LocalFrontend frontend;
+                QVERIFY(!peer.desktopAllowed(frontend, desktop, false));
+                QVERIFY(peer.desktopAllowed(frontend, desktop, true));
                 if (viewOnly || restricted) {
                     QTest::qWait(80);
                     QCOMPARE(inputs, 0);

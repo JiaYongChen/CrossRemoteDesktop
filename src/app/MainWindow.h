@@ -2,6 +2,7 @@
 
 #include <atomic>
 
+#include <QtCore/QByteArray>
 #include <QtCore/QList>
 #include <QtCore/QString>
 #include <QtGui/QAction>
@@ -9,6 +10,8 @@
 #include <QtWidgets/QMainWindow>
 #include <QtWidgets/QMenu>
 #include <QtWidgets/QSystemTrayIcon>
+
+#include "common/network/ServerState.h"
 
 class QCloseEvent;
 
@@ -21,12 +24,14 @@ QT_END_NAMESPACE
 class ConnectionDialog;
 class ConnectionPanel;
 class NavPanel;
-class QueueManager;
 class RemoteDesktopSession;
-class ServerService;
 class SettingsDialog;
 class SettingsManager;
+#ifndef Q_OS_WIN
+class QueueManager;
+class ServerService;
 class ThreadManager;
+#endif
 struct ConnectionParams;
 
 class MainWindow : public QMainWindow
@@ -48,7 +53,6 @@ protected:
 private slots:
     // 菜单和工具栏动作
     void newConnection();
-    void startServer();
     void showSettings();
     void showAbout();
     void exitApplication();
@@ -56,16 +60,17 @@ private slots:
     // 连接相关槽函数
     void onAllConnectionsClosed();       // 处理所有客户端连接关闭
     
-    // 服务器相关槽函数
+#ifndef Q_OS_WIN
+    void startServer();
     void onClientConnected(const QString &clientId);
     void onClientDisconnected(const QString &clientId);
     void onClientAuthenticated(const QString &clientId);
+#endif
 
     // 系统托盘
     void iconActivated(QSystemTrayIcon::ActivationReason reason);
     
     // 状态更新
-    void updateServerStatus(const QString &message);
     void updateConnectionStatus(const QString &message);
     
 private:
@@ -80,8 +85,15 @@ private:
     void saveSettings();
     void retranslateUi();
     
-    void showConnectionDialog();
+    void setupLocalAccess();
+    void refreshLocalAccessCode();
+    void refreshLocalAddresses();
+    void showConnectionDialog(const ConnectionParams* preset = nullptr, bool editing = false);
+    void startSession(const ConnectionParams& params, const QString& oldHost = {}, int oldPort = 0);
     void updatePerformanceInfo();
+    void setServerStatus(ServerState state, quint16 port = 0,
+                         const QByteArray &identity = {});
+    void updateServerStatus();
 
 #ifdef Q_OS_MACOS
     // macOS 辅助功能权限检查
@@ -97,11 +109,15 @@ private:
     // 动作（托盘菜单需要）
     QAction *m_exitAction;
     QAction *m_restoreAction;
+    QAction *m_toggleLocalCode = nullptr;
 
     // 状态栏
     QLabel *m_connectionStatusLabel;
     QLabel *m_serverStatusLabel;
     QLabel *m_performanceLabel;
+    ServerState m_serverState = ServerState::Starting;
+    quint16 m_localServicePort = 0;
+    QByteArray m_localServiceIdentity;
 
     // 系统托盘
     QSystemTrayIcon *m_trayIcon;
@@ -111,10 +127,10 @@ private:
     ConnectionDialog *m_connectionDialog;
     SettingsDialog *m_settingsDialog;
 
-    // 管理器
+#ifndef Q_OS_WIN
     ThreadManager *m_threadManager;
-    QueueManager *m_queueManager;
     ServerService *m_serverService = nullptr;
+#endif
     QList<RemoteDesktopSession*> m_clientSessions;
 
     // 设置

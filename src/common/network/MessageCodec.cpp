@@ -2,6 +2,8 @@
 // 从 ProtocolImpl.cpp 分离，聚焦于 IMessageCodec encode/decode 方法
 #include "Protocol.h"
 
+#include "AccessProof.h"
+
 #include <QtCore/QDataStream>
 #include <QtCore/QIODevice>
 #include <QtCore/QtEndian>
@@ -106,6 +108,17 @@ bool BaseMessage::decode(const QByteArray& rawData) {
     return true;
 }
 
+// 固定格式前缀区分旧握手。缺字段、未知标记及多余数据均不能触发降级。
+static void writeOffer(QDataStream& ds, const Rdcp::Offer& offer) {
+    ds << Rdcp::OfferMagic << offer.version << offer.supported << offer.required;
+}
+
+static bool readOffer(QDataStream& ds, Rdcp::Offer& offer) {
+    quint32 marker = 0;
+    ds >> marker >> offer.version >> offer.supported >> offer.required;
+    return ds.status() == QDataStream::Ok && marker == Rdcp::OfferMagic;
+}
+
 // VersionExchange 序列化和反序列化实现
 QByteArray VersionExchange::encode() const {
     QByteArray bytes;
@@ -114,6 +127,7 @@ QByteArray VersionExchange::encode() const {
     writePrefixedString(ds, appVersion, ProtocolConstants::MaxAppVersionLength);
     writePrefixedString(ds, clientName, ProtocolConstants::MaxHostnameLength);
     writePrefixedString(ds, clientOS, ProtocolConstants::MaxHostnameLength);
+    writeOffer(ds, rdcp);
     ds << quint8(viewOnly) << quint8(userInitiated);
     return bytes;
 }
@@ -124,6 +138,7 @@ bool VersionExchange::decode(const QByteArray& bytes) {
     appVersion = readPrefixedString(ds, ProtocolConstants::MaxAppVersionLength);
     clientName = readPrefixedString(ds, ProtocolConstants::MaxHostnameLength);
     clientOS = readPrefixedString(ds, ProtocolConstants::MaxHostnameLength);
+    if (!readOffer(ds, rdcp)) return false;
     quint8 view = 0, initiated = 0;
     ds >> view >> initiated;
     if (!decodeFinished(ds) || view > 1 || initiated > 1) return false;
@@ -143,6 +158,8 @@ QByteArray VersionExchangeResponse::encode() const {
     ds << iterations;
     ds << keyLength;
     writePrefixedString(ds, saltHex, ProtocolConstants::MaxPasswordHashLength);
+    writeOffer(ds, rdcp);
+    ds << quint8(status) << quint8(unattended);
     return bytes;
 }
 
@@ -155,6 +172,12 @@ bool VersionExchangeResponse::decode(const QByteArray& bytes) {
     ds >> iterations;
     ds >> keyLength;
     saltHex = readPrefixedString(ds, ProtocolConstants::MaxPasswordHashLength);
+    if (!readOffer(ds, rdcp)) return false;
+    quint8 result = 0, service = 0;
+    ds >> result >> service;
+    if (result > quint8(Rdcp::Status::UnsafeVersion) || service > 1) return false;
+    status = static_cast<Rdcp::Status>(result);
+    unattended = service != 0;
     return decodeFinished(ds);
 }
 
@@ -181,7 +204,6 @@ QByteArray AuthenticationRequest::encode() const {
     QByteArray bytes;
     QDataStream ds(&bytes, QIODevice::WriteOnly);
     ds.setByteOrder(QDataStream::LittleEndian);
-    writePrefixedString(ds, username, ProtocolConstants::MaxUsernameLength);
     writePrefixedString(ds, passwordHash, ProtocolConstants::MaxPasswordHashLength);
     return bytes;
 }
@@ -189,7 +211,6 @@ QByteArray AuthenticationRequest::encode() const {
 bool AuthenticationRequest::decode(const QByteArray& bytes) {
     QDataStream ds(bytes);
     ds.setByteOrder(QDataStream::LittleEndian);
-    username = readPrefixedString(ds, ProtocolConstants::MaxUsernameLength);
     passwordHash = readPrefixedString(ds, ProtocolConstants::MaxPasswordHashLength);
     return decodeFinished(ds);
 }
@@ -201,6 +222,10 @@ QByteArray AuthenticationResponse::encode() const {
     ds.setByteOrder(QDataStream::LittleEndian);
     ds << static_cast<quint8>(result);
     writePrefixedString(ds, sessionId, ProtocolConstants::MaxSessionIdLength);
+    if (!serverProof.isEmpty()) {
+        if (serverProof.size() != AccessProof::Bytes || result != AuthResult::SUCCESS) return {};
+        ds.writeRawData(serverProof.constData(), AccessProof::Bytes);
+    }
     return bytes;
 }
 
@@ -210,6 +235,12 @@ bool AuthenticationResponse::decode(const QByteArray& bytes) {
     quint8 res8 = 0;
     ds >> res8;
     sessionId = readPrefixedString(ds, ProtocolConstants::MaxSessionIdLength);
+    serverProof.clear();
+    if (!ds.atEnd()) {
+        if (res8 != quint8(AuthResult::SUCCESS)) return false;
+        serverProof.resize(AccessProof::Bytes);
+        if (ds.readRawData(serverProof.data(), AccessProof::Bytes) != AccessProof::Bytes) return false;
+    }
     if (!decodeFinished(ds)) return false;
     result = static_cast<AuthResult>(res8);
     return true;

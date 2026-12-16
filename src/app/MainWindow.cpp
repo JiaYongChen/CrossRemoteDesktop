@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+
 #include "ui_MainWindow.h"
 
 #include "common/error/RdError.h"
@@ -13,6 +14,7 @@
 #include <mach/task.h>
 #endif
 
+#include <QtCore/QCryptographicHash>
 #include <QtCore/QDateTime>
 #include <QtCore/QEvent>
 #include <QtCore/QFile>
@@ -28,23 +30,26 @@
 #include <QtWidgets/QTextBrowser>
 #include <QtWidgets/QVBoxLayout>
 
+#include "client/network/ServerTrustStore.h"
 #include "client/session/RemoteDesktopSession.h"
 #include "common/config/NetworkConstants.h"
-#include "common/config/ProcessingConstants.h"
 #include "common/config/SettingsManager.h"
 #include "common/logging/LoggingCategories.h"
 #include "common/theme/IconThemeProvider.h"
 #include "common/theme/TitleBarTheme.h"
-#include "common/threading/ThreadManager.h"
 #include "ConnectionDialog.h"
 #include "ConnectionPanel.h"
 #include "NavPanel.h"
-#include "server/dataflow/QueueManager.h"
-#include "server/service/ServerService.h"
 #include "SettingsDialog.h"
 #ifdef Q_OS_WIN
 #include "UnattendedController.h"
-#include "client/network/ServerTrustStore.h"
+#include "client/session/WindowsLogin.h"
+#include "common/platform/LoopbackIdentity.h"
+#else
+#include "common/config/ProcessingConstants.h"
+#include "common/threading/ThreadManager.h"
+#include "server/dataflow/QueueManager.h"
+#include "server/service/ServerService.h"
 #endif
 #include "common/platform/AutoStartManager.h"
 
@@ -56,7 +61,6 @@ MainWindow::MainWindow(SettingsManager *settings, QWidget *parent)
     , m_trayIcon(nullptr)
     , m_connectionDialog(nullptr)
     , m_settingsDialog(nullptr)
-    , m_serverService(nullptr)
     , m_settings(settings)
     , m_isShuttingDown(false) {
     // 初始化设置（由 main.cpp 注入）
@@ -78,29 +82,35 @@ MainWindow::MainWindow(SettingsManager *settings, QWidget *parent)
     createStatusBar();  // 必须在 setupUi 之后调用 — statusBar() 需要返回 .ui 中创建的状态栏
     createSystemTrayIcon();
 
-    // 创建核心基础设施（DI 注入链的起点）
+#ifndef Q_OS_WIN
     m_threadManager = new ThreadManager(this);
-    m_queueManager = new QueueManager(this);
-    m_queueManager->initialize(ProcessingConstants::MaxQueueSize);
-
-    // 创建 ServerService — 管理全部服务端生命周期
-    m_serverService = new ServerService(m_threadManager, m_queueManager,
-                                        m_settings, this);
+    auto* queues = new QueueManager(this);
+    queues->initialize(ProcessingConstants::MaxQueueSize);
+    m_serverService = new ServerService(m_threadManager, queues, m_settings, this);
+    connect(m_serverService, &ServerService::listenerStatusChanged, this, &MainWindow::setServerStatus);
     connect(m_serverService, &ServerService::clientConnected,
             this, &MainWindow::onClientConnected);
     connect(m_serverService, &ServerService::clientDisconnected,
             this, &MainWindow::onClientDisconnected);
     connect(m_serverService, &ServerService::clientAuthenticated,
             this, &MainWindow::onClientAuthenticated);
+#endif
 
     // 设置连接
     setupConnections();
 
     // 预创建设置对话框，避免首次点击时 UI 线程阻塞
-    // （样式表解析 + 密码解密等操作集中在启动阶段完成）
+    // （样式表解析 + 识别码解密等操作集中在启动阶段完成）
     auto *autoStartMgr = new AutoStartManager(this);
     m_settingsDialog = new SettingsDialog(m_settings, autoStartMgr, this);
     m_settingsDialog->hide();
+    setupLocalAccess();
+#ifndef Q_OS_WIN
+    connect(m_settingsDialog, &SettingsDialog::serverSettingsSaved, this, [this] {
+        if (!m_isShuttingDown && m_serverState == ServerState::Failed && !m_serverService->isRunning())
+            startServer();
+    });
+#endif
 
     // 加载设置
     loadSettings();
@@ -123,15 +133,27 @@ MainWindow::MainWindow(SettingsManager *settings, QWidget *parent)
 
     // 延迟启动服务器
 #ifdef Q_OS_WIN
-    auto* unattended = new UnattendedController(this, m_settings, m_settingsDialog, m_serverService);
-    connect(unattended, &UnattendedController::ordinaryServerRequested, this, &MainWindow::startServer);
-    QTimer::singleShot(500, unattended, &UnattendedController::start);
-    connect(m_connectionPanel, &ConnectionPanel::entryDeleted, this, [this](const QString& host, int port) {
-        ServerTrustStore(*m_settings).forget(ServerTrustStore::endpointFor(host, static_cast<quint16>(port)));
-    });
+    auto* unattended = new UnattendedController(this, m_settings, m_settingsDialog);
+    connect(unattended, &UnattendedController::listenerStatusChanged, this, &MainWindow::setServerStatus);
+    QTimer::singleShot(0, unattended, &UnattendedController::start);
 #else
     QTimer::singleShot(500, this, &MainWindow::startServer);
 #endif
+    connect(m_connectionPanel, &ConnectionPanel::entryDeleted, this, [this](const QString& host, int port) {
+        const auto targetPort = static_cast<quint16>(port);
+        ServerTrustStore trust(*m_settings);
+        const auto endpoint = ServerTrustStore::endpointFor(host, targetPort);
+#ifdef Q_OS_WIN
+        const auto cert = trust.storedCertificate(endpoint);
+        const auto digest = cert ? cert->digest(QCryptographicHash::Sha256) : QByteArray{};
+        if (!WindowsLogin::forget(host, targetPort, digest)) {
+            QMessageBox::warning(this, tr("无法清理登录凭据"),
+                tr("请在 Windows 凭据管理器中移除该目标的 UltraDesktop 记录。服务端身份已保留。"));
+            return;
+        }
+#endif
+        trust.forget(endpoint);
+    });
 }
 
 MainWindow::~MainWindow() {
@@ -188,52 +210,14 @@ void MainWindow::setupConnections() {
         });
 
         connect(m_connectionPanel, &ConnectionPanel::connectRequested,
-                this, [this](const QString &host, int port, const QString &hostname) {
-            if (m_connectionPanel) {
-                ConnectionParams params;
-                params.host     = host;
-                params.port     = port;
-                params.hostname = hostname;
-                // username/password 从历史中补充
-                const HistoryEntry entry = m_connectionPanel->entryFor(host, port);
-                params.username = entry.params.username;
-                params.password = entry.params.password;
-                params.fullScreen     = entry.params.fullScreen;
-                params.windowWidth    = entry.params.windowWidth;
-                params.windowHeight   = entry.params.windowHeight;
-                params.colorDepth     = entry.params.colorDepth;
-                params.imageQuality   = entry.params.imageQuality;
-                params.viewOnly       = entry.params.viewOnly;
-                params.shareClipboard = entry.params.shareClipboard;
-                params.showCursor     = entry.params.showCursor;
-                params.connectionTimeout   = entry.params.connectionTimeout;
-                params.autoReconnect       = entry.params.autoReconnect;
-                params.reconnectInterval   = entry.params.reconnectInterval;
-                connectToHostDirectly(params);
-            }
+                this, [this](const QString& host, int port) {
+            const auto params = m_connectionPanel->entryFor(host, port).params;
+            if (!params.host.isEmpty()) connectToHostDirectly(params);
         });
-
         connect(m_connectionPanel, &ConnectionPanel::editRequested,
-                this, [this](const QString &host, int port) {
-            if (!m_connectionPanel)
-                return;
-            const HistoryEntry entry = m_connectionPanel->entryFor(host, port);
-            if (!m_connectionDialog) {
-                m_connectionDialog = new ConnectionDialog(this);
-                TitleBarTheme::apply(m_connectionDialog, m_themeMode == "dark");
-            }
-            // 回填全部配置字段
-            m_connectionDialog->setConnectionParams(entry.params);
-            // 编辑模式：禁止查看已保存的明文密码
-            m_connectionDialog->setEditingMode(true);
-
-            if (m_connectionDialog->exec() == QDialog::Accepted) {
-                ConnectionParams np = m_connectionDialog->getConnectionParams();
-                m_connectionPanel->removeEntry(host, port);
-                m_connectionPanel->addEntry(np);
-                m_connectionPanel->saveHistory(*m_settings);
-                connectToHostDirectly(np);
-            }
+                this, [this](const QString& host, int port) {
+            const auto params = m_connectionPanel->entryFor(host, port).params;
+            if (!params.host.isEmpty()) showConnectionDialog(&params, true);
         });
     }
 
@@ -302,8 +286,6 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     // 执行优雅停止序列
     gracefulShutdown();
 
-    qCInfo(lcUIMainWindow) << "MainWindow::closeEvent() - Server stopped";
-
     // 接受关闭事件
     event->accept();
 
@@ -322,6 +304,8 @@ void MainWindow::changeEvent(QEvent* event) {
 void MainWindow::showEvent(QShowEvent* event)
 {
     QMainWindow::showEvent(event);
+    refreshLocalAddresses();
+    refreshLocalAccessCode();
 
     // Qt::Window 在 Windows 上强制包含 WS_MAXIMIZEBOX，Qt 的 flag 机制无法阻止。
     // 唯一可靠的方案：等 Qt 完成全部窗口初始化后，通过 Win32 API 直接清除该样式位。
@@ -349,6 +333,7 @@ void MainWindow::retranslateUi() {
 
     // UIC 生成的重翻译（覆盖 titleLabel 等 .ui 文件定义的所有静态文本）
     ui->retranslateUi(this);
+    refreshLocalAccessCode();
 
     // 手动重翻译（动态创建的控件 + 运行时设置的文本）
 
@@ -360,7 +345,7 @@ void MainWindow::retranslateUi() {
 
     // 状态栏
     m_connectionStatusLabel->setText(tr("连接：未连接"));
-    m_serverStatusLabel->setText(tr("服务器：已停止"));
+    updateServerStatus();
     updatePerformanceInfo();
     statusBar()->showMessage(tr("就绪"));
 
@@ -383,16 +368,8 @@ void MainWindow::newConnection() {
 }
 
 
+#ifndef Q_OS_WIN
 void MainWindow::startServer() {
-#ifdef Q_OS_WIN
-    // 服务安装期间禁用用户态监听器，避免服务停机时回退到普通访问策略。
-    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\UltraDesktopService",
-                     L"ImagePath", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
-                     nullptr, nullptr, nullptr) == ERROR_SUCCESS) {
-        qCInfo(lcServer) << "UltraDesktopService owns the listener";
-        return;
-    }
-#endif
     if (m_serverService->isRunning()) {
         QMessageBox::information(this, tr("服务器状态"),
                                  tr("服务器已经在运行中。"));
@@ -402,6 +379,7 @@ void MainWindow::startServer() {
 #ifdef Q_OS_MACOS
     // macOS 平台：检查辅助功能权限
     if ( !checkMacOSAccessibilityPermission() ) {
+        setServerStatus(ServerState::Failed);
         QMessageBox::warning(this, tr("需要辅助功能权限"),
             tr("<p>极域桌面需要<b>辅助功能权限</b>才能模拟鼠标和键盘输入。</p>"
                 "<p>请按照以下步骤授予权限：</p>"
@@ -422,8 +400,12 @@ void MainWindow::startServer() {
 
     int port = m_settings->getInt("Server/listenPort",
                                   NetworkConstants::DefaultServerPort);
-    m_serverService->start(static_cast<quint16>(port));
+    if (port < 1 || port > 65535 || !m_serverService->start(static_cast<quint16>(port))) {
+        setServerStatus(ServerState::Failed);
+    }
 }
+
+#endif
 
 void MainWindow::showSettings() {
 	m_settingsDialog->show();
@@ -529,11 +511,6 @@ void MainWindow::exitApplication() {
     }
     qDeleteAll(m_clientSessions);
     m_clientSessions.clear();
-
-    // 停止服务端
-    if (m_serverService) {
-        m_serverService->stop();
-    }
 
     // 保存设置
     saveSettings();
@@ -704,7 +681,8 @@ void MainWindow::gracefulShutdown() {
         m_clientSessions.clear();
     }
 
-    // 2. 停止服务端
+#ifndef Q_OS_WIN
+    // 只有进程内的服务端随主窗口退出。
     if (m_serverService) {
         m_serverService->stop();
     }
@@ -715,7 +693,8 @@ void MainWindow::gracefulShutdown() {
         qCInfo(lcUIMainWindow) << "MainWindow::gracefulShutdown() - All threads destroyed";
     }
 
-    // 4. 隐藏系统托盘图标——std::_Exit 跳过 ~MainWindow() 析构，
+#endif
+    // 隐藏系统托盘图标——std::_Exit 跳过 ~MainWindow() 析构，
     // 必须在此显式调用 hide() 以发送 NIM_DELETE 通知 Windows 移除图标，
     // 否则每次退出都会残留一个孤儿托盘图标，多次启动后累积成多个。
     if ( m_trayIcon ) {
@@ -729,58 +708,49 @@ void MainWindow::gracefulShutdown() {
     QCoreApplication::quit();
 }
 
-void MainWindow::showConnectionDialog() {
-    if ( !m_connectionDialog ) {
+void MainWindow::showConnectionDialog(const ConnectionParams* preset, bool editing) {
+    if (!m_connectionDialog) {
         m_connectionDialog = new ConnectionDialog(this);
-        // ConnectionDialog 是懒加载的，创建后立即应用标题栏主题
         TitleBarTheme::apply(m_connectionDialog, m_themeMode == "dark");
+        connect(m_connectionDialog, &ConnectionDialog::endpointChanged, this,
+                [this](const QString& host, int port) {
+            const auto saved = m_connectionPanel->entryFor(host, port).params;
+            if (saved.rememberAccessCode && !saved.accessCode.isEmpty())
+                m_connectionDialog->setAccessCode(saved.accessCode, true);
+        });
     }
 
-    // 新建连接：每次打开先重置为默认数据，清除上次残留输入
     m_connectionDialog->resetToDefaults();
-
-    // 预填默认端口（优先服务端运行端口，否则从 SettingsManager 读取）
-    int defaultPort = NetworkConstants::DefaultServerPort;
-    if (m_serverService->isRunning()) {
-        defaultPort = static_cast<int>(m_serverService->port());
-    } else {
-        defaultPort = m_settings->getInt("Server/listenPort", NetworkConstants::DefaultServerPort);
-    }
-    m_connectionDialog->setDefaultPort(defaultPort);
-
-    // 新建连接模式：允许查看输入的密码
-    m_connectionDialog->setEditingMode(false);
-
-    if ( m_connectionDialog->exec() == QDialog::Accepted ) {
-        // 从对话框提取全部参数
-        ConnectionParams params;
-        params.host     = m_connectionDialog->getHostAddress();
-        params.port     = m_connectionDialog->getPort();
-        params.hostname = m_connectionDialog->getHostname();
-        params.username = m_connectionDialog->getUsername();
-        params.password = m_connectionDialog->getPassword();
-
-        params.fullScreen     = m_connectionDialog->getFullScreen();
-        params.windowWidth    = m_connectionDialog->getWindowWidth();
-        params.windowHeight   = m_connectionDialog->getWindowHeight();
-        params.colorDepth     = m_connectionDialog->getColorDepth();
-        params.imageQuality   = m_connectionDialog->getImageQuality();
-        params.viewOnly       = m_connectionDialog->getViewOnly();
-        params.shareClipboard = m_connectionDialog->getShareClipboard();
-        params.showCursor     = m_connectionDialog->getShowCursor();
-
-        // 对话框单位为秒，ConnectionParams 单位为毫秒
-        params.connectionTimeout  = m_connectionDialog->getConnectionTimeout() * 1000;
-        params.autoReconnect      = m_connectionDialog->getAutoReconnect();
-        params.reconnectInterval  = m_connectionDialog->getReconnectInterval() * 1000;
-
-        connectToHostDirectly(params);
-    }
+    if (preset) m_connectionDialog->setConnectionParams(*preset);
+    const bool accepted = m_connectionDialog->exec() == QDialog::Accepted;
+    const auto params = m_connectionDialog->getConnectionParams();
+    m_connectionDialog->setAccessCode({}, false);
+    if (!accepted) return;
+    if (editing && preset) startSession(params, preset->host, preset->port);
+    else startSession(params);
 }
 
 void MainWindow::connectToHostDirectly(const ConnectionParams& params) {
+    auto target = params;
+    if (!ConnectionDialog::requiresAccessCode(target.host)) {
+        target.accessCode.clear();
+        target.rememberAccessCode = false;
+    } else if (target.accessCode.isEmpty()) {
+        const auto saved = m_connectionPanel->entryFor(target.host, target.port).params;
+        if (!saved.rememberAccessCode || saved.accessCode.isEmpty()) {
+            showConnectionDialog(&target);
+            return;
+        }
+        target.accessCode = saved.accessCode;
+        target.rememberAccessCode = true;
+    }
+    startSession(target);
+}
+
+void MainWindow::startSession(const ConnectionParams& params, const QString& oldHost, int oldPort) {
     QString connectionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     auto* session = new RemoteDesktopSession(params, connectionId, *m_settings, this);
+    session->setLocalServiceIdentity(m_localServicePort, m_localServiceIdentity);
 
     connect(session, &RemoteDesktopSession::finished, this, [this, session](const QString& id) {
         Q_UNUSED(id);
@@ -796,32 +766,40 @@ void MainWindow::connectToHostDirectly(const ConnectionParams& params) {
         updateConnectionStatus(err.logLabel());
     });
 
-    // 认证成功后用实际通过验证的凭据回写历史——认证失败重试可能改了凭据，
-    // 而历史在发起连接时已按初始入参写入，此处更新为生效凭据。
-    // host/port 取自入参 params（按值捕获），与 addEntry 的历史键一致。
+    // 等认证通过后才新增或替换历史。拒绝、取消或超时均保留旧目标和已保存的凭据。
+    auto history = params;
+    history.accessCode.clear();
+    history.rememberAccessCode = false;
     connect(session, &RemoteDesktopSession::authenticated, this,
-        [this, host = params.host, port = params.port](
-            const QString& id, const QString& username, const QString& password) {
-            Q_UNUSED(id);
-            if (!m_connectionPanel) return;
-            ConnectionParams p = m_connectionPanel->entryFor(host, port).params;
-            p.username = username;
-            p.password = password;
-            m_connectionPanel->addEntry(p);
+        [this, history, oldHost, oldPort, savedAt = QDateTime{}]
+        (const QString&, const QString& code, bool remember) mutable {
+            const auto current = m_connectionPanel->entryFor(history.host, history.port);
+            const bool self = !ConnectionDialog::requiresAccessCode(history.host);
+            const bool saveCode = !self && remember && !code.isEmpty();
+            if (savedAt.isValid()) {
+                // 常规重连不重写记录。用户已删除记录或其他会话已更新时，也不能覆盖。
+                if (self || current.lastConnected != savedAt
+                    || current.params.accessCode != history.accessCode
+                    || current.params.rememberAccessCode != history.rememberAccessCode) return;
+                if (history.rememberAccessCode == saveCode && (!saveCode || history.accessCode == code))
+                    return;
+            } else if (!oldHost.isEmpty() && (history.host != oldHost || history.port != oldPort)) {
+                m_connectionPanel->removeEntry(oldHost, oldPort);
+            }
+            history.rememberAccessCode = self ? current.params.rememberAccessCode : saveCode;
+            history.accessCode = self ? current.params.accessCode : (saveCode ? code : QString{});
+            m_connectionPanel->addEntry(history);
+            savedAt = m_connectionPanel->entryFor(history.host, history.port).lastConnected;
             m_connectionPanel->saveHistory(*m_settings);
         });
 
     m_clientSessions.append(session);
 
-    if (m_connectionPanel) {
-        m_connectionPanel->addEntry(params);
-        m_connectionPanel->saveHistory(*m_settings);
-    }
-
     // 启动会话（内部调用 connectToHost）
     session->start();
 }
 
+#ifndef Q_OS_WIN
 void MainWindow::onClientConnected(const QString& clientId) {
     qCInfo(lcApp) << "MainWindow::onClientConnected() called with clientId:" << clientId;
     updateConnectionStatus(tr("客户端已连接: %1").arg(clientId));
@@ -836,6 +814,8 @@ void MainWindow::onClientAuthenticated(const QString& clientId) {
     qCInfo(lcApp) << "MainWindow::onClientAuthenticated() called with clientId:" << clientId;
     updateConnectionStatus(tr("客户端已认证: %1").arg(clientId));
 }
+
+#endif
 
 void MainWindow::iconActivated(QSystemTrayIcon::ActivationReason reason) {
     switch ( reason ) {
@@ -854,8 +834,35 @@ void MainWindow::iconActivated(QSystemTrayIcon::ActivationReason reason) {
     }
 }
 
-void MainWindow::updateServerStatus(const QString& message) {
-    // 检查服务端连接状态
+void MainWindow::setServerStatus(ServerState state, quint16 port, const QByteArray& identity) {
+    if (state == ServerState::Listening && !port) state = ServerState::Unknown;
+    const bool listening = state == ServerState::Listening;
+    const auto activePort = listening ? port : quint16{};
+    const auto activeIdentity = listening ? identity : QByteArray{};
+    if (m_serverState == state && m_localServicePort == activePort && m_localServiceIdentity == activeIdentity)
+        return;
+    m_serverState = state;
+    m_localServicePort = activePort;
+    m_localServiceIdentity = activeIdentity;
+    refreshLocalAddresses();
+    for (auto* session : m_clientSessions)
+        session->setLocalServiceIdentity(activePort, activeIdentity);
+    updateServerStatus();
+}
+
+void MainWindow::updateServerStatus() {
+    using State = ServerState;
+    QString message;
+    switch (m_serverState) {
+    case State::Starting: message = tr("服务器：启动中"); break;
+    case State::Stopping: message = tr("服务器：正在停止"); break;
+    case State::Stopped: message = tr("服务器：已停止"); break;
+    case State::Listening:
+        message = tr("服务器：运行中（%1）").arg(m_localServicePort);
+        break;
+    case State::Failed: message = tr("服务器：异常"); break;
+    case State::Unknown: message = tr("服务器：状态未知"); break;
+    }
     m_serverStatusLabel->setText(message);
 }
 

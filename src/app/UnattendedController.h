@@ -1,36 +1,45 @@
 #pragma once
 
+#include <QtCore/QByteArray>
 #include <QtCore/QObject>
 #include <QtCore/QTimer>
 
 #ifdef Q_OS_WIN
-class ServerService;
+#include "common/network/ServerState.h"
+
 class SettingsDialog;
 class SettingsManager;
 class QWidget;
+namespace Unattended { struct Reply; }
 
 class UnattendedController final : public QObject {
     Q_OBJECT
 public:
-    UnattendedController(QWidget* window, SettingsManager* settings, SettingsDialog* dialog, ServerService* server);
+    UnattendedController(QWidget* window, SettingsManager* settings, SettingsDialog* dialog);
     void start();
 
 signals:
-    void ordinaryServerRequested();
+    void listenerStatusChanged(ServerState state, quint16 port, const QByteArray& digest);
 
 private:
-    void apply(bool enabled);
-    void complete(bool ok);
-    void syncSettings();
-    void pollApproval();
+    enum class Operation { Install, Start, Update };
+    void runManagement(Operation operation);
+    void finishManagement(Operation operation, unsigned long code);
+    void syncSettings(bool portChanged = false, bool codeChanged = false);
+    void pollStatus();
+    void handlePoll(const Unattended::Reply& reply);
+    void reportListener(const Unattended::Reply& reply);
     QWidget* m_window;
     SettingsManager* m_settings;
     SettingsDialog* m_dialog;
-    ServerService* m_server;
     QTimer m_poll;
+    quint64 m_generation = 0;
+    bool m_codeChanged = false;
+    bool m_portChanged = false;
+    QByteArray m_device;
+    bool m_pollPending = false;
     bool m_busy = false;
     bool m_active = false;
     bool m_sync = false;
-    bool m_prompt = false;
 };
 #endif

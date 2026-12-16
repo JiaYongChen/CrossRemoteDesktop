@@ -52,6 +52,9 @@ void TcpListener::cleanup() {
     }
     disconnectServerSignals();
 
+    QMutexLocker locker(&m_serverMutex);
+    m_isRunning = false;
+    m_currentPort = 0;
     if (m_tcpServer) {
         m_tcpServer->stopServer(true);
         m_tcpServer->deleteLater();

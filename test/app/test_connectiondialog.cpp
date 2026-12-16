@@ -7,7 +7,9 @@
 #include <QtCore/QString>
 #include <QtTest/QtTest>
 #include <QtWidgets/QApplication>
+#include <QtWidgets/QCheckBox>
 #include <QtWidgets/QDialog>
+#include <QtWidgets/QLineEdit>
 #include <QtWidgets/QDialogButtonBox>
 #include <QtWidgets/QPushButton>
 
@@ -80,6 +82,21 @@ private slots:
         QCOMPARE(port, 8080);
     }
 
+    void ipv6LoopbackUsesDefaultPortAndRoundTrips()
+    {
+        QString host;
+        int port = 0;
+        ConnectionDialog::parseHostPort("::1", 5921, host, port);
+        QCOMPARE(host, QString("::1"));
+        QCOMPARE(port, 5921);
+        ConnectionParams params;
+        params.host = host;
+        params.port = 6192;
+        m_dlg->setConnectionParams(params);
+        QCOMPARE(m_dlg->getHostAddress(), host);
+        QCOMPARE(m_dlg->getPort(), params.port);
+    }
+
     void parseHostPort_ipv6Bracket()
     {
         QString host;
@@ -103,8 +120,8 @@ private slots:
         in.host = "10.0.0.1";
         in.port = 1234;
         in.hostname = "MyPC";
-        in.username = "admin";
-        in.password = "secret";
+        in.accessCode = " testCaseA4 ";
+        in.rememberAccessCode = true;
         in.colorDepth = 16;
         in.fullScreen = true;
         in.imageQuality = 50;
@@ -121,8 +138,8 @@ private slots:
         QCOMPARE(out.host, in.host);
         QCOMPARE(out.port, in.port);
         QCOMPARE(out.hostname, in.hostname);
-        QCOMPARE(out.username, in.username);
-        QCOMPARE(out.password, in.password);
+        QCOMPARE(out.accessCode, in.accessCode);
+        QCOMPARE(out.rememberAccessCode, in.rememberAccessCode);
         QCOMPARE(out.colorDepth, in.colorDepth);
         QCOMPARE(out.fullScreen, in.fullScreen);
         QCOMPARE(out.imageQuality, in.imageQuality);
@@ -134,18 +151,91 @@ private slots:
         QCOMPARE(out.reconnectInterval, in.reconnectInterval);
     }
 
+    void onlyConfiguredEndpointReceivesCode()
+    {
+        auto* host = m_dlg->findChild<QLineEdit*>("hostLineEdit");
+        auto* code = m_dlg->findChild<QLineEdit*>("accessCodeLineEdit");
+        auto* remember = m_dlg->findChild<QCheckBox*>("rememberAccessCodeCheckBox");
+        QVERIFY(host && code && remember);
+        connect(m_dlg, &ConnectionDialog::endpointChanged, this, [this](const QString& address, int port) {
+            if (address == "desktop" && port == 5921) m_dlg->setAccessCode("SavedTest", true);
+        });
+        host->setText("desktop");
+        QCOMPARE(code->echoMode(), QLineEdit::Password);
+        QCOMPARE(code->text(), QStringLiteral("SavedTest"));
+        QVERIFY(remember->isChecked());
+        host->setText("desktop:5922");
+        QVERIFY(code->text().isEmpty());
+        QVERIFY(!remember->isChecked());
+        QString error;
+        QVERIFY(!m_dlg->validateConnectionInfo(error));
+        code->setText("   ");
+        QVERIFY(!m_dlg->validateConnectionInfo(error));
+        code->setText(QString(257, 'A'));
+        QVERIFY(!m_dlg->validateConnectionInfo(error));
+        code->setText(" CustomTest ");
+        QVERIFY(m_dlg->validateConnectionInfo(error));
+        QCOMPARE(m_dlg->getConnectionParams().accessCode, QStringLiteral(" CustomTest "));
+        host->setText("desktop.example:5921");
+        QVERIFY(code->text().isEmpty());
+        QVERIFY(!remember->isChecked());
+    }
+
+    void onlyWindowsSelfHostsSkipCode()
+    {
+        auto* host = m_dlg->findChild<QLineEdit*>("hostLineEdit");
+        auto* code = m_dlg->findChild<QLineEdit*>("accessCodeLineEdit");
+        auto* remember = m_dlg->findChild<QCheckBox*>("rememberAccessCodeCheckBox");
+        QVERIFY(host && code && remember);
+        QString error;
+        for (const auto& endpoint : {"127.0.0.1:5921", "localhost", "LOCALHOST", "::1", "[::1]:6201"}) {
+            host->setText(endpoint);
+#ifdef Q_OS_WIN
+            QVERIFY(!code->isEnabled() && !remember->isEnabled());
+            m_dlg->setAccessCode("ignored", true);
+            QVERIFY(m_dlg->getConnectionParams().accessCode.isEmpty());
+            QVERIFY(!m_dlg->getConnectionParams().rememberAccessCode);
+            QVERIFY(m_dlg->validateConnectionInfo(error));
+#else
+            QVERIFY(code->isEnabled() && remember->isEnabled());
+            QVERIFY(!m_dlg->validateConnectionInfo(error));
+#endif
+        }
+        for (const auto& endpoint : {"127.0.0.2", "localhost.example", "10.0.0.1", "100.64.0.1", "[2001:db8::1]:5921"}) {
+            host->setText(endpoint);
+            QVERIFY(code->isEnabled() && remember->isEnabled());
+            QVERIFY(!m_dlg->validateConnectionInfo(error));
+            code->setText("test");
+            QVERIFY(m_dlg->validateConnectionInfo(error));
+        }
+    }
+
+    void invalidPortOrIpv6DoesNotFallBack()
+    {
+        auto* host = m_dlg->findChild<QLineEdit*>("hostLineEdit");
+        QVERIFY(host);
+        QString error;
+        for (const auto& endpoint : {"host:0", "host:65536", "host:", "host:abc", "[::1]other", "[::1", ":5921"}) {
+            host->setText(endpoint);
+            m_dlg->setAccessCode("test", false);
+            QVERIFY(!m_dlg->validateConnectionInfo(error));
+        }
+    }
+
     void resetToDefaults_clearsAll()
     {
         ConnectionParams custom;
         custom.host = "evil.com";
-        custom.password = "pwned";
+        custom.accessCode = "testOnly";
+        custom.rememberAccessCode = true;
         m_dlg->setConnectionParams(custom);
 
         m_dlg->resetToDefaults();
 
         const ConnectionParams reset = m_dlg->getConnectionParams();
         QCOMPARE(reset.host, QString());
-        QCOMPARE(reset.password, QString());
+        QVERIFY(reset.accessCode.isEmpty());
+        QVERIFY(!reset.rememberAccessCode);
         QCOMPARE(reset.colorDepth, 32);
         QCOMPARE(reset.imageQuality, 85);
         QCOMPARE(reset.fullScreen, false);

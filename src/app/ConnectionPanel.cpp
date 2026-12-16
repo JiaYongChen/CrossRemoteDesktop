@@ -1,7 +1,4 @@
 #include "ConnectionPanel.h"
-#ifdef Q_OS_WIN
-#include "client/session/WindowsLogin.h"
-#endif
 #include "ui_ConnectionPanel.h"
 #include "ConnectionCard.h"
 #include "common/logging/LoggingCategories.h"
@@ -71,7 +68,11 @@ void ConnectionPanel::loadHistory(SettingsManager &sm)
 
 void ConnectionPanel::saveHistory(SettingsManager &sm) const
 {
-    sm.setConnectionHistory(m_history.save());
+    if (const auto entries = m_history.saveChecked()) {
+        sm.setConnectionHistory(*entries);
+    } else {
+        qCWarning(lcUIMainWindow) << "Unable to encrypt connection history, preserving saved entries";
+    }
 }
 
 void ConnectionPanel::addEntry(const ConnectionParams& params)
@@ -113,7 +114,9 @@ void ConnectionPanel::removeEntry(const QString &host, int port)
         m_cards.removeOne(card);
         card->deleteLater();
     }
-    (void)m_history.remove(host, port);
+    if (m_history.remove(host, port)) {
+        emit entryDeleted(host, port);
+    }
     updateEmptyState();
 }
 
@@ -184,7 +187,7 @@ QVBoxLayout *ConnectionPanel::cardLayout() const
     });
 
     // 删除按钮 → 内部处理（host/port 创建后不变，按值捕获）
-    connect(card, &ConnectionCard::deleteClicked, this, [this, card, capturedHost, capturedPort]() {
+    connect(card, &ConnectionCard::deleteClicked, this, [this, capturedHost, capturedPort]() {
         QMessageBox msgBox(this);
         msgBox.setWindowTitle(tr("确认删除"));
         msgBox.setText(tr("确定删除此连接记录？"));
@@ -192,10 +195,6 @@ QVBoxLayout *ConnectionPanel::cardLayout() const
         msgBox.setDefaultButton(QMessageBox::No);
 
         if (msgBox.exec() == QMessageBox::Yes) {
-#ifdef Q_OS_WIN
-            WindowsLogin::forget(capturedHost, static_cast<quint16>(capturedPort));
-            emit entryDeleted(capturedHost, capturedPort);
-#endif
             removeEntry(capturedHost, capturedPort);
             emit contentChanged();
         }

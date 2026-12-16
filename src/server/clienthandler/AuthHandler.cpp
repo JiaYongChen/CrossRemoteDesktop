@@ -1,159 +1,98 @@
-#include "server/clienthandler/AuthHandler.h"
+#include "AuthHandler.h"
 
 #include <algorithm>
+#include <utility>
 
-#include <QtCore/QDateTime>
+#include <openssl/crypto.h>
+#include <openssl/rand.h>
+
 #include <QtCore/QMutexLocker>
 
+#include "common/config/RemoteAccessSettings.h"
 #include "common/config/SecurityConstants.h"
-#include "common/error/RdError.h"
-#include "common/network/Protocol.h"
-#include "common/logging/LoggingCategories.h"
+#include "common/crypto/AccessKey.h"
+#include "common/network/AccessProof.h"
 
-AuthHandler::AuthHandler() {}
-
-void AuthHandler::setExpectedPasswordDigest(const QByteArray& salt, const QByteArray& digest) {
+bool LoginThrottle::allow(bool correct, Clock::time_point now) {
     QMutexLocker locker(&m_mutex);
-    m_expectedSalt = salt;
-    m_expectedDigest = digest;
-    m_state = ConfigState::Password;
+    if (now < m_blockedUntil) return false;
+    if (correct) m_failures = 0;
+    else if (++m_failures >= SecurityConstants::MaxAuthFailures) {
+        m_failures = 0;
+        m_blockedUntil = now + std::chrono::milliseconds(SecurityConstants::AuthMaxDelayMs);
+        return false;
+    }
+    return true;
 }
 
-void AuthHandler::setExpectedUsername(const QString& username) {
+void LoginThrottle::reset() {
     QMutexLocker locker(&m_mutex);
-    m_expectedUsername = username.trimmed();
+    m_blockedUntil = {};
+    m_failures = 0;
 }
 
-void AuthHandler::setPbkdf2Params(quint32 iterations, quint32 keyLength) {
-    QMutexLocker locker(&m_mutex);
-    m_pbkdf2Iterations = iterations;
-    m_pbkdf2KeyLength = keyLength;
+AuthHandler::~AuthHandler() {
+    clearChallenge();
 }
 
-void AuthHandler::markNoPassword() {
-    QMutexLocker locker(&m_mutex);
-    m_state = ConfigState::NoPassword;
+void AuthHandler::clearChallenge() {
+    m_salt.clear();
+    m_clientProof.fill(0);
+    m_clientProof.clear();
+    m_serverProof.fill(0);
+    m_serverProof.clear();
 }
 
-bool AuthHandler::isConfigured() const {
-    QMutexLocker locker(&m_mutex);
-    return m_state != ConfigState::Unconfigured;
+bool AuthHandler::configure(const QString& accessCode, const QByteArray& certificateDigest) {
+    clearChallenge();
+    if (m_failedAuthCount || !RemoteAccessSettings::validCode(accessCode)
+        || certificateDigest.size() != AccessProof::Bytes) return false;
+
+    QByteArray salt(AccessProof::Bytes, Qt::Uninitialized);
+    if (RAND_bytes(reinterpret_cast<unsigned char*>(salt.data()), AccessProof::Bytes) != 1) return false;
+    auto derived = AccessKey::derive(accessCode, salt);
+    if (derived.isEmpty()) return false;
+    m_clientProof = AccessProof::client(derived, certificateDigest).toHex();
+    m_serverProof = AccessProof::server(derived, certificateDigest);
+    derived.fill(0);
+    if (m_clientProof.size() != 2 * AccessProof::Bytes || m_serverProof.size() != AccessProof::Bytes) {
+        clearChallenge();
+        return false;
+    }
+    m_salt = std::move(salt);
+    return true;
+}
+
+AuthResult AuthHandler::authenticate(const QString& passwordHash, QByteArray& serverProof, LoginThrottle* throttle) {
+    serverProof.clear();
+    if (!isConfigured() || isRateLimited()) return AuthResult::ACCESS_DENIED;
+    const auto received = passwordHash.toLatin1();
+    const bool matches = received.size() == m_clientProof.size()
+        && !CRYPTO_memcmp(received.constData(), m_clientProof.constData(), static_cast<size_t>(received.size()));
+    if (throttle && !throttle->allow(matches)) {
+        clearChallenge();
+        return AuthResult::ACCESS_DENIED;
+    }
+    if (matches) {
+        serverProof = std::move(m_serverProof);
+        clearChallenge();
+        return AuthResult::SUCCESS;
+    }
+    m_lastFailure.start();
+    if (++m_failedAuthCount >= SecurityConstants::MaxAuthFailures) {
+        clearChallenge();
+        return AuthResult::ACCESS_DENIED;
+    }
+    return AuthResult::INVALID_CREDENTIALS;
 }
 
 bool AuthHandler::isRateLimited() const {
-    QMutexLocker locker(&m_mutex);
-    if (m_failedAuthCount <= 0 || !m_lastFailedAuthTime.isValid()) return false;
-
-    const qint64 elapsedMs = m_lastFailedAuthTime.msecsTo(QDateTime::currentDateTime());
-    return elapsedMs < backoffDelayMs(m_failedAuthCount);
-}
-
-int AuthHandler::authenticate(const QString& username, const QString& passwordHash) {
-    QMutexLocker locker(&m_mutex);
-
-    // 未配置即拒绝（纵深防御：worker 层 isConfigured() 门控应已先行断连，
-    // 到达此处说明协议违规或内部时序错误）——不得以「空 digest」误判为「无密码」放行
-    if (m_state == ConfigState::Unconfigured) {
-        qCCritical(lcServerClientHandler) << "认证配置未就绪即收到认证请求，拒绝认证";
-        return static_cast<int>(AuthResult::INVALID_CREDENTIALS);
-    }
-
-    // 无密码保护模式 → 直接成功
-    if (m_state == ConfigState::NoPassword) {
-        return static_cast<int>(AuthResult::SUCCESS);
-    }
-
-    // 密码模式：任何失败对外不可区分——统一返回通用 INVALID_CREDENTIALS
-    // （用户名/密码不再设独立响应码，消除用户名枚举 oracle），真实原因仅入服务端日志。
-    // 全部失败计入计数，使 MaxAuthFailures 阶梯锁定可达（连接内重试模型）。
-
-    // 用户名校验（trim 避免尾随空格导致误判）
-    if (!m_expectedUsername.isEmpty()
-        && username.trimmed() != m_expectedUsername.trimmed()) {
-        qCWarning(lcServerClientHandler) << "认证失败：用户名无效"
-                                         << "期望:" << m_expectedUsername
-                                         << "收到:" << username;
-        return registerFailureLocked();
-    }
-
-    // 密码哈希为空 → 拒绝并计数
-    if (passwordHash.isEmpty()) {
-        qCWarning(lcServerClientHandler) << "认证失败：客户端未提供密码哈希";
-        return registerFailureLocked();
-    }
-
-    // 比对摘要
-    QByteArray clientDigest = QByteArray::fromHex(passwordHash.toUtf8());
-    if (clientDigest == m_expectedDigest) {
-        return static_cast<int>(AuthResult::SUCCESS);
-    }
-
-    qCWarning(lcServerClientHandler) << "认证失败：密码摘要不符";
-    return registerFailureLocked();
-}
-
-int AuthHandler::registerFailureLocked() {
-    m_failedAuthCount++;
-    m_lastFailedAuthTime = QDateTime::currentDateTime();
-    qCWarning(lcServerClientHandler) << "客户端认证失败 (失败次数:" << m_failedAuthCount
-                                     << "/" << SecurityConstants::MaxAuthFailures << ")";
-
-    if (m_failedAuthCount >= SecurityConstants::MaxAuthFailures) {
-        return static_cast<int>(AuthResult::ACCESS_DENIED);
-    }
-    return static_cast<int>(AuthResult::INVALID_CREDENTIALS);
+    return m_lastFailure.isValid() && m_lastFailure.elapsed() < backoffDelayMs(m_failedAuthCount);
 }
 
 int AuthHandler::backoffDelayMs(int failCount) {
-    if (failCount <= 0) {
-        return SecurityConstants::AuthBaseDelayMs;
-    }
-    // 先钳位指数再移位相乘：failCount 超大时封顶于 AuthMaxDelayMs，行为与旧式
-    // 「先乘方后 min」等价，但消除钳位前求值的 int 溢出/移位 UB（旧式 n≥23 溢出）
-    const int exponent = std::min(failCount - 1, 5);   // 1000*2^5=32000 ≥ AuthMaxDelayMs
+    if (failCount <= 0) return SecurityConstants::AuthBaseDelayMs;
+    const int exponent = std::min(failCount - 1, 5);
     return std::min(SecurityConstants::AuthBaseDelayMs * (1 << exponent),
                     SecurityConstants::AuthMaxDelayMs);
-}
-
-void AuthHandler::registerInvalidAttempt() {
-    QMutexLocker locker(&m_mutex);
-    m_failedAuthCount++;
-    m_lastFailedAuthTime = QDateTime::currentDateTime();
-    qCWarning(lcServerClientHandler) << "登记无效认证请求 (失败次数:" << m_failedAuthCount
-                                     << "/" << SecurityConstants::MaxAuthFailures << ")";
-}
-
-int AuthHandler::failedAuthCount() const {
-    QMutexLocker locker(&m_mutex);
-    return m_failedAuthCount;
-}
-
-quint32 AuthHandler::pbkdf2Iterations() const {
-    QMutexLocker locker(&m_mutex);
-    return m_pbkdf2Iterations;
-}
-
-quint32 AuthHandler::pbkdf2KeyLength() const {
-    QMutexLocker locker(&m_mutex);
-    return m_pbkdf2KeyLength;
-}
-
-QByteArray AuthHandler::expectedDigest() const {
-    QMutexLocker locker(&m_mutex);
-    return m_expectedDigest;
-}
-
-QByteArray AuthHandler::salt() const {
-    QMutexLocker locker(&m_mutex);
-    return m_expectedSalt;
-}
-
-bool AuthHandler::hasPassword() const {
-    QMutexLocker locker(&m_mutex);
-    return m_state == ConfigState::Password;
-}
-
-QString AuthHandler::expectedUsername() const {
-    QMutexLocker locker(&m_mutex);
-    return m_expectedUsername;
 }

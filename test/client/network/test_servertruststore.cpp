@@ -144,6 +144,9 @@ void ServerTrustStoreTest::malformedEntriesSkipped() {
 
     ServerTrustStore store(sm);
     QVERIFY(!store.storedCertificate("h:1").has_value());        // 空 PEM → nullopt
+    QVERIFY(store.unreadable("h:1"));
+    QVERIFY(store.unreadable("garbage:2"));
+    QVERIFY(!store.unreadable("absent:3"));
     QVERIFY(!store.storedCertificate("garbage:2").has_value());  // 不可解析 → nullopt
     QVERIFY(!store.storedCertificate("absent:3").has_value());   // 无记录 → nullopt
 }

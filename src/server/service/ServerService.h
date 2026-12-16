@@ -1,17 +1,22 @@
 // src/server/service/ServerService.h
 #pragma once
 
+#include <memory>
+
+#include <QtCore/QByteArray>
 #include <QtCore/QHash>
 #include <QtCore/QList>
 #include <QtCore/QObject>
 
 #include "common/error/RdError.h"
 #include "common/network/Protocol.h"
+#include "common/network/ServerState.h"
 
 class CapturePipeline;
 class ClipboardManager;
 class FileTransferManager;
 class IMessageCodec;
+class LoginThrottle;
 class QueueManager;
 class ServerSession;
 class SettingsManager;
@@ -28,13 +33,7 @@ class ServerService : public QObject {
     Q_OBJECT
 
 public:
-    enum class State {
-        Stopped,
-        Starting,
-        Listening,
-        Stopping
-    };
-    Q_ENUM(State)
+    using State = ServerState;
 
     explicit ServerService(ThreadManager *threadManager,
                            QueueManager *queueManager,
@@ -48,6 +47,7 @@ public:
     quint16 port() const;
 
 signals:
+    void listenerStatusChanged(State state, quint16 port, const QByteArray &certificateDer);
     void clientConnected(const QString &sessionId);
     void clientDisconnected(const QString &sessionId);
     void clientAuthenticated(const QString &sessionId);
@@ -68,7 +68,8 @@ private:
 
     ThreadManager *m_threadManager;
     QueueManager *m_queueManager;
-    SettingsManager *m_settingsManager;  ///< 配置管理器（start() 时重新读取凭据）
+    SettingsManager *m_settingsManager;
+    std::shared_ptr<LoginThrottle> m_throttle;
 
     TcpListener *m_tcpListener = nullptr;
     CapturePipeline *m_capturePipeline = nullptr;
@@ -91,7 +92,4 @@ private:
 
     State m_state = State::Stopped;
     quint16 m_port = 0;
-
-    QString m_serverUsername;  ///< 服务端认证用户名（start() 时从 SettingsManager 刷新）
-    QString m_serverPassword;  ///< 服务端认证密码（start() 时从 SettingsManager 刷新）
 };

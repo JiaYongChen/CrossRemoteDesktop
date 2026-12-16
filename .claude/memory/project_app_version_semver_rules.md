@@ -1,40 +1,36 @@
 ---
-name: ""
-description: 修改代码时如何根据改动类型自动递增 AppVersion 三段版本号
-metadata: 
+name: 应用与 RDCP 版本管理
+description: 应用按发布批次递增，升级 Major 前必须单独取得用户手动确认。RDCP 版本、Windows 本地 IPC 和更新校验独立管理。
+metadata:
   node_type: memory
   type: project
   originSessionId: ae67bb09-0bd1-4511-b115-c10f077d6e44
-  modified: 2026-08-06T01:34:32.199Z
+  modified: 2026-12-16
 ---
 
-# 应用版本号语义与递增规则
+# 应用版本与通信协议版本
 
-版本号遵循 semver 三段式 `major.minor.patch`（如 `1.0.3`）：
+**任何后续应用 Major 升级，都必须事先取得用户针对该次升级的明确手动确认。** 用户同意实施功能、修改协议、提交或推送，均不能代替大版本升级确认。当前这批改动保留已确认的 `5.0.0`。
 
-| 分段 | 何时递增 | 本项目判定 |
-|------|---------|-----------|
-| **major** | 破坏性线上格式/协议变更——旧二进制连不上新二进制 | 帧头尺寸变化、消息结构体字段替换/删除、枚举值重排、握手流程不兼容变更 |
-| **minor** | 新增功能，但不破坏既有互通——旧对端能正常对话只是用不到新功能 | 新增消息类型、新增 UI 控件、新增可选的协议扩展 |
-| **patch** | 纯 bug 修复，零功能变化、零线上格式变化 | 修竞态、修内存泄漏、修边界条件、日志/注释修正 |
+## 应用版本
 
-**本项目特殊约束**：握手版本认证采用**完全相等**规则（三段全同才通过）——因此不管升哪段，新旧二进制必断连。规则仅决定"改了什么语义"而非"是否兼容"。
+根目录 `CMakeLists.txt` 的 `project(CrossRemoteDesktop VERSION x.y.z ...)` 是唯一来源。构建时通过 `PROJECT_VERSION` 和 `APP_VERSION_STR` 传入应用与服务。界面、日志和握手读取同一个应用版本。
 
-**递增决策**：
-- 变更涉及 `ProtocolConstants.h`（除 `AppVersion` 本身）、`Protocol.h`（消息结构体/枚举）、`MessageCodec.cpp`（线上编解码）、`ProtocolImpl.cpp`（帧层）→ **升 major**
-- 变更仅新增代码路径、新增文件、新增 UI，不改变既有线上格式 → **升 minor**
-- 变更仅修复 bug、调整日志/注释，无线上格式变化 → **升 patch**
+| 分段 | 适用范围 | 递增方式 |
+|------|----------|----------|
+| Patch | 修复 Bug、性能优化、细节调整 | 第三段加一 |
+| Minor | 新增功能、界面、设置或命令行参数 | 第二段加一，Patch 归零 |
+| Major | 仅在重大架构升级或重大不兼容变化时提出 | 说明原因、影响和拟用版本，收到本次明确确认后才可将第一段加一，其余归零 |
 
-**版本号位置**（唯一版本源）：
-- `CMakeLists.txt` → `project(CrossRemoteDesktop VERSION x.y.z)` — 需改
-- `src/main.cpp` → `const QString APP_VERSION(QString::fromLatin1(APP_VERSION_STR))` — **由 CMake `target_compile_definitions` 自动传入，不需手动改**
+同一批未发布的改动以最近一次发布为基准，合并评估，只递增一次。新增设置和修复 Bug 同批发布时升 Minor，不按文件、提交次数或构建次数累加。更新后同步检查 README、AGENTS 和相关文档的当前版本引用，保留历史记录中的实际版本。
 
-**更新版本号后必须同步更新**：
-- `README.md` — 版本徽章/版本号引用
-- `AGENTS.md` — 构建说明中的版本号引用（如有）
+## RDCP 远程通信
 
-**Why:** CMake `project()` 是版本唯一源，`target_compile_definitions(APP_VERSION_STR)` 将版本传入 C++ 代码。README 和 AGENTS.md 中的版本引用需手动同步以避免文档与二进制不一致。
+- 在 `src/common/network/Rdcp.h` 独立维护通信版本、能力与最低安全版本。该安全下限与当前应用版本用途不同，常规应用升级无需跟随提高下限。
+- 协议号按实际互通性决定。兼容扩展使用可选能力位。原有数据格式或认证语义无法安全互通时，独立递增 RDCP 版本。改动 `ProtocolConstants.h`、`Protocol.h`、`MessageCodec.cpp`、`ProtocolImpl.cpp` 等文件不会自动触发应用 Major 升级。
+- 当前使用 RDCP 4。历史帧头协议曾使用编号 3，随后取消了帧头版本字段。新版在握手载荷中显式协商，沿用 24 字节帧头。4.x 应用缺少新版协商信息，不能回退到旧握手。
+- 两端协议版本匹配、满足双方必要能力和最低安全要求时，允许应用 Minor、Patch 不同。可选能力取交集，仍须通过 TLS、身份核验和权限检查。协议调整后同步更新[架构说明](../../docs/ARCHITECTURE.md)并验证跨应用版本、缺失能力、畸形及旧握手、认证回归。
 
-**How to apply:** 修改 `CMakeLists.txt` 中 `project(VERSION x.y.z)` 后，搜索 `README.md` 和 `AGENTS.md` 中的旧版本号并替换。
+## Windows 本地服务
 
-**关联**：[[project_overview]]、[[project_constants_organization_rules]]
+`windows/unattended/LocalProtocol.h` 中的 `Unattended::ProtocolVersion` 只管理本机 IPC。安装和更新另行核对本机构建版本、组件摘要及服务健康状态。不要用 RDCP 的远程互通规则放宽本机更新校验。

@@ -22,15 +22,16 @@ public:
 	                        AutoStartManager *autoStartMgr,
 	                        QWidget *parent = nullptr);
 	~SettingsDialog();
-	void setUnattendedChecked(bool enabled);
+	void adoptServicePort(quint16 port);
+	void refreshAccessCode();
+	void done(int result) override;
 
 signals:
-	void unattendedChanged(bool enabled);
-	void serverSettingsSaved();
+	void serverSettingsSaved(bool portChanged, bool codeChanged);
+	void accessCodeChanged();
 
 protected:
 	void changeEvent(QEvent* event) override;
-	void closeEvent(QCloseEvent* event) override;
 	void showEvent(QShowEvent* event) override;
 	void hideEvent(QHideEvent* event) override;
 
@@ -40,14 +41,11 @@ private slots:
 	void onAutoStartChanged(bool checked);
 	void onCloseToTrayChanged(bool checked);
 	void onListenPortChanged(int value);
-	void onUsernameChanged();
-	void onPasswordChanged();
 	void onLogLevelChanged(int index);
 	void onLogRulesChanged();
 
 	// 按钮槽
 	void onRestoreDefaultsClicked();
-	void onTogglePasswordClicked();
 	void onPresetDebugClicked();
 	void onResetRulesClicked();
 
@@ -55,15 +53,22 @@ private:
 	void setupUI();
 	void setupConnections();
 	void loadSettings();
-	void saveAuthConfig();
+	void loadAuthConfig();
+	void regenerateAccessCode();
+	[[nodiscard]] bool saveAuthConfig();
+	void showAuthError(const QString& message);
 
-	void updateLanguageList();
+	void updateLocalizedControls();
 	void applyLogRules();
+	void notifyServerChanges();
 
 	Ui::SettingsDialog* ui;
 	SettingsManager* m_settings;
 	AutoStartManager* m_autoStartMgr;
-	QString m_cachedPassword;
+	bool m_savingOnClose = false;
+	bool m_editingCode = false;
+	bool m_accessChanged = false;
+	int m_savedPort = 0;
 	QString m_lastLang; // 防重入：跳过重复的语言切换请求
-	QAction* m_togglePasswordAction = nullptr;
+	QAction* m_toggleCodeAction = nullptr;
 };

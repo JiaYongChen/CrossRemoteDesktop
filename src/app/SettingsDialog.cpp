@@ -1,9 +1,12 @@
 #include "SettingsDialog.h"
+#include "AccessCodeClipboard.h"
 #include "ui_SettingsDialog.h"
 #include "common/config/TranslationUtils.h"
 #include "common/logging/LoggingCategories.h"
 #include "common/config/NetworkConstants.h"
-#include "common/crypto/PasswordCrypto.h"
+#include "common/config/RemoteAccessSettings.h"
+#include "common/clipboard/PrivateClipboard.h"
+#include <QtGui/QAction>
 #include "common/theme/IconThemeProvider.h"
 #include "common/theme/TitleBarTheme.h"
 
@@ -11,14 +14,14 @@
 #include "common/platform/AutoStartManager.h"
 #include <QtCore/QEvent>
 #include <QtCore/QSignalBlocker>
-#include <QtGui/QCloseEvent>
 #include <QtGui/QHideEvent>
 #include <QtCore/QVariant>
 #include <QtCore/QByteArray>
 #include <QtWidgets/QListWidget>
-#include <QtWidgets/QMessageBox>
+#include <QtWidgets/QLabel>
 #include <QtWidgets/QStackedWidget>
 #include <QtWidgets/QComboBox>
+#include <QtWidgets/QGroupBox>
 #include <QtWidgets/QSpinBox>
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QCheckBox>
@@ -35,11 +38,15 @@ SettingsDialog::SettingsDialog(SettingsManager *settings,
 	, m_autoStartMgr(autoStartMgr)
 {
 	ui->setupUi(this);
+	new AccessCodeClipboard(ui->accessCodeEdit);
 	setWindowIcon(IconThemeProvider::icon("settings"));
-	m_togglePasswordAction = ui->passwordEdit->addAction(
+	m_toggleCodeAction = ui->accessCodeEdit->addAction(
 		IconThemeProvider::icon("eye-off"), QLineEdit::TrailingPosition);
-	connect(m_togglePasswordAction, &QAction::triggered,
-	        this, &SettingsDialog::onTogglePasswordClicked);
+	connect(m_toggleCodeAction, &QAction::triggered, this, [this] {
+		const bool reveal = ui->accessCodeEdit->echoMode() == QLineEdit::Password;
+		ui->accessCodeEdit->setEchoMode(reveal ? QLineEdit::Normal : QLineEdit::Password);
+		m_toggleCodeAction->setIcon(IconThemeProvider::icon(reveal ? "eye" : "eye-off"));
+	});
 	setupUI();
 	setupConnections();
 	loadSettings();
@@ -54,10 +61,17 @@ SettingsDialog::~SettingsDialog()
 
 void SettingsDialog::setupUI()
 {
+#ifdef RD_HIDE_LOG_SETTINGS
+	ui->loggingGroup->hide();
+	// 隐藏日志设置后高级页为空。保留列表项供 retranslateUi 按索引更新。
+	const int advanced = ui->settingsStackedWidget->indexOf(ui->advancedPage);
+	ui->categoryListWidget->item(advanced)->setHidden(true);
+	ui->settingsStackedWidget->removeWidget(ui->advancedPage);
+#endif
 	connect(ui->categoryListWidget, &QListWidget::currentRowChanged,
 			ui->settingsStackedWidget, &QStackedWidget::setCurrentIndex);
 	ui->categoryListWidget->setCurrentRow(0);
-	updateLanguageList();
+	updateLocalizedControls();
 }
 
 void SettingsDialog::setupConnections()
@@ -74,28 +88,34 @@ void SettingsDialog::setupConnections()
 	connect(ui->closeToTrayCheckBox, &QCheckBox::toggled,
 	        this, &SettingsDialog::onCloseToTrayChanged);
 
+	// 只在通信设置实际变化后通知服务。关闭其他页面不能把前端默认值写入已升级的服务。
+	connect(m_settings, &SettingsManager::remoteAccessChanged, this, &SettingsDialog::refreshAccessCode);
 	// 通信 — 监听端口
 	connect(ui->listenPortSpinBox, QOverload<int>::of(&QSpinBox::valueChanged),
 			this, &SettingsDialog::onListenPortChanged);
 
-	// 通信 — 用户名（editingFinished: 只在用户完成编辑时触发，避免每次按键都触发密码重加密）
-	connect(ui->usernameEdit, &QLineEdit::editingFinished,
-			this, &SettingsDialog::onUsernameChanged);
-
-	// 通信 — 密码
-	connect(ui->passwordEdit, &QLineEdit::editingFinished,
-			this, &SettingsDialog::onPasswordChanged);
-
-#ifdef Q_OS_WIN
-	connect(ui->unattendedCheckBox, &QCheckBox::toggled, this, [this](bool enabled) {
-		m_settings->setBool("Server/unattended", enabled);
-		m_settings->save();
-		emit unattendedChanged(enabled);
+	connect(ui->accessCodeEdit, &QLineEdit::textChanged, this, [this](const QString& code) {
+		m_editingCode = true;
+		ui->copyAccessCodeBtn->setEnabled(RemoteAccessSettings::validCode(code));
+		ui->authErrorLabel->hide();
+		ui->discardAuthChangesBtn->hide();
 	});
-#else
-	ui->unattendedGroup->hide();
-#endif
+	connect(ui->copyAccessCodeBtn, &QPushButton::clicked, this, [this] {
+		PrivateClipboard::copy(ui->accessCodeEdit->text());
+	});
+	connect(ui->regenerateAccessCodeBtn, &QPushButton::clicked, this, &SettingsDialog::regenerateAccessCode);
+	connect(ui->applyAccessCodeBtn, &QPushButton::clicked, this, [this] {
+		// 显式应用可将当前识别码重新同步给服务，即使本地文本未变。
+		m_editingCode = true;
+		if (saveAuthConfig()) notifyServerChanges();
+	});
+	connect(ui->discardAuthChangesBtn, &QPushButton::clicked, this, [this] {
+		m_savingOnClose = true;
+		notifyServerChanges();
+		QDialog::done(QDialog::Rejected);
+	});
 
+#ifndef RD_HIDE_LOG_SETTINGS
 	// 高级 — 日志级别
 	connect(ui->logLevelComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged),
 			this, &SettingsDialog::onLogLevelChanged);
@@ -109,13 +129,14 @@ void SettingsDialog::setupConnections()
 			this, &SettingsDialog::onPresetDebugClicked);
 	connect(ui->resetRulesBtn, &QPushButton::clicked,
 			this, &SettingsDialog::onResetRulesClicked);
+#endif
 
 	// 底部 — 恢复默认值
 	connect(ui->restoreDefaultsBtn, &QPushButton::clicked,
 			this, &SettingsDialog::onRestoreDefaultsClicked);
 }
 
-void SettingsDialog::updateLanguageList()
+void SettingsDialog::updateLocalizedControls()
 {
 	// 阻止信号避免 setCurrentIndex 触发 onLanguageChanged 造成死循环
 	ui->languageComboBox->blockSignals(true);
@@ -133,9 +154,6 @@ void SettingsDialog::updateLanguageList()
 
 void SettingsDialog::loadSettings()
 {
-#ifdef Q_OS_WIN
-	setUnattendedChecked(m_settings->getBool("Server/unattended", true));
-#endif
 	// 常规 — 开机自启动：以 OS 实际状态为准
 	const bool configAutoStart = m_settings->getBool("General/startWithSystem", false);
 	const bool osAutoStart = m_autoStartMgr->isAutoStartEnabled();
@@ -159,16 +177,13 @@ void SettingsDialog::loadSettings()
 
 	// 通信
 	const int listenPort = m_settings->getInt("Server/listenPort", NetworkConstants::DefaultServerPort);
+	const QSignalBlocker blockPort(ui->listenPortSpinBox);
 	ui->listenPortSpinBox->setValue(listenPort);
+	m_savedPort = ui->listenPortSpinBox->value();
+	loadAuthConfig();
 
-	const QString username = m_settings->getString("Server/username");
-	ui->usernameEdit->setText(username);
-
-	const QString encryptedPassword = m_settings->getString("Server/password");
-	m_cachedPassword = PasswordCrypto::decrypt(username, encryptedPassword);
-	ui->passwordEdit->setText(m_cachedPassword);
-
-	// 高级
+	// 隐藏的日志设置不参与加载和回写，运行时日志仍由应用入口按配置初始化。
+#ifndef RD_HIDE_LOG_SETTINGS
 	const QString logLevel = m_settings->getString("Logging/level", "info").toLower();
 	int levelIdx = 2; // default: info
 	if (logLevel == "error" || logLevel == QStringLiteral("错误")) levelIdx = 0;
@@ -178,6 +193,7 @@ void SettingsDialog::loadSettings()
 
 	const QString logRules = m_settings->getString("Logging/rules");
 	ui->logRulesTextEdit->setPlainText(logRules);
+#endif
 }
 
 // ===== 即时生效槽 =====
@@ -223,25 +239,38 @@ void SettingsDialog::onListenPortChanged(int value)
 	qCDebug(lcUISettingsDialog) << "SettingsDialog: listen port set to" << value;
 }
 
-void SettingsDialog::onUsernameChanged()
+void SettingsDialog::loadAuthConfig()
 {
-	const QString oldUsername = m_settings->getString("Server/username");
-	const QString newUsername = ui->usernameEdit->text();
-
-	if (newUsername == oldUsername) return;
-
-	// 仅内存缓存，退出设置界面时由 saveAuthConfig() 统一持久化 + done() 互斥校验
-	qCDebug(lcUISettingsDialog) << "SettingsDialog: username changed (pending)";
+	const auto code = RemoteAccessSettings::load(*m_settings);
+	const QSignalBlocker blocker(ui->accessCodeEdit);
+	ui->accessCodeEdit->setEchoMode(QLineEdit::Password);
+	ui->accessCodeEdit->setText(code.value_or(QString{}));
+	m_toggleCodeAction->setIcon(IconThemeProvider::icon("eye-off"));
+	m_editingCode = false;
+	ui->copyAccessCodeBtn->setEnabled(code.has_value());
+	ui->authErrorLabel->setVisible(!code);
+	ui->discardAuthChangesBtn->hide();
+	if (!code) ui->authErrorLabel->setText(tr("无法读取本机识别码。请重新设置或生成识别码。"));
 }
 
-void SettingsDialog::onPasswordChanged()
+void SettingsDialog::refreshAccessCode()
 {
-	const QString newPassword = ui->passwordEdit->text();
-	if (newPassword == m_cachedPassword) return;
+	// 服务回填和用户编辑可同时发生。只替换未修改的输入框。
+	if (!m_editingCode) loadAuthConfig();
+	emit accessCodeChanged();
+}
 
-	// 仅内存缓存，退出设置界面时由 saveAuthConfig() 统一持久化 + done() 互斥校验
-	m_cachedPassword = newPassword;
-	qCDebug(lcUISettingsDialog) << "SettingsDialog: password updated (pending)";
+void SettingsDialog::regenerateAccessCode()
+{
+	const QString code = RemoteAccessSettings::generate();
+	if (!RemoteAccessSettings::validCode(code)) {
+		showAuthError(tr("无法生成识别码，原设置未更改。"));
+		return;
+	}
+	ui->accessCodeEdit->setEchoMode(QLineEdit::Password);
+	ui->accessCodeEdit->setText(code);
+	m_toggleCodeAction->setIcon(IconThemeProvider::icon("eye-off"));
+	if (saveAuthConfig()) notifyServerChanges();
 }
 
 void SettingsDialog::onLogLevelChanged(int index)
@@ -273,17 +302,8 @@ void SettingsDialog::applyLogRules()
 
 // ===== 按钮槽 =====
 
-void SettingsDialog::setUnattendedChecked(bool enabled)
-{
-	const QSignalBlocker block(ui->unattendedCheckBox);
-	ui->unattendedCheckBox->setChecked(enabled);
-}
-
 void SettingsDialog::onRestoreDefaultsClicked()
 {
-#ifdef Q_OS_WIN
-	ui->unattendedCheckBox->setChecked(true);
-#endif
 	ui->languageComboBox->setCurrentIndex(0);
 	onLanguageChanged(0);
 
@@ -300,29 +320,17 @@ void SettingsDialog::onRestoreDefaultsClicked()
 
 	ui->listenPortSpinBox->setValue(NetworkConstants::DefaultServerPort);
 	onListenPortChanged(NetworkConstants::DefaultServerPort);
+	regenerateAccessCode();
 
-	ui->usernameEdit->clear();
-	ui->passwordEdit->clear();
-	m_cachedPassword.clear();
-	m_settings->remove("Server/username");
-	m_settings->remove("Server/password");
-
+#ifndef RD_HIDE_LOG_SETTINGS
 	ui->logLevelComboBox->setCurrentIndex(2);
 	onLogLevelChanged(2);
 
 	ui->logRulesTextEdit->clear();
 	m_settings->remove("Logging/rules");
+#endif
 
 	qCDebug(lcUISettingsDialog) << "SettingsDialog: restored to defaults";
-}
-
-void SettingsDialog::onTogglePasswordClicked()
-{
-	const bool isMasked = (ui->passwordEdit->echoMode() == QLineEdit::Password);
-	ui->passwordEdit->setEchoMode(isMasked ? QLineEdit::Normal : QLineEdit::Password);
-	m_togglePasswordAction->setIcon(IconThemeProvider::icon(isMasked
-		? "eye"
-		: "eye-off"));
 }
 
 void SettingsDialog::onPresetDebugClicked()
@@ -352,10 +360,10 @@ void SettingsDialog::changeEvent(QEvent* event)
 		const QString currentLocale = ui->languageComboBox->currentData().toString();
 
 		ui->retranslateUi(this);
-		updateLanguageList();
+		updateLocalizedControls();
 
 		if (!currentLocale.isEmpty()) {
-			// 静默恢复选中项（updateLanguageList 已设置正确索引，此处补充防御）
+			// 静默恢复选中项（updateLocalizedControls 已设置正确索引，此处补充防御）
 			const int idx = ui->languageComboBox->findData(currentLocale);
 			if (idx >= 0) {
 				ui->languageComboBox->blockSignals(true);
@@ -369,64 +377,74 @@ void SettingsDialog::changeEvent(QEvent* event)
 		if (ui->restoreDefaultsBtn) ui->restoreDefaultsBtn->setText(tr("恢复默认值"));
 	}
 }
-void SettingsDialog::saveAuthConfig()
+
+void SettingsDialog::showAuthError(const QString& message)
 {
-	const QString username = ui->usernameEdit->text().trimmed();
-	const QString password = ui->passwordEdit->text();
-	if (username.isEmpty() != password.isEmpty()) return;
+	if (isVisible()) ui->categoryListWidget->setCurrentRow(ui->settingsStackedWidget->indexOf(ui->serverPage));
+	ui->authErrorLabel->setText(message);
+	ui->authErrorLabel->show();
+	ui->discardAuthChangesBtn->show();
+}
 
-	if (username.isEmpty()) {
-		// 用户名为空 → 完全禁用认证
-		m_settings->remove("Server/username");
-		m_settings->remove("Server/password");
-		m_cachedPassword.clear();
-	} else {
-		const QString encrypted = PasswordCrypto::encrypt(username, password);
-		if (encrypted.isEmpty()) {
-			qCCritical(lcUISettingsDialog) << "无法保存认证配置";
-			return;
-		}
-		m_settings->setString("Server/username", username);
-		m_settings->setString("Server/password", encrypted);
-		m_cachedPassword = password;
+bool SettingsDialog::saveAuthConfig()
+{
+	if (!m_editingCode) return true;
+	const QString code = ui->accessCodeEdit->text();
+	if (!RemoteAccessSettings::validCode(code)) {
+		showAuthError(tr("识别码不能为空、全为空白或超过 256 个字符。"));
+		return false;
 	}
-
-	qCDebug(lcUISettingsDialog) << "SettingsDialog: auth config saved";
+	if (!m_settings->saveAccessCode(code)) {
+		showAuthError(tr("无法保存识别码。请检查配置文件和写入权限。"));
+		return false;
+	}
+	m_accessChanged = true;
+	loadAuthConfig();
+	return true;
 }
 
 void SettingsDialog::showEvent(QShowEvent* event)
 {
 	QDialog::showEvent(event);
+	m_savingOnClose = false;
 	// 每次显示对话框时重新应用标题栏主题
 	//（hide()/exec() 返回后 Windows 可能重置 DWM 属性）
 	TitleBarTheme::apply(this, IconThemeProvider::isDarkMode());
 }
 
-void SettingsDialog::closeEvent(QCloseEvent* event)
+void SettingsDialog::adoptServicePort(quint16 port)
 {
-	// 关闭前校验互斥规则：用户名和密码必须同时为空或同时有值
-	const QString username = ui->usernameEdit->text().trimmed();
-	const QString password = ui->passwordEdit->text();
-	const bool hasUsername = !username.isEmpty();
-	const bool hasPassword = !password.isEmpty();
+	// 服务启动可能晚于打开设置页。保留用户正在编辑的端口，避免把服务返回值当作手动更改。
+	if (!port || m_savedPort != ui->listenPortSpinBox->value() || port == m_savedPort) return;
+	const QSignalBlocker block(ui->listenPortSpinBox);
+	ui->listenPortSpinBox->setValue(port);
+	m_savedPort = port;
+	m_settings->setInt("Server/listenPort", port);
+}
 
-	if (hasUsername != hasPassword) {
-		QMessageBox::warning(this,
-			tr("认证配置不完整"),
-			tr("用户名和密码必须同时填写或同时留空以跳过认证。"));
-		event->ignore();
-		return;
-	}
+void SettingsDialog::notifyServerChanges()
+{
+	const bool portChanged = m_savedPort != ui->listenPortSpinBox->value();
+	if (!m_accessChanged && !portChanged) return;
+	const bool codeChanged = m_accessChanged;
+	m_accessChanged = false;
+	m_savedPort = ui->listenPortSpinBox->value();
+	emit serverSettingsSaved(portChanged, codeChanged);
+}
 
-	QDialog::closeEvent(event);
+void SettingsDialog::done(int result)
+{
+	// 标题栏关闭、Esc 和 accept/reject 都走这里。校验失败时保留编辑内容。
+	if (m_savingOnClose || !saveAuthConfig()) return;
+	m_savingOnClose = true;
+	notifyServerChanges();
+	QDialog::done(result);
 }
 
 void SettingsDialog::hideEvent(QHideEvent* event)
 {
-	// 退出前持久化认证配置（editingFinished 仅内存缓存，此处统一写入）
-	saveAuthConfig();
-	// 立即刷盘所有设置变更
-	m_settings->save();
-	emit serverSettingsSaved();
+	// 直接调用 hide() 不经过 done()。失败时不通知监听器，也不替换原凭据。
+	if (!m_savingOnClose && !event->spontaneous() && saveAuthConfig()) notifyServerChanges();
+	if (!event->spontaneous()) loadAuthConfig();
 	QDialog::hideEvent(event);
 }

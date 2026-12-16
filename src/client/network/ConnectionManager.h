@@ -42,24 +42,24 @@ public:
     // 连接控制
     void connectToHost(const QString& host, int port);
     void disconnectFromHost();
+    // Windows 自连只接受由系统服务控制管道确认的 SHA-256 指纹。
+    void setLocalServiceIdentity(quint16 port, const QByteArray& identity);
+    [[nodiscard]] bool isSelfConnection() const { return m_self; }
 
     // 状态查询
     virtual bool isConnected() const;
-    [[nodiscard]] bool isPaired() const;
+    [[nodiscard]] bool isUnattended() const { return m_unattended; }
 #ifdef Q_OS_WIN
     [[nodiscard]] QByteArray deviceDigest() const;
-    [[nodiscard]] QByteArray peerDigest() const;
-    [[nodiscard]] bool trustPeer(const QByteArray& digest);
     [[nodiscard]] bool manualConnection() const { return m_manualConnection; }
 #endif
+    [[nodiscard]] QByteArray peerDigest() const;
     virtual bool isAuthenticated() const;
 
     /// 预设认证凭证（在 connectToHost 前调用），不触发认证流程
-    void setCredentials(const QString& username, const QString& password);
+    void setAccessCode(const QString& code) { m_accessCode = code; }
     void setViewOnly(bool value) { m_viewOnly = value; }
-
-    /// 更新凭据（用于认证失败后重试，跨线程安全）
-    Q_INVOKABLE void updateCredentials(const QString& username, const QString& password);
+    void setClipboardEnabled(bool enabled);
 
     /// 设置客户端颜色深度（在 connectToHost 前调用，由握手携带）
     void setColorDepth(int depth);
@@ -77,8 +77,7 @@ public:
     void setConnectionTimeout(int msecs);
 
     /// 当前凭据（认证成功后即实际通过的凭据）
-    QString username() const { return m_username; }
-    QString password() const { return m_password; }
+    QString accessCode() const { return m_accessCode; }
 
 signals:
     // 管道事件（TCP/TLS 生命周期）
@@ -89,9 +88,10 @@ signals:
 
     // 会话事件（版本交换/认证的预期结果，非系统故障）
     void authenticated();
+    void clipboardActiveChanged(bool active);
     void loginMessage(MessageType type, const QByteArray& payload);
     void authenticationFailed(AuthResult result, const QString& message);
-    void versionMismatched(const QString& serverVer, const QString& localVer);
+    void versionMismatched(const QString& reason, const QString& details);
 
     /// 连接层故障（携带可读原因，如网络错误、TLS 失败、解码失败）
     void errorOccurred(const RdError& error);
@@ -109,12 +109,14 @@ private slots:
 
 private:
     void setupTcpClient();
+    void updateClipboardState();
     void cleanupConnection();
     /// @return true 表示重连定时器已武装（含已活跃），false 表示不重连
     [[nodiscard]] bool startAutoReconnect();
     void stopAutoReconnect();
 
     // 连接相关处理方法（版本交换和认证）
+    void rejectHandshake(Rdcp::Status status, const VersionExchangeResponse* response = nullptr);
     void handleVersionExchangeResponse(const QByteArray& data);
     void handleAuthenticationResponse(const QByteArray& data);
 
@@ -124,12 +126,17 @@ private:
     void sendVersionExchange();
     void sendEncodePrefs();
     /// 以当前凭据 + 本次下发的认证参数派生 PBKDF2 并发送认证请求（参数不缓存）
-    void sendAuthenticationRequest(const QByteArray& salt, quint32 iterations, quint32 keyLength);
+    void sendAuthenticationRequest(const QByteArray& salt);
     QString getClientOS();
 
     /// 内部：保持 host/port 并发起 TCP 连接（供 onReconnectTimer 使用，
     /// 绕过 public connectToHost 的用户意图复位）
     void startConnection(const QString& host, int port);
+#ifdef Q_OS_WIN
+    void startSelfConnection();
+    void verifyLocalSession();
+#endif
+    void failSelfConnection(const QString& reason);
 
 private:
     TcpClient* m_tcpClient;
@@ -138,8 +145,8 @@ private:
     QTimer* m_connectionTimer;
 
     // 认证信息
-    QString m_username;
-    QString m_password;
+    QString m_accessCode;
+    QByteArray m_expectedProof;
 
     // 显示参数（由握手携带到服务端）
     int m_colorDepth = 32;
@@ -160,11 +167,22 @@ private:
     /// 不持久化——不会被 onTcpError/onConnectionTimeout 读取或修改。
     bool m_userInitiatedDisconnect = false;
     bool m_viewOnly = false;
+    bool m_clipboardEnabled = false;
+    bool m_clipboardActive = false;
+    bool m_desktopAllowsClipboard = false;
     bool m_userInitiated = false;
     bool m_manualConnection = false;
-    bool m_waitingForTrust = false;
-    bool m_approvalRequest = false;
-    void acknowledgeDevice();
+    bool m_unattended = false;
+    bool m_versionReceived = false;
+    quint32 m_negotiated = 0;
+
+    bool m_attemptEnded = false;
+    quint64 m_attempt = 0;
+    bool m_self = false;
+    bool m_selfVerified = false;
+    bool m_hasListenerStatus = false;
+    quint16 m_listenerPort = 0;
+    QByteArray m_listenerIdentity;
 
     /// 会话认证状态：认证成功后置 true，断连自动复位。仅服务于 isAuthenticated() 查询
     bool m_authenticated = false;
@@ -173,10 +191,4 @@ private:
     bool m_reconnectArmed = false;
 
     std::unique_ptr<ServerTrustStore> m_trustStore;   ///< TOFU 信任库（未注入 settings 时为空 → 旧行为）
-
-    // 挂起的信任决策上下文（首次连接 VerifyNone 通过后暂存服务端证书，
-    // 于 onTcpConnected 自动记入信任库；填充由证书获取通道提供）
-    QSslCertificate m_pendingTrustCert;
-    QString m_pendingTrustEndpoint;
-
 };

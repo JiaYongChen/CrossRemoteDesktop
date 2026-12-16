@@ -2,6 +2,33 @@
 <!DOCTYPE TS>
 <TS version="2.1" language="en_US">
 <context>
+    <name>AccessCodeClipboard</name>
+    <message>
+        <source>撤销</source>
+        <translation>Undo</translation>
+    </message>
+    <message>
+        <source>重做</source>
+        <translation>Redo</translation>
+    </message>
+    <message>
+        <source>剪切</source>
+        <translation>Cut</translation>
+    </message>
+    <message>
+        <source>复制</source>
+        <translation>Copy</translation>
+    </message>
+    <message>
+        <source>粘贴</source>
+        <translation>Paste</translation>
+    </message>
+    <message>
+        <source>全选</source>
+        <translation>Select All</translation>
+    </message>
+</context>
+<context>
     <name>ClientRemoteWindow</name>
     <message>
         <source>远程桌面</source>
@@ -60,22 +87,6 @@
     <message>
         <source>身份验证</source>
         <translation>Authentication</translation>
-    </message>
-    <message>
-        <source>用户名:</source>
-        <translation>Username:</translation>
-    </message>
-    <message>
-        <source>输入用户名（可选）</source>
-        <translation>Enter username (optional)</translation>
-    </message>
-    <message>
-        <source>密码:</source>
-        <translation>Password:</translation>
-    </message>
-    <message>
-        <source>输入密码（可选）</source>
-        <translation>Enter password (optional)</translation>
     </message>
     <message>
         <source>显示 &amp;&amp; 功能</source>
@@ -181,6 +192,26 @@
         <source>取消</source>
         <translation>Cancel</translation>
     </message>
+    <message>
+        <source>识别码:</source>
+        <translation>Access code:</translation>
+    </message>
+    <message>
+        <source>输入对方的识别码，区分大小写</source>
+        <translation>Enter the remote device’s case-sensitive access code</translation>
+    </message>
+    <message>
+        <source>记住此设备的识别码</source>
+        <translation>Remember the access code for this device</translation>
+    </message>
+    <message>
+        <source>本机自连无需识别码</source>
+        <translation>No access code needed for a verified local connection</translation>
+    </message>
+    <message>
+        <source>请输入有效的识别码，不能全为空白或超过 256 个字符。</source>
+        <translation>Enter a valid access code of up to 256 characters. It cannot contain only spaces.</translation>
+    </message>
 </context>
 <context>
     <name>ConnectionLifecycle</name>
@@ -221,14 +252,6 @@
         <translation>The connection to remote host %1 has been disconnected.</translation>
     </message>
     <message>
-        <source>服务器</source>
-        <translation>Server</translation>
-    </message>
-    <message>
-        <source>窗口即将关闭。</source>
-        <translation>The window will close.</translation>
-    </message>
-    <message>
         <source>取消</source>
         <translation>Cancel</translation>
     </message>
@@ -264,6 +287,42 @@ Do not proceed unless you confirm the server was recently reinstalled.</translat
         <source>信任新证书并连接</source>
         <translation>Trust new certificate and connect</translation>
     </message>
+    <message>
+        <source>远程主机已断开连接。</source>
+        <translation>The remote computer disconnected.</translation>
+    </message>
+    <message>
+        <source>请检查目标地址、端口、网络连接和远程服务是否正常。</source>
+        <translation>Check the address, port, network connection, and remote service.</translation>
+    </message>
+    <message>
+        <source>请检查两端的应用版本和连接设置。</source>
+        <translation>Check the app version and connection settings on both computers.</translation>
+    </message>
+    <message>
+        <source>远程连接失败</source>
+        <translation>Remote connection failed</translation>
+    </message>
+    <message>
+        <source>无法连接到远程主机 %1。</source>
+        <translation>Could not connect to %1.</translation>
+    </message>
+    <message>
+        <source>重试</source>
+        <translation>Retry</translation>
+    </message>
+    <message>
+        <source>关闭</source>
+        <translation>Close</translation>
+    </message>
+    <message>
+        <source>确定</source>
+        <translation>OK</translation>
+    </message>
+    <message>
+        <source>请核实目标设备的身份，并检查服务端证书和版本。</source>
+        <translation>Verify the device’s identity, server certificate and version.</translation>
+    </message>
 </context>
 <context>
     <name>ConnectionManager</name>
@@ -280,16 +339,98 @@ Do not proceed unless you confirm the server was recently reinstalled.</translat
         <translation>Authentication response decoding failed</translation>
     </message>
     <message>
-        <source>认证失败：用户名或密码错误</source>
-        <translation>Authentication failed: wrong username or password</translation>
-    </message>
-    <message>
-        <source>版本交换响应解码失败</source>
-        <translation>Version exchange response decoding failed</translation>
-    </message>
-    <message>
         <source>版本交换响应认证参数越界</source>
         <translation>Version exchange response authentication parameter out of bounds</translation>
+    </message>
+    <message>
+        <source>未确认本机服务正在目标端口监听。请检查服务器状态和端口。</source>
+        <translation>Could not confirm that the local service is listening on the specified port. Check the server status and port.</translation>
+    </message>
+    <message>
+        <source>当前无人值守服务不支持本机自连，请更新服务后重试。</source>
+        <translation>This version of the unattended access service does not support loopback connections. Update the service and try again.</translation>
+    </message>
+    <message>
+        <source>无法核验本机服务和当前用户。请在本机解锁 Windows 后重试。</source>
+        <translation>Could not verify the local service and current user. Unlock Windows on this computer and try again.</translation>
+    </message>
+    <message>
+        <source>本机服务未能确认连接进程或用户身份，请检查 Windows 登录状态。</source>
+        <translation>The local service could not verify the connecting process or user. Check that you are signed in to Windows.</translation>
+    </message>
+    <message>
+        <source>本机自连核验未完成。请确认当前用户已在本机解锁 Windows。</source>
+        <translation>Could not verify the local connection. Make sure the current user has unlocked Windows on this computer.</translation>
+    </message>
+    <message>
+        <source>本机自连核验未完成，请检查服务状态并解锁 Windows。%1</source>
+        <translation>Could not verify the local connection. Check the service status and unlock Windows. %1</translation>
+    </message>
+    <message>
+        <source>连接超时</source>
+        <translation>Connection timed out</translation>
+    </message>
+    <message>
+        <source>本机服务未确认自连身份，已停止发送凭据。</source>
+        <translation>The local service could not verify the local connection. Credential transmission has stopped.</translation>
+    </message>
+    <message>
+        <source>本机服务拒绝了自连请求，请确认 Windows 已解锁。</source>
+        <translation>The local service rejected the connection. Make sure Windows is unlocked.</translation>
+    </message>
+    <message>
+        <source>本机自连不能代为登录 Windows。</source>
+        <translation>A local connection cannot sign in to Windows for you.</translation>
+    </message>
+    <message>
+        <source>请先在被控端初始化识别码。</source>
+        <translation>Set up the access code on the remote computer first.</translation>
+    </message>
+    <message>
+        <source>请输入被控端的识别码。</source>
+        <translation>Enter the remote computer’s access code.</translation>
+    </message>
+    <message>
+        <source>服务端身份验证失败，已停止连接。</source>
+        <translation>Could not verify the server’s identity. The connection was closed.</translation>
+    </message>
+    <message>
+        <source>无法核验或保存服务端身份。</source>
+        <translation>Could not verify or save the server’s identity.</translation>
+    </message>
+    <message>
+        <source>认证失败：识别码错误，请重新输入。</source>
+        <translation>Incorrect access code. Please try again.</translation>
+    </message>
+    <message>
+        <source>无法核验服务端证书。</source>
+        <translation>Could not verify the server certificate.</translation>
+    </message>
+    <message>
+        <source>两端的 RDCP 协议版本不兼容，请升级使用较旧协议的一端。</source>
+        <translation>The RDCP versions are incompatible. Update the device using the older protocol.</translation>
+    </message>
+    <message>
+        <source>缺少本次连接必需的协议功能，请更新控制端和被控端。</source>
+        <translation>A required protocol feature is missing. Update the client and the host.</translation>
+    </message>
+    <message>
+        <source>应用版本低于安全要求，请更新控制端和被控端。</source>
+        <translation>The application version is below the security minimum. Update the client and the host.</translation>
+    </message>
+    <message>
+        <source>无法识别握手数据。请检查目标端口并更新旧版应用或服务。</source>
+        <translation>Unrecognized handshake. Check the destination port and update any outdated application or service.</translation>
+    </message>
+    <message>
+        <source>本机应用 %1，RDCP %2</source>
+        <translation>Local app %1, RDCP %2</translation>
+    </message>
+    <message>
+        <source>
+远程应用 %1，RDCP %2</source>
+        <translation>
+Remote app %1, RDCP %2</translation>
     </message>
 </context>
 <context>
@@ -432,6 +573,62 @@ Do not proceed unless you confirm the server was recently reinstalled.</translat
         <source>CPU: 0% | 内存: 0MB</source>
         <translation>CPU: 0% | Memory: 0MB</translation>
     </message>
+    <message>
+        <source>服务器：启动中</source>
+        <translation>Server: Starting</translation>
+    </message>
+    <message>
+        <source>服务器：正在停止</source>
+        <translation>Server: Stopping</translation>
+    </message>
+    <message>
+        <source>服务器：运行中（%1）</source>
+        <translation>Server: Running (%1)</translation>
+    </message>
+    <message>
+        <source>服务器：状态未知</source>
+        <translation>Server: Status unknown</translation>
+    </message>
+    <message>
+        <source>服务器：异常</source>
+        <translation>Server: Error</translation>
+    </message>
+    <message>
+        <source>本机地址</source>
+        <translation>Local address</translation>
+    </message>
+    <message>
+        <source>复制</source>
+        <translation>Copy</translation>
+    </message>
+    <message>
+        <source>复制本机地址</source>
+        <translation>Copy local address</translation>
+    </message>
+    <message>
+        <source>识别码</source>
+        <translation>Access code</translation>
+    </message>
+    <message>
+        <source>复制本机识别码</source>
+        <translation>Copy this computer’s access code</translation>
+    </message>
+    <message>
+        <source>已为本机生成识别码。请仅与可信的人分享，可在通信设置中更改。</source>
+        <translation>An access code was generated for this computer. Share it only with people you trust. You can change it in Communication settings.</translation>
+    </message>
+    <message>
+        <source>无法读取，请在通信设置中重新设置</source>
+        <translation>Unable to read the access code. Reset it in Communication settings.</translation>
+    </message>
+    <message>
+        <source>无法清理登录凭据</source>
+        <translation>Unable to remove sign-in credentials</translation>
+    </message>
+    <message>
+        <source>请在 Windows 凭据管理器中移除该目标的 UltraDesktop 记录。服务端身份已保留。</source>
+        <translation>Remove this device’s UltraDesktop entry in Windows Credential Manager. The server identity has been retained.</translation>
+    </message>
 </context>
 <context>
     <name>NavPanel</name>
@@ -506,14 +703,6 @@ Do not proceed unless you confirm the server was recently reinstalled.</translat
         <translation>Authentication Failed</translation>
     </message>
     <message>
-        <source>用户名:</source>
-        <translation>Username:</translation>
-    </message>
-    <message>
-        <source>密码:</source>
-        <translation>Password:</translation>
-    </message>
-    <message>
         <source>重试</source>
         <translation>Retry</translation>
     </message>
@@ -526,22 +715,24 @@ Do not proceed unless you confirm the server was recently reinstalled.</translat
         <translation>Version incompatible</translation>
     </message>
     <message>
-        <source>远程主机版本与本机不兼容。</source>
-        <translation>The remote host version is incompatible with this machine.</translation>
-    </message>
-    <message>
-        <source>远程: %1
-本机: %2</source>
-        <translation>Remote: %1
-This machine: %2</translation>
-    </message>
-    <message>
         <source>登录已锁定</source>
         <translation>Login Locked</translation>
     </message>
     <message>
         <source>Windows 登录未完成，请检查凭据后重新连接。</source>
         <translation>Windows sign-in did not complete. Check your credentials and reconnect.</translation>
+    </message>
+    <message>
+        <source>确定</source>
+        <translation>OK</translation>
+    </message>
+    <message>
+        <source>识别码</source>
+        <translation>Access code</translation>
+    </message>
+    <message>
+        <source>记住识别码</source>
+        <translation>Remember access code</translation>
     </message>
 </context>
 <context>
@@ -603,22 +794,6 @@ This machine: %2</translation>
         <translation>Listen Port:</translation>
     </message>
     <message>
-        <source>认证</source>
-        <translation>Authentication</translation>
-    </message>
-    <message>
-        <source>用户名:</source>
-        <translation>Username:</translation>
-    </message>
-    <message>
-        <source>当为空时跳过认证</source>
-        <translation>Skip authentication when empty</translation>
-    </message>
-    <message>
-        <source>密码:</source>
-        <translation>Password:</translation>
-    </message>
-    <message>
         <source>日志设置</source>
         <translation>Logging Settings</translation>
     </message>
@@ -671,20 +846,48 @@ This machine: %2</translation>
         <translation>English</translation>
     </message>
     <message>
-        <source>认证配置不完整</source>
-        <translation>Incomplete Authentication Configuration</translation>
+        <source>本机识别码</source>
+        <translation>This computer’s access code</translation>
     </message>
     <message>
-        <source>用户名和密码必须同时填写或同时留空以跳过认证。</source>
-        <translation>Username and password must both be filled in or both left empty to skip authentication.</translation>
+        <source>输入自定义识别码，区分大小写</source>
+        <translation>Enter a custom case-sensitive access code</translation>
     </message>
     <message>
-        <source>无人值守访问</source>
-        <translation>Unattended access</translation>
+        <source>复制</source>
+        <translation>Copy</translation>
     </message>
     <message>
-        <source>启用无人值守访问（默认开启）</source>
-        <translation>Enable unattended access (on by default)</translation>
+        <source>重新生成</source>
+        <translation>Regenerate</translation>
+    </message>
+    <message>
+        <source>应用</source>
+        <translation>Apply</translation>
+    </message>
+    <message>
+        <source>识别码不能为空。请仅向可信的人提供识别码，重新生成后原识别码失效。</source>
+        <translation>An access code is required. Share it only with people you trust. Generating a new code invalidates the old one.</translation>
+    </message>
+    <message>
+        <source>放弃识别码修改并关闭</source>
+        <translation>Discard access code changes and close</translation>
+    </message>
+    <message>
+        <source>无法读取本机识别码。请重新设置或生成识别码。</source>
+        <translation>Could not read this computer’s access code. Set a new code or generate one.</translation>
+    </message>
+    <message>
+        <source>无法生成识别码，原设置未更改。</source>
+        <translation>Could not generate an access code. Your previous settings are unchanged.</translation>
+    </message>
+    <message>
+        <source>识别码不能为空、全为空白或超过 256 个字符。</source>
+        <translation>Enter up to 256 characters. The access code cannot be empty or contain only spaces.</translation>
+    </message>
+    <message>
+        <source>无法保存识别码。请检查配置文件和写入权限。</source>
+        <translation>Could not save the access code. Check the configuration file and write permissions.</translation>
     </message>
 </context>
 <context>
@@ -692,6 +895,58 @@ This machine: %2</translation>
     <message>
         <source>SSL 证书验证失败: %1</source>
         <translation>SSL certificate verification failed: %1</translation>
+    </message>
+    <message>
+        <source>无法读取 UltraDesktop 设备身份。</source>
+        <translation>Could not read the UltraDesktop device identity.</translation>
+    </message>
+    <message>
+        <source>本机连接的服务进程或证书与预期不符。</source>
+        <translation>The local service process or certificate does not match the expected identity.</translation>
+    </message>
+    <message>
+        <source>远程主机关闭了连接</source>
+        <translation>The remote computer closed the connection</translation>
+    </message>
+    <message>
+        <source>连接被拒绝</source>
+        <translation>Connection refused</translation>
+    </message>
+    <message>
+        <source>找不到主机</source>
+        <translation>Host not found</translation>
+    </message>
+    <message>
+        <source>网络不可达</source>
+        <translation>Network unreachable</translation>
+    </message>
+    <message>
+        <source>连接超时</source>
+        <translation>Connection timed out</translation>
+    </message>
+    <message>
+        <source>未知错误</source>
+        <translation>Unknown error</translation>
+    </message>
+    <message>
+        <source>心跳超时</source>
+        <translation>Heartbeat timed out</translation>
+    </message>
+    <message>
+        <source>服务端证书与上次保存的证书不一致。请先核实设备身份。%1</source>
+        <translation>The server certificate differs from the one saved previously. Verify the identity of the device before proceeding. %1</translation>
+    </message>
+    <message>
+        <source>无法核验已保存的服务端身份。</source>
+        <translation>Could not verify the saved server identity.</translation>
+    </message>
+    <message>
+        <source>本机服务证书不可用或与已保存的身份不符。</source>
+        <translation>The local service certificate is unavailable or does not match the saved identity.</translation>
+    </message>
+    <message>
+        <source>服务端证书与已保存的设备不符。</source>
+        <translation>The server certificate does not match the saved device identity.</translation>
     </message>
 </context>
 <context>
@@ -716,44 +971,68 @@ This machine: %2</translation>
         <translation>Repair the configuration file first. The unattended service was left unchanged.</translation>
     </message>
     <message>
-        <source>无人值守访问</source>
-        <translation>Unattended access</translation>
+        <source>未能确认无人值守服务已应用新的访问设置。原设置可能仍在生效。请检查服务版本、端口和认证设置后重试。</source>
+        <translation>Could not confirm that the unattended access service applied the new settings. The previous settings may still be in effect. Check the service version, port, and authentication settings, then try again.</translation>
     </message>
     <message>
-        <source>系统服务仍已安装，请在设置中确认是否关闭。</source>
-        <translation>The service is still installed. You can disable it in Settings.</translation>
+        <source>重试</source>
+        <translation>Retry</translation>
     </message>
     <message>
-        <source>无人值守访问默认开启。安装 Windows 服务和登录组件需要管理员批准。仅安装来自可信来源的程序。取消将保留普通桌面模式。</source>
-        <translation>Unattended access is on by default. Installing the Windows service and sign-in component requires administrator approval. Only install software from a trusted source. Cancel to keep ordinary desktop mode.</translation>
+        <source>关闭</source>
+        <translation>Close</translation>
     </message>
     <message>
-        <source>关闭后将卸载无人值守服务和登录组件，并清除设备授权。是否继续？</source>
-        <translation>Disabling unattended access removes the service, sign-in component and device authorization. Continue?</translation>
+        <source>已安装的服务版本较新，已阻止降级。请使用对应版本的应用。</source>
+        <translation>The installed service is newer, so the downgrade was blocked. Use the app version that matches the installed service.</translation>
     </message>
     <message>
-        <source>服务操作未完成。请检查 Release 文件、系统脚本策略和现有服务版本。</source>
-        <translation>The service operation did not complete. Check the Release files, script policy and installed service version.</translation>
+        <source>回滚未完成。请保留服务安装目录中的 .update- 备份文件夹并检查服务状态。</source>
+        <translation>Rollback did not finish. Keep the backup folder whose name starts with .update- in the service installation directory and check the service status.</translation>
     </message>
     <message>
-        <source>无法同步通信配置。请在受控电脑的本地桌面确认服务版本、端口和认证设置。</source>
-        <translation>Could not sync connection settings. Check the service version, port and authentication settings on the local desktop of the remote PC.</translation>
+        <source>远程访问设置未生效</source>
+        <translation>Remote access settings not applied</translation>
     </message>
     <message>
-        <source>授权控制端</source>
-        <translation>Authorize controller</translation>
+        <source>服务不可用。已保存本地设置，请重新启动应用并完成服务初始化。</source>
+        <translation>The service is unavailable. Your settings have been saved locally. Restart the app to finish setting up the service.</translation>
     </message>
     <message>
-        <source>仅在控制端显示相同核对码时允许无人值守访问。授权将替换原有控制端。
-
-%1</source>
-        <translation>Allow unattended access only if the same code appears on the controller. Approval replaces the previous controller.
-
-%1</translation>
+        <source>远程桌面服务不可用</source>
+        <translation>Remote desktop service unavailable</translation>
     </message>
     <message>
-        <source>授权已失效，请重新发起连接。</source>
-        <translation>The request expired. Connect again.</translation>
+        <source>无法验证应用目录或已安装的服务。请检查文件完整性和服务注册信息。仍可连接其他电脑。</source>
+        <translation>Could not verify the app folder or the installed service. Check the integrity of the files and the service registration. You can still connect to other computers.</translation>
+    </message>
+    <message>
+        <source>远程桌面服务安装失败</source>
+        <translation>Could not install the remote desktop service</translation>
+    </message>
+    <message>
+        <source>远程桌面服务启动失败</source>
+        <translation>Could not start the remote desktop service</translation>
+    </message>
+    <message>
+        <source>远程桌面服务更新失败</source>
+        <translation>Could not update the remote desktop service</translation>
+    </message>
+    <message>
+        <source>已取消管理员授权。仍可连接其他电脑。请重新启动应用并允许授权以启用本机服务。</source>
+        <translation>Administrator approval was canceled. You can still connect to other computers. To enable the local service, restart the app and approve the administrator prompt.</translation>
+    </message>
+    <message>
+        <source>请检查应用文件、管理员权限、脚本策略和组件占用情况，然后重新启动应用。仍可连接其他电脑。错误码 %1。</source>
+        <translation>Check the app files, administrator permissions, script execution policy, and whether any components are in use. Then restart the app. You can still connect to other computers. Error code %1.</translation>
+    </message>
+    <message>
+        <source>本机识别码与服务不一致。请在通信设置中输入已有识别码或明确设置新码。</source>
+        <translation>This computer’s access code differs from the service’s code. Enter the existing code or set a new code in Communication settings.</translation>
+    </message>
+    <message>
+        <source>无法监听端口 %1，已恢复端口 %2。当前识别码仍然有效。</source>
+        <translation>Could not listen on port %1. Restored port %2. The current access code is still valid.</translation>
     </message>
 </context>
 <context>
@@ -763,20 +1042,64 @@ This machine: %2</translation>
         <translation>Sign in to remote Windows</translation>
     </message>
     <message>
-        <source>请输入 %1 的本地 Windows 用户名和密码（不支持 PIN）。勾选保存后，仅在登录成功时记住凭据。</source>
-        <translation>Enter the local Windows username and password for %1. PINs are unsupported. Select Save to remember credentials after a successful sign-in.</translation>
+        <source>请使用有效的 Windows 本地用户名和密码。</source>
+        <translation>Enter a valid local Windows username and password.</translation>
     </message>
     <message>
-        <source>确认无人值守设备</source>
-        <translation>Verify unattended device</translation>
+        <source>无法加密 Windows 登录凭据。</source>
+        <translation>Could not encrypt the Windows sign-in credentials.</translation>
     </message>
     <message>
-        <source>请与 %1 上显示的核对码比较。两端一致时才允许连接。
-
-%2</source>
-        <translation>Compare this code with the one shown on %1. Allow the connection only if they match.
-
-%2</translation>
+        <source>服务端身份已变更，已取消 Windows 登录。</source>
+        <translation>The server’s identity has changed. Windows sign-in was canceled.</translation>
+    </message>
+    <message>
+        <source>Windows 用户名或密码错误，请重新输入 %1 的登录凭据。</source>
+        <translation>Incorrect Windows username or password. Enter your credentials for %1 again.</translation>
+    </message>
+    <message>
+        <source>请输入 %1 的本地 Windows 用户名和密码（不支持 PIN）。</source>
+        <translation>Enter the local Windows username and password for %1. PINs are not supported.</translation>
+    </message>
+    <message>
+        <source>Windows 用户名</source>
+        <translation>Windows username</translation>
+    </message>
+    <message>
+        <source>Windows 密码</source>
+        <translation>Windows password</translation>
+    </message>
+    <message>
+        <source>记住 Windows 登录凭据</source>
+        <translation>Remember Windows sign-in credentials</translation>
+    </message>
+    <message>
+        <source>登录</source>
+        <translation>Sign in</translation>
+    </message>
+    <message>
+        <source>取消</source>
+        <translation>Cancel</translation>
+    </message>
+    <message>
+        <source>Windows 登录失败，请重新连接。</source>
+        <translation>Windows sign-in failed. Please reconnect.</translation>
+    </message>
+    <message>
+        <source>Windows 账户已锁定，已停止登录。</source>
+        <translation>The Windows account is locked. Sign-in has stopped.</translation>
+    </message>
+    <message>
+        <source>Windows 账户已禁用，已停止登录。</source>
+        <translation>The Windows account is disabled. Sign-in has stopped.</translation>
+    </message>
+    <message>
+        <source>Windows 用户名或密码错误，已停止登录。</source>
+        <translation>Incorrect Windows username or password. Sign-in has stopped.</translation>
+    </message>
+    <message>
+        <source>Windows 登录未完成，请重新连接。</source>
+        <translation>Windows sign-in did not finish. Please reconnect.</translation>
     </message>
 </context>
 </TS>

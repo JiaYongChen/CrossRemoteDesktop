@@ -1,5 +1,8 @@
 #pragma once
 
+#include <atomic>
+#include <memory>
+
 #include <QtCore/QDateTime>
 #include <QtCore/QMutex>
 #include <QtCore/QObject>
@@ -9,13 +12,11 @@
 #include <QtNetwork/QSslKey>
 #include <QtNetwork/QSslSocket>
 
-#include <atomic>
-
 #include "common/error/RdError.h"
 #include "common/network/Protocol.h"
 #include "common/threading/Worker.h"
+#include "AuthHandler.h"
 
-class AuthHandler;
 class InputSimulator;
 class IMessageCodec;
 class ScreenCaptureWorker;
@@ -42,10 +43,10 @@ public:
      */
     explicit ClientHandlerWorker(qintptr socketDescriptor,
                                 ThreadSafeQueue<ProcessedData>* processedQueue,
-                                const QString& serverUsername,
-                                const QString& serverPassword,
-                                const QSslCertificate& certificate = QSslCertificate(),
-                                const QSslKey& privateKey = QSslKey(),
+                                const QString& accessCode,
+                                const std::shared_ptr<LoginThrottle>& throttle,
+                                const QSslCertificate& certificate,
+                                const QSslKey& privateKey,
                                 QObject* parent = nullptr);
 
     /**
@@ -71,26 +72,6 @@ public:
     quint64 bytesReceived() const;
     quint64 bytesSent() const;
     QDateTime connectionTime() const;
-
-    /**
-     * @brief 设置认证参数
-     * @param salt 密码盐值
-     * @param digest 密码摘要
-     */
-    Q_INVOKABLE void setExpectedPasswordDigest(const QByteArray& salt, const QByteArray& digest);
-
-    /**
-     * @brief 设置认证期望的用户名
-     * @param username 期望的用户名
-     */
-    Q_INVOKABLE void setExpectedUsername(const QString& username);
-
-    /**
-     * @brief 设置PBKDF2参数
-     * @param iterations 迭代次数
-     * @param keyLength 密钥长度
-     */
-    Q_INVOKABLE void setPbkdf2Params(quint32 iterations, quint32 keyLength);
 
     /**
      * @brief 发送消息到客户端
@@ -256,14 +237,6 @@ private:
     void handleVersionExchange(const QByteArray& data);
 
     /**
-     * @brief 同步配置认证状态（按是否设置密码分流）
-     *
-     * 无密码 → AuthHandler 标记直通；有密码 → 生成每连接 salt + PBKDF2 派生期望摘要。
-     * 由 handleVersionExchange 在本线程同步调用，随后下发版本交换响应。
-     */
-    void setupAuthentication();
-
-    /**
      * @brief 处理编码偏好（编码参数）单向通知
      *
      * 仅接受已认证客户端；解码成功后复用 qualitySettingsReceived /
@@ -337,26 +310,7 @@ private:
      */
     void handleFileTransferCancel(const QByteArray& data);
 
-    /**
-     * @brief 发送版本交换响应（携带认证参数）
-     *
-     * 由 handleVersionExchange 在 setupAuthentication 同步配置认证后调用；
-     * 无密码模式同时直通认证。
-     */
-    void deliverVersionExchangeResponse();
-
-    /**
-     * @brief 认证成功公共序列：置认证态、发会话 ID 与成功响应、发射 authenticated()
-     * @param mode 认证模式描述，仅用于日志（如「密码模式」「无密码模式」）
-     */
-    void acceptAuthentication(const QString& mode);
-
-    /**
-     * @brief 发送认证响应
-     * @param result 认证结果
-     * @param sessionId 会话ID
-     */
-    void sendAuthenticationResponse(AuthResult result, const QString& sessionId = QString());
+    void sendAuthenticationResponse(AuthResult result, const QByteArray& proof = {});
 
     /**
      * @brief 生成会话ID
@@ -388,11 +342,10 @@ private:
     bool m_isAuthenticated;               ///< 是否已认证
     std::atomic<bool> m_viewOnly{true};
     bool m_versionExchangeProcessed = false;    ///< 版本交换是否已处理（幂等守卫：阻止重复版本交换重设 AuthHandler）
-
-    // 认证（委托给 AuthHandler）
-    AuthHandler* m_authHandler;           ///< 认证处理器
-    QString m_serverUsername;             ///< 服务端认证用户名（无密码模式可为空）
-    QString m_serverPassword;             ///< 服务端认证密码（空 = 无密码模式）
+    quint32 m_negotiated = 0;                   ///< 当前连接在 RDCP 握手中协商成功的能力
+    AuthHandler m_authHandler;
+    QString m_accessCode;
+    std::shared_ptr<LoginThrottle> m_throttle;
 
     // 时间和心跳
     QDateTime m_connectionTime;           ///< 连接时间

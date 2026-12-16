@@ -4,8 +4,6 @@
 #include <utility>
 
 #include <QtCore/QByteArray>
-#include <QtCore/QCryptographicHash>
-#include <QtCore/QString>
 
 #include <openssl/evp.h>
 #include <openssl/hpke.h>
@@ -14,7 +12,7 @@
 
 namespace Unattended {
 
-// TLS 已验证双方设备身份。每次手动连接仅发出一个临时公钥，禁止跨连接重放。
+// 仅在验证服务身份和应用识别码后使用。每次提交均使用新的临时公钥。
 struct LoginFields {
     wchar_t user[257]{};
     Secret secret;
@@ -25,38 +23,42 @@ struct LoginFields {
 };
 static_assert(sizeof(LoginFields) == 1028);
 
-inline QString pairingCode(const QByteArray& device, const QByteArray& server) {
-    if (device.size() != 32 || server.size() != 32) return {};
-    return QString::fromLatin1(QCryptographicHash::hash(device + server,
-        QCryptographicHash::Sha256).toHex().left(16)).toUpper();
-}
-
-// 仅拒绝凭据可使已保存的密码失效。链路超时、取消等不确定结果不能改写记录。
-enum class LoginOutcome : char { Rejected, Success, Interrupted };
+// 仅成功回执可更新或按用户选择删除记录。失败不覆盖之前保存的凭据。
+enum class LoginOutcome : char { Rejected, Success, Interrupted, Locked, Disabled };
 enum class CredentialAction { Ignore, Keep, Save, Forget };
 
 class LoginReceipt {
     QByteArray token;
     QByteArray fingerprint;
+    bool submitted = false;
     bool saved = false;
     bool requested = false;
 public:
-    void begin(const QByteArray& challenge, const QByteArray& pin, bool fromStore, bool remember) {
+    void waitForInput(const QByteArray& challenge, const QByteArray& pin) {
         token = challenge;
         fingerprint = pin;
+        submitted = false;
+    }
+    [[nodiscard]] bool inFlight() const { return submitted; }
+    void begin(const QByteArray& challenge, const QByteArray& pin, bool fromStore, bool remember) {
+        waitForInput(challenge, pin);
+        submitted = true;
         saved = fromStore;
         requested = remember;
     }
-    void cancel() { token.clear(); fingerprint.clear(); }
+    void cancel() { token.clear(); fingerprint.clear(); submitted = false; }
     [[nodiscard]] CredentialAction complete(const QByteArray& data, const QByteArray& pin) {
         if (token.size() != 32 || fingerprint.size() != 32 || data.size() != 33
             || data.first(32) != token || pin != fingerprint) return CredentialAction::Ignore;
         const auto result = static_cast<LoginOutcome>(data[32]);
+        // 本机用户可能在远端输入时先行解锁。尚未提交时只接受对应挑战被撤销。
+        if (!submitted && result != LoginOutcome::Interrupted) return CredentialAction::Ignore;
         if (result != LoginOutcome::Success && result != LoginOutcome::Rejected
-            && result != LoginOutcome::Interrupted) return CredentialAction::Ignore;
+            && result != LoginOutcome::Interrupted && result != LoginOutcome::Locked
+            && result != LoginOutcome::Disabled) return CredentialAction::Ignore;
         cancel();
         if (result == LoginOutcome::Success && requested && !saved) return CredentialAction::Save;
-        if (result == LoginOutcome::Rejected && saved) return CredentialAction::Forget;
+        if (result == LoginOutcome::Success && !requested && !saved) return CredentialAction::Forget;
         return CredentialAction::Keep;
     }
 };

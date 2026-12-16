@@ -14,8 +14,8 @@ struct ConnectionParams {
 
     // ── 连接信息标签页 ──
     QString hostname;       // 可选友好名称（用于窗口标题）
-    QString username;       // 可选用户名
-    QString password;       // 可选密码
+    QString accessCode;     // 本次连接的 UltraDesktop 识别码，与 Windows 登录凭据分开
+    bool    rememberAccessCode = false;
 
     // ── 显示 & 功能标签页 ──
     bool    fullScreen     = false;

@@ -2,6 +2,33 @@
 <!DOCTYPE TS>
 <TS version="2.1" language="zh_CN">
 <context>
+    <name>AccessCodeClipboard</name>
+    <message>
+        <source>撤销</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>重做</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>剪切</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>复制</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>粘贴</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>全选</source>
+        <translation type="unfinished"></translation>
+    </message>
+</context>
+<context>
     <name>ClientRemoteWindow</name>
     <message>
         <source>远程桌面</source>
@@ -59,22 +86,6 @@
     </message>
     <message>
         <source>身份验证</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>用户名:</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>输入用户名（可选）</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>密码:</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>输入密码（可选）</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -181,6 +192,26 @@
         <source>取消</source>
         <translation type="unfinished"></translation>
     </message>
+    <message>
+        <source>识别码:</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>输入对方的识别码，区分大小写</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>记住此设备的识别码</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>本机自连无需识别码</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>请输入有效的识别码，不能全为空白或超过 256 个字符。</source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 <context>
     <name>ConnectionLifecycle</name>
@@ -221,14 +252,6 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>服务器</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>窗口即将关闭。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>取消</source>
         <translation type="unfinished"></translation>
     </message>
@@ -260,6 +283,42 @@
         <source>信任新证书并连接</source>
         <translation type="unfinished"></translation>
     </message>
+    <message>
+        <source>远程主机已断开连接。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>请检查目标地址、端口、网络连接和远程服务是否正常。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>请检查两端的应用版本和连接设置。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>远程连接失败</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法连接到远程主机 %1。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>重试</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>关闭</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>确定</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>请核实目标设备的身份，并检查服务端证书和版本。</source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 <context>
     <name>ConnectionManager</name>
@@ -272,19 +331,100 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>认证失败：用户名或密码错误</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>版本交换响应解码失败</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>版本交换响应认证参数越界</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
         <source>尝试次数过多，账户已被暂时锁定，请稍后重试。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>未确认本机服务正在目标端口监听。请检查服务器状态和端口。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>当前无人值守服务不支持本机自连，请更新服务后重试。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法核验本机服务和当前用户。请在本机解锁 Windows 后重试。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>本机服务未能确认连接进程或用户身份，请检查 Windows 登录状态。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>本机自连核验未完成。请确认当前用户已在本机解锁 Windows。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>本机自连核验未完成，请检查服务状态并解锁 Windows。%1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>连接超时</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>本机服务未确认自连身份，已停止发送凭据。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>本机服务拒绝了自连请求，请确认 Windows 已解锁。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>本机自连不能代为登录 Windows。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>请先在被控端初始化识别码。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>请输入被控端的识别码。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>服务端身份验证失败，已停止连接。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法核验或保存服务端身份。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>认证失败：识别码错误，请重新输入。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法核验服务端证书。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>两端的 RDCP 协议版本不兼容，请升级使用较旧协议的一端。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>缺少本次连接必需的协议功能，请更新控制端和被控端。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>应用版本低于安全要求，请更新控制端和被控端。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法识别握手数据。请检查目标端口并更新旧版应用或服务。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>本机应用 %1，RDCP %2</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>
+远程应用 %1，RDCP %2</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
@@ -428,6 +568,62 @@
         <source>CPU: 0% | 内存: 0MB</source>
         <translation type="unfinished"></translation>
     </message>
+    <message>
+        <source>服务器：启动中</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>服务器：正在停止</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>服务器：运行中（%1）</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>服务器：状态未知</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>服务器：异常</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>本机地址</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>复制</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>复制本机地址</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>识别码</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>复制本机识别码</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>已为本机生成识别码。请仅与可信的人分享，可在通信设置中更改。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法读取，请在通信设置中重新设置</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法清理登录凭据</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>请在 Windows 凭据管理器中移除该目标的 UltraDesktop 记录。服务端身份已保留。</source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 <context>
     <name>NavPanel</name>
@@ -502,14 +698,6 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>用户名:</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>密码:</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>重试</source>
         <translation type="unfinished"></translation>
     </message>
@@ -522,20 +710,23 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>远程主机版本与本机不兼容。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>远程: %1
-本机: %2</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>登录已锁定</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
         <source>Windows 登录未完成，请检查凭据后重新连接。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>确定</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>识别码</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>记住识别码</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
@@ -598,22 +789,6 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>认证</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>用户名:</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>当为空时跳过认证</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>密码:</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>日志设置</source>
         <translation type="unfinished"></translation>
     </message>
@@ -666,19 +841,47 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>认证配置不完整</source>
+        <source>本机识别码</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>用户名和密码必须同时填写或同时留空以跳过认证。</source>
+        <source>输入自定义识别码，区分大小写</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>无人值守访问</source>
+        <source>复制</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>启用无人值守访问（默认开启）</source>
+        <source>重新生成</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>应用</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>识别码不能为空。请仅向可信的人提供识别码，重新生成后原识别码失效。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>放弃识别码修改并关闭</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法读取本机识别码。请重新设置或生成识别码。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法生成识别码，原设置未更改。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>识别码不能为空、全为空白或超过 256 个字符。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法保存识别码。请检查配置文件和写入权限。</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
@@ -686,6 +889,58 @@
     <name>TcpClient</name>
     <message>
         <source>SSL 证书验证失败: %1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法读取 UltraDesktop 设备身份。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>本机连接的服务进程或证书与预期不符。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>远程主机关闭了连接</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>连接被拒绝</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>找不到主机</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>网络不可达</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>连接超时</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>未知错误</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>心跳超时</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>服务端证书与上次保存的证书不一致。请先核实设备身份。%1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法核验已保存的服务端身份。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>本机服务证书不可用或与已保存的身份不符。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>服务端证书与已保存的设备不符。</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
@@ -711,41 +966,67 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>无人值守访问</source>
+        <source>未能确认无人值守服务已应用新的访问设置。原设置可能仍在生效。请检查服务版本、端口和认证设置后重试。</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>系统服务仍已安装，请在设置中确认是否关闭。</source>
+        <source>重试</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>无人值守访问默认开启。安装 Windows 服务和登录组件需要管理员批准。仅安装来自可信来源的程序。取消将保留普通桌面模式。</source>
+        <source>关闭</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>关闭后将卸载无人值守服务和登录组件，并清除设备授权。是否继续？</source>
+        <source>已安装的服务版本较新，已阻止降级。请使用对应版本的应用。</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>服务操作未完成。请检查 Release 文件、系统脚本策略和现有服务版本。</source>
+        <source>回滚未完成。请保留服务安装目录中的 .update- 备份文件夹并检查服务状态。</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>无法同步通信配置。请在受控电脑的本地桌面确认服务版本、端口和认证设置。</source>
+        <source>远程访问设置未生效</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>授权控制端</source>
+        <source>服务不可用。已保存本地设置，请重新启动应用并完成服务初始化。</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>仅在控制端显示相同核对码时允许无人值守访问。授权将替换原有控制端。
-
-%1</source>
+        <source>远程桌面服务不可用</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>授权已失效，请重新发起连接。</source>
+        <source>无法验证应用目录或已安装的服务。请检查文件完整性和服务注册信息。仍可连接其他电脑。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>远程桌面服务安装失败</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>远程桌面服务启动失败</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>远程桌面服务更新失败</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>已取消管理员授权。仍可连接其他电脑。请重新启动应用并允许授权以启用本机服务。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>请检查应用文件、管理员权限、脚本策略和组件占用情况，然后重新启动应用。仍可连接其他电脑。错误码 %1。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>本机识别码与服务不一致。请在通信设置中输入已有识别码或明确设置新码。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法监听端口 %1，已恢复端口 %2。当前识别码仍然有效。</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
@@ -756,17 +1037,63 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>请输入 %1 的本地 Windows 用户名和密码（不支持 PIN）。勾选保存后，仅在登录成功时记住凭据。</source>
+        <source>请使用有效的 Windows 本地用户名和密码。</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>确认无人值守设备</source>
+        <source>无法加密 Windows 登录凭据。</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>请与 %1 上显示的核对码比较。两端一致时才允许连接。
-
-%2</source>
+        <source>服务端身份已变更，已取消 Windows 登录。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Windows 用户名或密码错误，请重新输入 %1 的登录凭据。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>请输入 %1 的本地 Windows 用户名和密码（不支持 PIN）。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Windows 用户名</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Windows 密码</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>记住 Windows 登录凭据</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>登录</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>取消</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Windows 登录失败，请重新连接。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Windows 账户已锁定，已停止登录。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Windows 账户已禁用，已停止登录。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Windows 用户名或密码错误，已停止登录。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Windows 登录未完成，请重新连接。</source>
         <translation type="unfinished"></translation>
     </message>
 </context>

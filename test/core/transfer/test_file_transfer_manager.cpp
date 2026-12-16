@@ -224,6 +224,50 @@ private slots:
         QVERIFY(renamedPath != existing);
     }
 
+    void completedDownloadCanReuseIndexWithNextList() {
+        FileTransferManager mgr(m_tempDir.path());
+        QSignalSpy done(&mgr, &FileTransferManager::transferComplete);
+        ClipboardFileList list;
+        list.files.append({"first.dat", 3, 0, false});
+        list.files.append({"busy.dat", 6, 0, false});
+        mgr.requestRemoteFile(0, list);
+        mgr.requestRemoteFile(1, list);
+        mgr.handleIncomingChunk(0, "one", true);
+        mgr.handleIncomingChunk(1, "abc", false);
+        QVERIFY(mgr.hasTransfer(0));
+        mgr.releaseCompletedDownloads();
+        QVERIFY(!mgr.hasTransfer(0));
+        QVERIFY(mgr.hasTransfer(1));
+        list.files[0].fileName = "next.dat";
+        mgr.requestRemoteFile(0, list);
+        mgr.handleIncomingChunk(0, "two", true);
+        mgr.handleIncomingChunk(1, "def", true);
+        QCOMPARE(done.count(), 3);
+        for (const auto& entry : list.files) {
+            QFile file(m_tempDir.filePath(entry.fileName));
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QCOMPARE(file.readAll(), entry.fileName == "next.dat" ? QByteArray("two") : QByteArray("abcdef"));
+        }
+        QVERIFY(QFile::exists(m_tempDir.filePath("first.dat")));
+    }
+
+    void refusedDownloadNames() {
+        QStringList names{"", ".", "..", "dir/bad", "dir\\bad", QStringLiteral("a\0b")};
+#ifdef Q_OS_WIN
+        names << "a.txt:stream" << "C:bad" << "aux.txt" << "NUL" << "Con .txt"
+              << "COM1" << "lpt².log" << "foo." << "foo ";
+#endif
+        FileTransferManager mgr(m_tempDir.path());
+        QSignalSpy errors(&mgr, &FileTransferManager::transferError);
+        for (const auto& name : names) {
+            ClipboardFileList list;
+            list.files.append({name, 0, 0, false});
+            mgr.requestRemoteFile(0, list);
+            QVERIFY(!mgr.hasTransfer(0));
+        }
+        QCOMPARE(errors.count(), names.size());
+    }
+
     void testCancelTransferCleansUp() {
         ClipboardFileList list;
         list.files.append({"canceled.dat", 100000, 0, false});

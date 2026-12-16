@@ -537,6 +537,18 @@ QDialog QScrollBar::sub-page:vertical {
 }
 
 /* ── [mainwindow.ui] ConnectionPanel 容器 ── */
+#localAccessPanel QPushButton, #serverAuthGroup QPushButton {
+    min-width: 64px;
+    min-height: 24px;
+    padding: 5px 12px;
+}
+#localAccessPanel QPushButton:disabled, #serverAuthGroup QPushButton:disabled {
+    background-color: #666666;
+    color: #cccccc;
+}
+#localAccessPanel QLineEdit, #serverAuthGroup QLineEdit {
+    padding: 5px 10px;
+}
 #connectionPanel {
     background-color: #474747;               /* token: --color-bg-panel */
 }

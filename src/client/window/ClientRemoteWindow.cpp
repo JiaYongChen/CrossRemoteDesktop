@@ -108,7 +108,7 @@ void ClientRemoteWindow::restrictToViewing() {
     m_floatingToolbar->restrictToViewing();
     setInputEnabled(false);
     setViewOnly(true);
-    if (m_clipboardManager) m_clipboardManager->setEnabled(false);
+    emit clipboardSharingChanged(false);
 }
 
 void ClientRemoteWindow::setDesktopStatus(const QString& text) {
@@ -134,9 +134,7 @@ void ClientRemoteWindow::toggleViewOnly() {
     bool newViewOnly = !currentlyViewOnly;
     setInputEnabled(!newViewOnly);
     setViewOnly(newViewOnly);
-    if (m_clipboardManager) {
-        m_clipboardManager->setEnabled(m_shareClipboard && !newViewOnly);
-    }
+    emit clipboardSharingChanged(m_shareClipboard && !newViewOnly);
 
     qCInfo(lcClientRemoteWindow) << "View-only mode toggled:"
                                  << (newViewOnly ? "ON" : "OFF");
@@ -181,7 +179,7 @@ CursorManager* ClientRemoteWindow::cursorManager() const {
 void ClientRemoteWindow::initializeManagers() {
     m_cursorManager = new CursorManager(this);
     m_clipboardManager = new ClipboardManager(this);
-    m_clipboardManager->setEnabled(true);
+    // 认证及授权完成前不读取当前用户的剪贴板。
 
     // 文件拖放处理器：目标为窗口本身（GL 视口透明鼠标后拖放事件上浮到窗口）
     setAcceptDrops(true);

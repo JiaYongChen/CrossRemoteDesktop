@@ -4,12 +4,19 @@
 #include <QtCore/QJsonValue>
 
 #include "common/config/NetworkConstants.h"
+#include "common/config/RemoteAccessSettings.h"
 #include "common/crypto/PasswordCrypto.h"
 #include "common/logging/LoggingCategories.h"
 
 namespace {
-/// 加密密码存储前缀："ENC:<密文>"
+/// 旧历史密文前缀，仅用于迁移。
 constexpr QLatin1String EncPrefix("ENC:");
+
+QByteArray codePurpose(const ConnectionParams& params)
+{
+    return QByteArrayLiteral("UltraDesktop/history/v1/") + params.host.trimmed().toLower().toUtf8()
+        + '/' + QByteArray::number(params.port);
+}
 } // anonymous namespace
 
 // ============================================================
@@ -47,18 +54,28 @@ void ConnectionHistory::load(const QJsonArray &entries)
         entry.params.port     = obj.value("port").toInt(NetworkConstants::DefaultServerPort);
         entry.params.hostname = obj.value("hostname").toString(entry.params.host);
 
-        if (entry.params.host.isEmpty() || entry.params.port <= 0) {
+        if (entry.params.host.trimmed().isEmpty() || entry.params.port <= 0 || entry.params.port > 65535) {
             ++dropped;
             continue;
         }
 
-        entry.params.username = obj.value("username").toString();
-        QString storedPass = obj.value("password").toString();
-        if (storedPass.startsWith(EncPrefix)) {
-            entry.params.password = PasswordCrypto::decrypt(
-                entry.params.username, storedPass.mid(EncPrefix.size()));
+        QString code;
+        if (obj.contains("accessCode") || obj.contains("rememberAccessCode")) {
+            // 目标变更或密文损坏时不得回退到旧密码、空码或明文。
+            if (obj.value("rememberAccessCode").toBool()) {
+                const auto ciphertext = obj.value("accessCode").toString();
+                code = PasswordCrypto::unseal(codePurpose(entry.params), ciphertext);
+                if (!RemoteAccessSettings::validCode(code)) entry.m_unreadableAccessCode = ciphertext;
+            }
         } else {
-            entry.params.password = storedPass;
+            const auto legacy = obj.value("password").toString();
+            code = legacy.startsWith(EncPrefix)
+                ? PasswordCrypto::decrypt(obj.value("username").toString(), legacy.mid(EncPrefix.size()))
+                : legacy;
+        }
+        if (RemoteAccessSettings::validCode(code)) {
+            entry.params.accessCode = code;
+            entry.params.rememberAccessCode = true;
         }
         entry.params.fullScreen       = obj.value("fullScreen").toBool(false);
         entry.params.windowWidth      = obj.value("windowWidth").toInt(1600);
@@ -89,18 +106,27 @@ void ConnectionHistory::load(const QJsonArray &entries)
 
 QJsonArray ConnectionHistory::save() const
 {
+    return saveChecked().value_or(QJsonArray{});
+}
+
+std::optional<QJsonArray> ConnectionHistory::saveChecked() const
+{
     QJsonArray result;
     for (const auto &e : m_entries) {
         QJsonObject obj;
         obj["host"]     = e.params.host;
         obj["hostname"] = e.params.hostname;
         obj["port"]     = e.params.port;
-        obj["username"] = e.params.username;
-        if (!e.params.password.isEmpty()) {
-            obj["password"] = EncPrefix
-                              + PasswordCrypto::encrypt(e.params.username, e.params.password);
-        } else {
-            obj["password"] = QString();
+        obj["rememberAccessCode"] = e.params.rememberAccessCode;
+        if (e.params.rememberAccessCode) {
+            if (!RemoteAccessSettings::validCode(e.params.accessCode)) return std::nullopt;
+            const auto encrypted = PasswordCrypto::seal(codePurpose(e.params), e.params.accessCode);
+            if (encrypted.isEmpty()) return std::nullopt;
+            obj["accessCode"] = encrypted;
+        } else if (!e.m_unreadableAccessCode.isEmpty()) {
+            // 其他目标的编辑或旧格式迁移不能抹掉暂时无法解密的记录。
+            obj["rememberAccessCode"] = true;
+            obj["accessCode"] = e.m_unreadableAccessCode;
         }
         obj["fullScreen"]       = e.params.fullScreen;
         obj["windowWidth"]      = e.params.windowWidth;
@@ -121,16 +147,19 @@ QJsonArray ConnectionHistory::save() const
 
 void ConnectionHistory::addOrUpdate(const HistoryEntry &entry)
 {
+    auto stored = entry;
+    // 调用方只在目标认证成功后更新。即使传回原条目的副本，也要按最新记住选项替换。
+    stored.m_unreadableAccessCode.clear();
+    if (!stored.params.rememberAccessCode) stored.params.accessCode.clear();
     for (int i = 0; i < m_entries.size(); ++i) {
         if (m_entries[i].params.host == entry.params.host
             && m_entries[i].params.port == entry.params.port) {
-            m_entries[i].params = entry.params;        // 全部配置覆盖
-            m_entries[i].lastConnected = entry.lastConnected;
+            m_entries[i] = stored;
             m_entries.move(i, 0);
             return;
         }
     }
-    m_entries.prepend(entry);
+    m_entries.prepend(stored);
 }
 
 bool ConnectionHistory::remove(const QString &host, int port)

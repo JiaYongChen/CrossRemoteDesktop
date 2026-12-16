@@ -1,18 +1,18 @@
 #pragma once
 
+#include <optional>
+
 #include <QtCore/QObject>
+#include <QtCore/QPointer>
 #include <QtCore/QString>
 #include <QtCore/QTimer>
+#include <QtWidgets/QDialog>
+#include <QtWidgets/QMessageBox>
 #include <QtWidgets/QWidget>
 
 #include "common/error/RdError.h"
 
-class QDialog;
-
-/// 连接生命周期管理 — 从 ClientRemoteWindow 分离出的连接状态+标题+断连对话框
-///
-/// 纯传输层：不持有 ConnectionManager 状态，直接响应其语义化事件信号；
-/// 内部维护私有 DisplayState 仅用于窗口标题与终端处理（断连对话框/静默关闭）。
+/// 管理单个远程窗口的标题和连接结果提示，重试由会话层发起。
 class ConnectionLifecycle : public QObject {
     Q_OBJECT
 public:
@@ -20,10 +20,13 @@ public:
 
     /// 绑定目标窗口
     void manage(QWidget* window);
+    void setEndpoint(const QString& host, quint16 port);
 
     // ── 事件槽（由 ConnectionManager 语义化事件信号直接驱动）──
     void onConnecting();
     void onConnected();
+    void onAuthenticated();
+    void onUserDisconnect();
     void onDisconnected();
     void onReconnecting();
     void onErrorOccurred(const RdError& error);
@@ -43,6 +46,8 @@ public:
                           const QString& newFingerprint);
 
 signals:
+    void retryRequested();
+
     /// 用户对信任警告的决策：accept=true 信任新证书并继续，false 取消。
     /// 决策上下文（endpoint/最新指纹）由 ConnectionManager 持有，此处仅回传接受与否
     void trustDecision(bool accept);
@@ -53,28 +58,30 @@ private:
 
     void setDisplayState(DisplayState state);
     void updateWindowTitle();
+    void cancelTerminalHandling();
     void showDisconnectionDialog();
 
     /// 收起信任对话框（状态离开挂起态/对话框替换时）：先断决策回环再销毁
     void dismissTrustDialog();
 
-    QWidget* m_window = nullptr;
+    QPointer<QWidget> m_window;
     DisplayState m_displayState = DisplayState::Disconnected;
     QString m_hostName;
+    QString m_endpoint;
     bool m_viewOnly = false;
 
-    /// 是否曾建立会话（进入 Connected 后置位）——用于区分"真实会话丢失"和"初始连接失败"
+    /// TLS 连接成功后仍可能在配对或认证阶段失败。
     bool m_wasAuthenticated = false;
+    bool m_userDisconnect = false;
 
     /// 认证重试挂起——凭据/版本对话框展示期间抑制终端处理（关窗/断连框）
     bool m_authRetryPending = false;
 
-    /// 弹窗重入守卫——QMessageBox::exec() 运行嵌套事件循环，
-    /// 期间可能有新的状态变更触发第二次弹窗调度
-    bool m_dialogShowing = false;
+    std::optional<RdError> m_lastError;
+    QPointer<QMessageBox> m_errorDialog;
 
-    QDialog* m_trustDialog = nullptr;                 ///< 非模态信任警告对话框（parent 为窗口，随窗口销毁）
+    QPointer<QDialog> m_trustDialog;
 
-    /// 终端处理延迟定时器：重连/新连接时取消已调度但尚未触发的对话框/关窗操作
+    /// 合并同一次连接的错误和断开事件，重连时取消。
     QTimer* m_terminalTimer = nullptr;
 };

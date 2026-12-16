@@ -41,7 +41,8 @@ void ConnectionCard::setHostname(const QString &name)
 
 void ConnectionCard::setAddressPort(const QString &host, int port)
 {
-    const QString addr = QStringLiteral("%1:%2").arg(host).arg(port);
+    const auto format = host.contains(':') ? QStringLiteral("[%1]:%2") : QStringLiteral("%1:%2");
+    const QString addr = format.arg(host).arg(port);
     ui->addressLabel->setText(addr);
 }
 

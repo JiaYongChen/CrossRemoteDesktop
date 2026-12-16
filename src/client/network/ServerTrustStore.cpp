@@ -36,6 +36,14 @@ std::optional<QSslCertificate> ServerTrustStore::storedCertificate(const QString
     return cert;
 }
 
+bool ServerTrustStore::unreadable(const QString& endpoint) const {
+    const auto entries = m_settings.value(kTrustedCertsKey);
+    if (m_settings.loadFailed()) return true;
+    if (!entries.isValid()) return false;
+    if (!entries.canConvert<QJsonObject>()) return true;
+    return entries.toJsonObject().contains(endpoint) && !storedCertificate(endpoint);
+}
+
 void ServerTrustStore::forget(const QString& endpoint) {
     auto entries = m_settings.value(kTrustedCertsKey).toJsonObject();
     entries.remove(endpoint);

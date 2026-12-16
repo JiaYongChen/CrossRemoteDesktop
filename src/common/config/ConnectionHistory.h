@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <QtCore/QDateTime>
 #include <QtCore/QJsonArray>
 #include <QtCore/QList>
@@ -17,6 +19,11 @@ struct HistoryEntry {
 
     /// 搜索键："host:port"（用于过滤匹配）
     [[nodiscard]] QString searchKey() const;
+
+private:
+    friend class ConnectionHistory;
+    // 解密失败时仅供原条目写回，不向连接参数、自动填充或认证流程暴露。
+    QString m_unreadableAccessCode;
 };
 
 /// 连接历史数据管理（纯数据类，无 Qt 对象继承）
@@ -28,6 +35,8 @@ public:
 
     /// 保存历史为 JSON 数组
     [[nodiscard]] QJsonArray save() const;
+    /// 加密失败时调用方必须保留原有记录。
+    [[nodiscard]] std::optional<QJsonArray> saveChecked() const;
 
     /// 去重：同 host+port 则更新时间戳 + 置顶；否则新增
     void addOrUpdate(const HistoryEntry &entry);

@@ -6,8 +6,8 @@
 #include <QtNetwork/QTcpSocket>
 
 #include "common/clipboard/ClipboardManager.h"
+#include "common/config/RemoteAccessSettings.h"
 #include "common/config/SettingsManager.h"
-#include "common/crypto/PasswordCrypto.h"
 #include "common/error/ErrorCode.h"
 #include "common/error/RdError.h"
 #include "common/logging/LoggingCategories.h"
@@ -15,6 +15,7 @@
 #include "common/threading/ThreadManager.h"
 #include "core/transfer/FileTransferManager.h"
 #include "server/capture/CapturePipeline.h"
+#include "server/clienthandler/AuthHandler.h"
 #include "server/dataflow/QueueManager.h"
 #include "server/listener/TcpListener.h"
 #include "server/session/ServerSession.h"
@@ -27,9 +28,18 @@ ServerService::ServerService(ThreadManager *threadManager,
     , m_threadManager(threadManager)
     , m_queueManager(queueManager)
     , m_settingsManager(settingsManager)
+    , m_throttle(std::make_shared<LoginThrottle>())
 {
     m_clipboardManager = new ClipboardManager(this);
     m_clipboardManager->setEnabled(true);
+    if (m_settingsManager) {
+        connect(m_settingsManager, &SettingsManager::remoteAccessChanged, this, [this] {
+            m_throttle = std::make_shared<LoginThrottle>();
+            // 已接入的连接（含正在握手的连接）持有旧认证策略，走正常断开和回收路径。
+            for (auto* session : m_sessions)
+                QMetaObject::invokeMethod(session, &ServerSession::shutdown, Qt::QueuedConnection);
+        });
+    }
 
     // 服务端本地文本复制 → 广播到所有客户端
     connect(m_clipboardManager, &ClipboardManager::clipboardTextChanged,
@@ -133,25 +143,14 @@ bool ServerService::start(quint16 port)
 
     m_port = port;
     m_state = State::Starting;
+    emit listenerStatusChanged(m_state, 0, {});
 
-    // 每次启动时重新读取认证配置（支持 stop/start 后凭据变更生效）
-    m_serverUsername = m_settingsManager->getString("Server/username").trimmed();
-    QString encryptedPwd = m_settingsManager->getString("Server/password");
-    m_serverPassword.clear();
-    if (!encryptedPwd.isEmpty() && !m_serverUsername.isEmpty()) {
-        m_serverPassword = PasswordCrypto::decrypt(m_serverUsername, encryptedPwd);
-        if (m_serverPassword.isEmpty()) {
-            qCCritical(lcServer) << "ServerService: 认证配置无效，拒绝启动";
-            m_state = State::Stopped;
-            return false;
-        } else {
-            qCInfo(lcServer) << "ServerService: 密码认证已启用，用户名:" << m_serverUsername;
-        }
-    } else if (!encryptedPwd.isEmpty() || !m_serverUsername.isEmpty()) {
+    // 不缓存启动时的明文凭据。新连接使用最新一次设置。
+    if (!m_settingsManager || !RemoteAccessSettings::load(*m_settingsManager)) {
+        qCCritical(lcServer) << "ServerService: 认证配置无效，拒绝启动";
         m_state = State::Stopped;
+        emit listenerStatusChanged(State::Failed, 0, {});
         return false;
-    } else {
-        qCInfo(lcServer) << "ServerService: 无密码认证模式";
     }
 
     // 1. 创建 TcpListener
@@ -173,6 +172,9 @@ bool ServerService::start(quint16 port)
     connect(m_tcpListener, &TcpListener::listening,
             this, &ServerService::onTcpListenerListening);
     connect(m_tcpListener, &TcpListener::stopped,
+            this, &ServerService::onTcpListenerStopped);
+    // 线程退出时可能来不及处理排队中的 stopListening()。
+    connect(m_tcpListener, &Worker::stopped,
             this, &ServerService::onTcpListenerStopped);
     connect(m_tcpListener, &TcpListener::errorOccurred,
             this, &ServerService::onTcpListenerError);
@@ -202,6 +204,7 @@ void ServerService::stop()
     if (m_state == State::Stopped) return;
 
     m_state = State::Stopping;
+    emit listenerStatusChanged(m_state, 0, {});
 
     cleanupSessions();
 
@@ -217,7 +220,7 @@ void ServerService::stop()
         static_cast<void>(m_threadManager->stopThread("TcpListener", false));
     } else {
         // 无 TcpListener 时直接进入 Stopped
-        m_state = State::Stopped;
+        onTcpListenerStopped();
     }
 }
 
@@ -274,17 +277,31 @@ void ServerService::cleanupSessions()
 
 void ServerService::onTcpListenerListening(quint16 port)
 {
-    Q_UNUSED(port);
+    if (m_state != State::Starting) return;
+    m_port = port;
     m_state = State::Listening;
+    const auto cert = m_tcpListener->sslCertificate();
+    if (cert.isNull()) {
+        // 普通监听器必须提供实际使用的公开证书。
+        emit listenerStatusChanged(State::Unknown, 0, {});
+        return;
+    }
+    emit listenerStatusChanged(m_state, m_port, cert.toDer());
 }
 
 void ServerService::onTcpListenerStopped()
 {
+    if (m_state == State::Stopped) return;
     m_state = State::Stopped;
+    emit listenerStatusChanged(m_state, 0, {});
 }
 
 void ServerService::onTcpListenerError(const RdError &error)
 {
+    if (m_state == State::Starting) {
+        m_state = State::Failed;
+        emit listenerStatusChanged(m_state, 0, {});
+    }
     emit errorOccurred(error);
 }
 
@@ -295,14 +312,9 @@ void ServerService::onNewConnection(qintptr socketDescriptor)
     auto cert = m_tcpListener->sslCertificate();
     auto key = m_tcpListener->sslPrivateKey();
 
-    // 每次新连接时实时读取凭据，使 SettingsDialog 即时变更立即生效
-    QString username = m_settingsManager->getString("Server/username").trimmed();
-    QString password;
-    QString encryptedPwd = m_settingsManager->getString("Server/password");
-    if (!encryptedPwd.isEmpty() && !username.isEmpty()) {
-        password = PasswordCrypto::decrypt(username, encryptedPwd);
-    }
-    if ((!encryptedPwd.isEmpty() || !username.isEmpty()) && password.isEmpty()) {
+    // 每次新连接时读取最新识别码。读取失败或识别码为空时拒绝接入。
+    const auto code = RemoteAccessSettings::load(*m_settingsManager);
+    if (!code || !RemoteAccessSettings::validCode(*code)) {
         QTcpSocket rejected;
         if (rejected.setSocketDescriptor(socketDescriptor)) rejected.abort();
         qCWarning(lcServer) << "认证配置无效，拒绝连接";
@@ -310,8 +322,7 @@ void ServerService::onNewConnection(qintptr socketDescriptor)
     }
 
     auto session = std::make_unique<ServerSession>(socketDescriptor, cert, key,
-                                                    m_threadManager,
-                                                    username, password);
+                                                   m_threadManager, *code, m_throttle);
     auto *sessionPtr = session.get();
 
     QString threadName = QString("ServerSession_%1").arg(socketDescriptor);

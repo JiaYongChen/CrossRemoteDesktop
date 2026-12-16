@@ -4,8 +4,25 @@
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
+#include <QtCore/QRegularExpression>
 
 #include "common/logging/LoggingCategories.h"
+
+namespace {
+bool safeDownloadName(const QString& name) {
+    if (name.isEmpty() || name == QStringLiteral(".") || name == QStringLiteral("..")
+        || name.contains(QChar::Null) || name.contains('/') || name.contains('\\')) return false;
+#ifdef Q_OS_WIN
+    // Windows 设备名即使带扩展名也有特殊含义，冒号还可指向 NTFS 备用数据流。
+    static const QRegularExpression reserved(
+        QStringLiteral(R"(^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³]) *($|\.))"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (name.contains(':') || name.endsWith('.') || name.endsWith(' ')
+        || reserved.match(name).hasMatch()) return false;
+#endif
+    return true;
+}
+}
 
 FileTransferManager::FileTransferManager(const QString& downloadDir, QObject* parent)
     : QObject(parent)
@@ -41,7 +58,8 @@ void FileTransferManager::handleFileRequest(int fileIndex, const ClipboardFileLi
             emit transferError(fileIndex, QStringLiteral("无法打开源文件: %1").arg(sourcePath));
             return;
         }
-        const QByteArray data = file.readAll();
+        // 源文件可能在发布清单后变化，按原始大小再多读一个字节即可检测增长。
+        const QByteArray data = file.read(static_cast<qint64>(info.fileSize) + 1);
         file.close();
 
         if (static_cast<quint64>(data.size()) != info.fileSize) {
@@ -175,9 +193,7 @@ void FileTransferManager::requestRemoteFile(int fileIndex, const ClipboardFileLi
     const ClipboardFileInfo& info = fileList.files.at(fileIndex);
 
     // 文件名消毒：拒绝路径分隔符和目录穿越，仅允许裸文件名
-    if (info.fileName.isEmpty()
-        || info.fileName.contains(QLatin1Char('/'))
-        || info.fileName.contains(QLatin1Char('\\'))) {
+    if (!safeDownloadName(info.fileName)) {
         qCWarning(lcTransfer) << "requestRemoteFile - 文件名包含非法字符:" << info.fileName;
         emit transferError(fileIndex, QStringLiteral("文件名包含非法字符: %1").arg(info.fileName));
         return;
@@ -197,7 +213,7 @@ void FileTransferManager::requestRemoteFile(int fileIndex, const ClipboardFileLi
 
     const QString destPath = resolveCollision(m_downloadDir, info.fileName);
     QFile* file = new QFile(destPath, this);
-    if (!file->open(QIODevice::WriteOnly)) {
+    if (!file->open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
         qCWarning(lcTransfer) << "requestRemoteFile - 无法创建目标文件:" << destPath;
         emit transferError(fileIndex, QStringLiteral("无法创建目标文件: %1").arg(destPath));
         file->deleteLater();
@@ -276,12 +292,12 @@ void FileTransferManager::handleIncomingChunk(int fileIndex, const QByteArray& c
                                       << "got" << ctx.bytesTransferred;
                 QFile(savedPath).resize(ctx.fileInfo.fileSize);
             }
+            // 回调可立即开始下一份清单，发信号后不能再访问原上下文。
+            ctx.isActive = false;
             if (!lastChunk)
                 emit fileChunkAckNeeded(fileIndex, seq);
             qCInfo(lcTransfer) << "文件接收完成:" << savedPath;
             emit transferComplete(fileIndex, savedPath);
-            // 保留上下文标记为非活跃——后续残余块静默 ACK 排空发送方后由超时回收
-            ctx.isActive = false;
         } else {
             qCWarning(lcTransfer) << "接收不完整（数据不足），删除:" << savedPath;
             QFile::remove(savedPath);
@@ -319,6 +335,12 @@ void FileTransferManager::cancelTransfer(int fileIndex) {
 
     qCInfo(lcTransfer) << "传输已取消并清理:" << fileIndex;
     emit transferError(fileIndex, QStringLiteral("传输已取消"));
+}
+
+void FileTransferManager::releaseCompletedDownloads() {
+    m_transfers.removeIf([](const auto& it) {
+        return it.value().isIncoming && !it.value().isActive;
+    });
 }
 
 void FileTransferManager::cancelAllTransfers() {

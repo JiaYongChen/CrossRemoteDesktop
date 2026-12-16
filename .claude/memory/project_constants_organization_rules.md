@@ -32,7 +32,7 @@ inline constexpr int SomeConstant = 42;
 
 | 文件 | 归属领域 |
 |------|----------|
-| `ProtocolConstants.h` | 网络协议/帧结构/消息格式/字段长度上限/应用版本 |
+| `ProtocolConstants.h` | 网络帧结构、消息格式、字段长度上限。应用版本来自根 CMake `project(VERSION ...)`，RDCP 版本和能力见 `src/common/network/Rdcp.h` |
 | `NetworkConstants.h` | TCP 连接/端口/超时/心跳/重连/Keep-Alive |
 | `CaptureConstants.h` | 屏幕捕获/JPEG 编码/缩放因子/输入设备参数/DXGI |
 | `ProcessingConstants.h` | 线程/队列/缓冲区/性能监控/数据处理/并发控制 |

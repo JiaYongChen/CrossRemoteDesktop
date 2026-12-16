@@ -62,6 +62,7 @@ public:
 
 signals:
     void windowClosed();
+    void clipboardSharingChanged(bool enabled);
 
 protected:
     void closeEvent(QCloseEvent* event) override;

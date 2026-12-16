@@ -2,7 +2,7 @@
 
 ## 概述
 
-UltraDesktop 是基于 Qt 6 的远程桌面应用，客户端和服务端集成在单个可执行文件中。采用依赖注入（DI）架构，无全局单例。线程管理通过 ThreadManager + Worker 基类实现。
+UltraDesktop 是基于 Qt 6 的远程桌面应用。各平台共用客户端和 RDCP 协议。Windows 使用独立的无人值守系统服务，Linux 和 macOS 将服务端集成在主程序中。
 
 ## 目录结构
 
@@ -19,7 +19,7 @@ src/
 ├── common/        共享代码
 │   ├── clipboard/    剪贴板管理
 │   ├── config/       编译期常量 + 运行时配置 + 连接历史
-│   ├── crypto/       密码加解密（AES-256-CBC + PBKDF2）
+│   ├── crypto/       凭据保护、密钥派生与证书生成
 │   ├── data/         连接参数等共享数据结构（ConnectionParams）
 │   ├── error/        统一错误类型 RdError
 │   ├── logging/      日志分类（六棵一级分类树）
@@ -43,6 +43,8 @@ Linux PipeWire/VA-API 当前保留为显式禁用的 fail-closed 占位实现；
 
 ## 依赖注入链
 
+以下列出主程序的客户端与进程内服务端。Windows 的服务端由 `windows/unattended/Service.cpp` 单独启动，`Peer.h` 处理远程握手、认证与消息授权，会话 Agent 负责桌面采集及交互。
+
 ```
 MainWindow
   ├── ThreadManager（线程生命周期管理）
@@ -65,7 +67,7 @@ MainWindow
 
 ## 数据管线（生产者-消费者）
 
-### 服务端管线
+### 进程内服务端管线
 
 ScreenCapture → QueueManager(captureQueue) → FrameBroadcaster → [广播到各 Session] → SessionQueuePair.captureQueue → DataProcessingWorker（JPEG 编码）→ SessionQueuePair.processedQueue → ClientHandlerWorker（TCP 发送）
 
@@ -84,17 +86,57 @@ TcpClient 接收 → ProtocolSession 解码帧 → DecodePipeline → DecodeWork
 
 ## 网络协议（RDCP）
 
-- 魔数：0x52444350，24 字节头部
-- 校验：CRC-32
-- 默认端口：5921
-- 传输加密：TLS 1.3
+默认端口为 5921，传输使用 TLS 1.2 或更高版本。每帧保留 24 字节小端头部，包含魔数 `0x52444350`、类型、长度、载荷 CRC-32 和时间戳。CRC-32 仅检查数据完整性。
 
-消息类型：
-- 连接认证 (0x00xx)：VERSION_EXCHANGE, AUTHENTICATION_REQUEST/RESPONSE, ENCODE_PREFS
-- 屏幕数据 (0x10xx)：SCREEN_DATA, CURSOR_SHAPE
-- 输入事件 (0x20xx)：MOUSE_EVENT, KEYBOARD_EVENT
-- 剪贴板 (0x30xx)：CLIPBOARD_DATA
-- 心跳 (0xF0xx)：HEARTBEAT/RESPONSE
+### 版本与兼容性
+
+| 范围 | 维护位置 | 当前规则 |
+|------|----------|----------|
+| 应用 | 根 `CMakeLists.txt` 的 `project(VERSION ...)` | 当前为 5.0.0，用于展示、诊断和最低安全版本检查 |
+| 远程通信 | [Rdcp.h](../src/common/network/Rdcp.h) | 双方使用相同的协议号（当前为 RDCP 4）且满足彼此的必要能力 |
+| Windows 本机 IPC | [LocalProtocol.h](../windows/unattended/LocalProtocol.h) | `Unattended::ProtocolVersion` 只标识本机进程间协议 |
+| Windows 安装和更新 | [UpdatePolicy.h](../windows/unattended/UpdatePolicy.h)、[ServiceHealth.h](../windows/unattended/ServiceHealth.h) | 单独检查本机构建版本、组件摘要和服务健康状态 |
+
+历史帧头协议曾使用编号 3，后来取消了帧头版本字段。新版将协议号放入握手载荷，使用下一个编号 **4**。UltraDesktop **4.x** 是应用版本，缺少新版协商字段，不能与 RDCP 4 互通。旧格式和畸形握手均拒绝，不回退到旧认证流程。
+
+当前最低安全应用版本为 `5.0.0`。两端应用版本按严格的三段数字格式解析，按段比较安全下限。双方满足协议与安全要求时，`5.0.0` 和 `5.1.2` 这样的不同小版本或修订版本可以互通。即使应用版本相同，协议不兼容或必要能力缺失仍会拒绝连接。
+
+### 握手载荷
+
+[Protocol.h](../src/common/network/Protocol.h) 定义消息，[MessageCodec.cpp](../src/common/network/MessageCodec.cpp) 按下表顺序读写。整数使用小端序，字符串使用 `quint32` 字节长度前缀和 UTF-8 内容。每个标志为单字节 0 或 1。
+
+| 消息 | 按发送顺序排列的字段 |
+|------|----------------------|
+| `VERSION_EXCHANGE`（0x0001） | `appVersion`、`clientName`、`clientOS`、协商字段、`viewOnly`、`userInitiated` |
+| `VERSION_EXCHANGE_RESPONSE`（0x0002） | `appVersion`、`serverName`、`serverOS`、`iterations`、`keyLength`、`saltHex`、协商字段、`status`、`unattended` |
+
+请求与响应共用 14 字节协商字段，依次为固定标记（`quint32`，`0x50434452`，小端字节为 `RDCP`）、`version`（`quint16`）、`supported` 和 `required`（各 `quint32`）。响应的 `status` 为 `quint8`，0 表示协商成功，1 表示格式异常，2 表示协议不兼容，3 表示缺少必要能力，4 表示应用低于最低安全版本。控制端还会独立验证响应，拒绝未知状态及无法安全解析的内容。
+
+### 能力协商与认证
+
+| 位（从 0 开始） | 能力 | 要求 |
+|-----------------|------|------|
+| 0 | 双向身份校验 | 必需 |
+| 1 | 连接意图与仅查看约束 | 必需 |
+| 2 | 桌面状态 | Windows 无人值守服务要求 |
+| 3 | 剪贴板及文件传输 | 可选 |
+| 4 | Windows 登录 | 可选 |
+| 5 | 编码偏好 | 可选 |
+
+每端在 `supported` 中声明支持的能力，在 `required` 中声明必要能力。两端均须将第 0、1 位列为必需，Windows 无人值守服务还要求第 2 位。支持集合的交集必须覆盖双方所有必需位。无法识别的必需位导致拒绝，可选功能只在交集内启用。能力协商不能授予操作权限，功能仍受仅查看模式、共享设置和桌面状态等条件限制。
+
+远程连接在协商成功后使用 `AUTHENTICATION_REQUEST` 和 `AUTHENTICATION_RESPONSE` 完成识别码双向验证。客户端核验 TLS 服务端身份及已有信任记录。Windows 登录凭据仅在完成认证、核验目标身份且需要登录时使用。已解锁的本机环回连接另有[后台身份核验](WINDOWS_LOCK_SCREEN.md)，不能凭地址或空盐值直接放行。
+
+### 消息类型
+
+| 范围 | 用途 |
+|------|------|
+| `0x00xx` | 版本交换、认证、`ENCODE_PREFS`、`DESKTOP_STATE` 及 `LOGIN_*` |
+| `0x10xx` | `SCREEN_DATA`、`CURSOR_SHAPE` |
+| `0x20xx` | `MOUSE_EVENT`、`KEYBOARD_EVENT` |
+| `0x30xx` | `CLIPBOARD_DATA`、`CLIPBOARD_SUBSCRIBE` 及 `CLIPBOARD_FILE_*` |
+| `0x40xx` | `FILE_TRANSFER_*` 分块文件传输 |
+| `0xF0xx` | `HEARTBEAT`、`HEARTBEAT_RESPONSE` |
 
 ## 错误处理
 

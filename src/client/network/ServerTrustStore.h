@@ -26,7 +26,8 @@ public:
     /// 纯查询、无副作用：读取 endpoint 对应的 PEM 并解析为证书。
     /// 无记录或记录损坏（PEM 空/不可解析）返回 std::nullopt
     [[nodiscard]] std::optional<QSslCertificate> storedCertificate(const QString& endpoint) const;
-    /// 写入或覆盖信任（首连记录 / 用户确认变更后更新）；同步写穿落盘
+    /// 有记录但无法读取时不能将端点当作首连。
+    [[nodiscard]] bool unreadable(const QString& endpoint) const;
     void forget(const QString& endpoint);
     void recordTrust(const QString& endpoint, const QSslCertificate& cert);
 

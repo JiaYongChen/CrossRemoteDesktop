@@ -28,6 +28,16 @@
 #include "common/threading/ThreadSafeQueue.h"
 #include "common/threading/ThreadManager.h"
 
+#include <QtCore/QCryptographicHash>
+#include <QtNetwork/QSslConfiguration>
+#include <QtNetwork/QSslSocket>
+
+#include "common/config/ProtocolConstants.h"
+#include "common/crypto/AccessKey.h"
+#include "common/network/AccessProof.h"
+#include "server/clienthandler/AuthHandler.h"
+#include "server/clienthandler/ClientHandlerWorker.h"
+#include "server/service/TcpServer.h"
 
 // 使用实际 ServerSession 的元对象投递路径记录帧，不启动网络和编码线程。
 class RecordingServerSession : public ServerSession {
@@ -82,6 +92,8 @@ public slots:
         void test_basicProducerConsumer();
         void test_lateSubscriberReceivesLatestFrame();
         void test_stoppedBroadcasterClearsSnapshot();
+        void test_accessCodeAuthentication_data();
+        void test_accessCodeAuthentication();
 
         /**
          * @brief 测试队列的线程安全性
@@ -174,7 +186,7 @@ TestProducerConsumerIntegration::~TestProducerConsumerIntegration() {
 }
 
 void TestProducerConsumerIntegration::initTestCase() {
-    QCoreApplication::setApplicationVersion(QStringLiteral("1.0.0"));
+    QCoreApplication::setApplicationVersion(QStringLiteral("5.0.0"));
     qCDebug(lcTestProducerConsumer) << "初始化生产者-消费者集成测试";
 
     // 创建线程管理器和队列管理器（DI 模式）
@@ -818,6 +830,169 @@ void TestProducerConsumerIntegration::test_stoppedBroadcasterClearsSnapshot() {
     QCoreApplication::processEvents();
     QVERIFY(session.frames.isEmpty());
     broadcaster.removeSubscriber(&session);
+}
+
+namespace {
+// 保留真实 TLS、版本交换、认证和断连流程。测试线程只驱动事件，不启动捕获。
+class LocalTestHandler final : public ClientHandlerWorker {
+public:
+    using ClientHandlerWorker::ClientHandlerWorker;
+    using ClientHandlerWorker::initialize;
+    ~LocalTestHandler() override { cleanup(); }
+};
+
+struct LocalTestServer {
+    TcpServer server;
+    std::unique_ptr<LocalTestHandler> handler;
+    int accepted = 0;
+    bool start(ThreadSafeQueue<ProcessedData>* queue, const QString& code) {
+        QObject::connect(&server, &TcpServer::newClientConnection, &server, [this, queue, code](qintptr descriptor) {
+            handler = std::make_unique<LocalTestHandler>(descriptor, queue, code,
+                std::make_shared<LoginThrottle>(), server.sslCertificate(), server.sslPrivateKey());
+            QObject::connect(handler.get(), &ClientHandlerWorker::authenticated, &server, [this] { ++accepted; });
+            QVERIFY(handler->initialize());
+        });
+        return server.startServer(0, QHostAddress::LocalHost);
+    }
+};
+
+void beginLoopback(QSslSocket& client, quint16 port, const QSslCertificate& serverCert) {
+    auto tls = client.sslConfiguration();
+    tls.setCaCertificates({serverCert});
+    tls.setPeerVerifyMode(QSslSocket::VerifyPeer);
+    client.setSslConfiguration(tls);
+    client.connectToHostEncrypted(QStringLiteral("127.0.0.1"), port);
+}
+
+QByteArray versionRequest(const QString& scenario) {
+    if (scenario == "legacy") {
+        // 4.x 只发送三个长度前缀字符串和两个意图标志，未声明协议及能力。
+        BaseMessage old;
+        old.data = QByteArray::fromHex("05000000 342e302e30 01000000 61 01000000 62 01 01");
+        return Protocol::createMessage(MessageType::VERSION_EXCHANGE, old);
+    }
+    VersionExchange request;
+    request.appVersion = QCoreApplication::applicationVersion();
+    if (scenario == "different-minor") request.appVersion = QStringLiteral("5.2.0");
+    if (scenario == "different-patch") request.appVersion = QStringLiteral("5.0.1");
+    if (scenario == "unsafe") request.appVersion = QStringLiteral("4.9.9");
+    if (scenario == "incompatible") ++request.rdcp.version;
+    if (scenario == "missing-required") request.rdcp.supported &= ~Rdcp::MutualProof;
+    if (scenario == "unsupported-required") {
+        request.rdcp.supported |= Rdcp::WindowsLogin;
+        request.rdcp.required |= Rdcp::WindowsLogin;
+    }
+    if (scenario == "no-clipboard") request.rdcp.supported &= ~Rdcp::Clipboard;
+    if (scenario == "no-prefs") request.rdcp.supported &= ~Rdcp::EncodePrefs;
+    request.clientName = scenario == "claim-self" ? QString::fromLatin1(ProtocolConstants::SelfClientName)
+                                                  : QStringLiteral("UltraDesktop Client");
+    request.clientOS = QStringLiteral("Windows");
+    request.viewOnly = scenario != "no-clipboard" && scenario != "no-prefs";
+    request.userInitiated = true;
+    return Protocol::createMessage(MessageType::VERSION_EXCHANGE, request);
+}
+}
+
+void TestProducerConsumerIntegration::test_accessCodeAuthentication_data() {
+    QTest::addColumn<QString>("scenario");
+    QTest::addColumn<Rdcp::Status>("status");
+    const auto add = [](const char* scenario, Rdcp::Status status) {
+        QTest::newRow(scenario) << QString::fromLatin1(scenario) << status;
+    };
+    for (const auto* scenario : {"valid", "blank", "wrong-code", "claim-self", "different-minor",
+                                 "different-patch", "no-clipboard", "no-prefs"})
+        add(scenario, Rdcp::Status::Ok);
+    add("legacy", Rdcp::Status::Malformed);
+    add("unsafe", Rdcp::Status::UnsafeVersion);
+    add("incompatible", Rdcp::Status::Incompatible);
+    add("missing-required", Rdcp::Status::MissingCapability);
+    add("unsupported-required", Rdcp::Status::MissingCapability);
+}
+
+void TestProducerConsumerIntegration::test_accessCodeAuthentication() {
+    QFETCH(QString, scenario);
+    QFETCH(Rdcp::Status, status);
+    const auto code = scenario == "blank" ? QStringLiteral("   ") : QStringLiteral("TestCode123");
+    LocalTestServer endpoint;
+    QVERIFY(endpoint.start(m_processedQueue, code));
+    QSslSocket client;
+    beginLoopback(client, endpoint.server.serverPort(), endpoint.server.sslCertificate());
+    QTRY_VERIFY_WITH_TIMEOUT(client.isEncrypted(), 5000);
+    const auto request = versionRequest(scenario);
+    QCOMPARE(client.write(request), request.size());
+    if (scenario == "claim-self" || scenario == "blank") {
+        QTRY_COMPARE_WITH_TIMEOUT(client.state(), QAbstractSocket::UnconnectedState, 5000);
+        QCOMPARE(endpoint.accepted, 0);
+        QVERIFY(client.readAll().isEmpty());
+        return;
+    }
+    MessageHeader header{};
+    QByteArray payload;
+    auto nextFrameSize = [&] {
+        return Protocol::parseMessage(client.peek(client.bytesAvailable()), header, payload);
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(nextFrameSize() > 0, 8000);
+    const auto first = nextFrameSize();
+    QCOMPARE(client.read(first).size(), first);
+    QCOMPARE(header.type, MessageType::VERSION_EXCHANGE_RESPONSE);
+    VersionExchangeResponse response;
+    QVERIFY(response.decode(payload));
+    QCOMPARE(response.appVersion, QCoreApplication::applicationVersion());
+    QVERIFY(!response.unattended);
+    QCOMPARE(endpoint.accepted, 0);
+    QCOMPARE(response.rdcp.version, Rdcp::Version);
+    QCOMPARE(response.status, status);
+    if (status != Rdcp::Status::Ok) {
+        QCOMPARE(response.iterations, 0u);
+        QCOMPARE(response.keyLength, 0u);
+        QVERIFY(response.saltHex.isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(client.state(), QAbstractSocket::UnconnectedState, 5000);
+        return;
+    }
+    const bool checkOptions = scenario == "no-clipboard" || scenario == "no-prefs";
+    QCOMPARE(endpoint.handler->isViewOnly(), !checkOptions);
+    QCOMPARE(response.iterations, quint32(AccessProof::Iterations));
+    QCOMPARE(response.keyLength, quint32(AccessProof::Bytes));
+    const auto salt = QByteArray::fromHex(response.saltHex.toLatin1());
+    QCOMPARE(salt.size(), AccessProof::Bytes);
+    const bool wrong = scenario == "wrong-code";
+    const auto key = AccessKey::derive(wrong ? code.toLower() : code, salt);
+    const auto digest = client.peerCertificate().digest(QCryptographicHash::Sha256);
+    AuthenticationRequest auth;
+    auth.passwordHash = QString::fromLatin1(AccessProof::client(key, digest).toHex());
+    const auto packet = Protocol::createMessage(MessageType::AUTHENTICATION_REQUEST, auth);
+    QCOMPARE(client.write(packet), packet.size());
+    QTRY_VERIFY_WITH_TIMEOUT(nextFrameSize() > 0, 5000);
+    QCOMPARE(header.type, MessageType::AUTHENTICATION_RESPONSE);
+    AuthenticationResponse result;
+    QVERIFY(result.decode(payload));
+    QCOMPARE(result.result, wrong ? AuthResult::INVALID_CREDENTIALS : AuthResult::SUCCESS);
+    QCOMPARE(result.serverProof, wrong ? QByteArray{} : AccessProof::server(key, digest));
+    QCOMPARE(endpoint.accepted, wrong ? 0 : 1);
+    if (checkOptions) {
+        const auto second = nextFrameSize();
+        QCOMPARE(client.read(second).size(), second);
+        QSignalSpy clipboard(endpoint.handler.get(), &ClientHandlerWorker::clipboardDataReceived);
+        QSignalSpy quality(endpoint.handler.get(), &ClientHandlerWorker::qualitySettingsReceived);
+        const auto clip = Protocol::createMessage(MessageType::CLIPBOARD_DATA, ClipboardMessage(QStringLiteral("test")));
+        EncodePrefs prefs;
+        prefs.imageQuality = 80;
+        prefs.colorDepth = 24;
+        const auto encode = Protocol::createMessage(MessageType::ENCODE_PREFS, prefs);
+        const bool canShare = scenario == "no-prefs";
+        // 先发送未协商的功能，再用已协商功能的信号确认两帧均已被处理。
+        const auto messages = canShare ? encode + clip : clip + encode;
+        QCOMPARE(client.write(messages), messages.size());
+        QTRY_COMPARE_WITH_TIMEOUT((canShare ? clipboard.count() : quality.count()), 1, 5000);
+        QCOMPARE(clipboard.count(), canShare ? 1 : 0);
+        QCOMPARE(quality.count(), canShare ? 0 : 1);
+        // 预编码的发送路径也须服从同一组限制，心跳作为后续帧标记。
+        endpoint.handler->sendEncodedMessage(clip);
+        endpoint.handler->sendMessage(MessageType::HEARTBEAT, BaseMessage{});
+        QTRY_VERIFY_WITH_TIMEOUT(nextFrameSize() > 0, 5000);
+        QCOMPARE(header.type, canShare ? MessageType::CLIPBOARD_DATA : MessageType::HEARTBEAT);
+    }
+    client.abort();
 }
 
 QTEST_MAIN(TestProducerConsumerIntegration)

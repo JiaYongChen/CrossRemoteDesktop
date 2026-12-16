@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QtCore/QByteArray>
 #include <QtCore/QObject>
 #include <QtCore/QString>
 
@@ -30,6 +31,8 @@ public:
                                   QObject* parent = nullptr);
     ~RemoteDesktopSession() override;
 
+    void setLocalServiceIdentity(quint16 port, const QByteArray& identity);
+
     /// 启动连接：直接调用 connectToHost（同线程，无需 invokeMethod）
     void start();
 
@@ -44,8 +47,8 @@ signals:
     void errorOccurred(const RdError& error);
 
     /// 认证成功——携带实际通过验证的凭据（重试后可能与初始入参不同），供上层回写连接历史
-    void authenticated(const QString& connectionId, const QString& username,
-                       const QString& password);
+    void authenticated(const QString& connectionId, const QString& accessCode,
+                       bool rememberAccessCode);
 
 private:
     void createNetworkComponents();
@@ -56,8 +59,9 @@ private:
     /// 凭据重输对话框（认证失败 INVALID_CREDENTIALS 时展示；重试直连重连）
     void showCredentialDialog(const QString& errorMessage);
 
-    /// 版本不兼容对话框（握手版本闸门不通过时展示；确认后关闭窗口）
-    void showVersionMismatchDialog(const QString& serverVer, const QString& localVer);
+    /// 专用失败提示保持到用户确认，避免断开信号触发第二个通用弹窗。
+    void showTerminalWarning(const QString& title, const QString& message, const QString& details = {});
+    void onConnectionError(const RdError& error);
 
     QString m_connectionId;
     ConnectionParams m_params;
@@ -76,5 +80,5 @@ private:
 
     // ── UI 层 ──
     ClientRemoteWindow* m_window = nullptr;
-    bool m_authDialogPending = false;  ///< 重入守卫：防 200ms 窗口期重复弹凭据框
+    bool m_authDialogPending = false;  ///< 凭据、锁定或版本提示正在等待用户操作
 };

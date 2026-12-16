@@ -14,7 +14,9 @@
 #include <QtWidgets/QStyleFactory>
 #include <QtWidgets/QSystemTrayIcon>
 
+#include "app/ConnectionDialog.h"
 #include "app/MainWindow.h"
+#include "common/config/NetworkConstants.h"
 #include "common/config/ProtocolConstants.h"
 #include "common/config/SettingsManager.h"
 #include "common/config/TranslationUtils.h"
@@ -246,7 +248,7 @@ int main(int argc, char* argv[]) {
         try {
             // 1. 创建 SettingsManager（最先——后续所有组件依赖它）
             SettingsManager settings(QCoreApplication::applicationDirPath() + "/config.json");
-            const bool configLoaded = settings.load();
+            const bool configLoaded = settings.load() && settings.initializeAccessCode();
             app.setProperty("settingsLoadFailed", !configLoaded);
 
             // 2. 初始化日志（读取 Logging/level, Logging/rules）
@@ -269,21 +271,15 @@ int main(int argc, char* argv[]) {
 
             if ( parser.isSet(connectOption) ) {
                 QString connectTo = parser.value(connectOption);
-                QStringList parts = connectTo.split(':');
-                if ( parts.size() == 2 ) {
-                    QString host = parts[0];
-                    bool ok;
-                    int port = parts[1].toInt(&ok);
-                    if ( ok && port > 0 && port <= 65535 ) {
-                        qCInfo(lcApp) << "Auto-connecting to" << host << ":" << port;
-                        QTimer::singleShot(1000, [&window, host, port]() {
-                            window.connectToHostDirectly(ConnectionParams{host, port});
-                        });
-                    } else {
-                        qCWarning(lcApp) << "Invalid port number in connect option";
-                    }
+                QString host;
+                int port = 0;
+                ConnectionDialog::parseHostPort(connectTo.trimmed(), NetworkConstants::DefaultServerPort, host, port);
+                if (!host.isEmpty() && port > 0 && port <= 65535) {
+                    QTimer::singleShot(1000, &window, [&window, host, port] {
+                        window.connectToHostDirectly(ConnectionParams{host, port});
+                    });
                 } else {
-                    qCWarning(lcApp) << "Invalid format for connect option. Use host:port";
+                    qCWarning(lcApp) << "Invalid host or port in connect option";
                 }
             }
 

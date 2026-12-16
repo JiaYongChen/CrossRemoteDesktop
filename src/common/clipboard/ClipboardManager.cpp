@@ -1,4 +1,5 @@
 #include "ClipboardManager.h"
+#include "PrivateClipboard.h"
 
 #include <QtCore/QBuffer>
 #include <QtCore/QByteArrayView>
@@ -36,7 +37,7 @@ void ClipboardManager::setEnabled(bool enabled) {
 
     if (m_enabled) {
         const QMimeData* mimeData = m_clipboard->mimeData();
-        if (mimeData) {
+        if (mimeData && !mimeData->hasFormat(QLatin1String(PrivateClipboard::Format))) {
             if (mimeData->hasImage()) {
                 QImage image = qvariant_cast<QImage>(mimeData->imageData());
                 if (!image.isNull()) {
@@ -226,7 +227,7 @@ void ClipboardManager::onClipboardChanged(QClipboard::Mode mode) {
     if (!m_enabled) return;
 
     const QMimeData* mimeData = m_clipboard->mimeData();
-    if (!mimeData) return;
+    if (!mimeData || mimeData->hasFormat(QLatin1String(PrivateClipboard::Format))) return;
 
     // Qt 会将 text/uri-list 同时暴露为文本回退表示。若已识别出有效本地文件，
     // 则将该 MIME 事件视为文件列表，避免文本/图片分支先清空文件去重基线。

@@ -1,128 +1,121 @@
+#include <QtCore/QCryptographicHash>
+#include <QtNetwork/QPasswordDigestor>
 #include <QtTest/QTest>
+
 #include "common/config/SecurityConstants.h"
-#include "common/network/Protocol.h"
+#include "common/crypto/AccessKey.h"
+#include "common/network/AccessProof.h"
 #include "server/clienthandler/AuthHandler.h"
 
 class TestAuthHandler : public QObject {
     Q_OBJECT
+    const QString code = QStringLiteral(" TestOnly42 ");
+    const QByteArray certificate = QByteArray(AccessProof::Bytes, 'a');
+
+    QByteArray derive(const AuthHandler& handler) const {
+        return AccessKey::derive(code, handler.salt());
+    }
 private slots:
-    // ── registerInvalidAttempt：畸形认证请求登记为一次失败 ──
-    void registerInvalidAttempt_incrementsCount() {
-        AuthHandler handler;
-        QCOMPARE(handler.failedAuthCount(), 0);
-        handler.registerInvalidAttempt();
-        QCOMPARE(handler.failedAuthCount(), 1);
-        handler.registerInvalidAttempt();
-        QCOMPARE(handler.failedAuthCount(), 2);
+    void interoperatesWithQt() {
+        const QByteArray salt(AccessProof::Bytes, 's');
+        const auto text = QStringLiteral(" Mixed-示例42 ");
+        const auto reference = QPasswordDigestor::deriveKeyPbkdf2(
+            QCryptographicHash::Sha256, text.toUtf8(), salt, AccessProof::Iterations, AccessProof::Bytes);
+        QCOMPARE(reference.size(), AccessProof::Bytes);
+        QCOMPARE(AccessKey::derive(text, salt), reference);
+        QVERIFY(AccessKey::derive({}, salt).isEmpty());
+        QVERIFY(AccessKey::derive(text, {}).isEmpty());
     }
 
-    void registerInvalidAttempt_triggersRateLimit() {
+    void unconfiguredOrBlankRefused() {
         AuthHandler handler;
-        QVERIFY(!handler.isRateLimited());   // 初始无失败，不受限
-        handler.registerInvalidAttempt();
-        // 刚登记失败即处于退避窗口内（elapsed≈0 < AuthBaseDelayMs=1000）
-        QVERIFY(handler.isRateLimited());
-    }
-
-    // ── 回归：认证配置三态语义（审查发现 1/2：认证绕过竞态）──
-    // 根因：旧实现以 m_expectedDigest.isEmpty() 同时表达「无密码模式」与
-    // 「PBKDF2 异步派生尚未注入」，后者被误判为无密码 → 直接 SUCCESS。
-
-    // 配置未就绪时，任何凭据都不得通过认证
-    void unconfigured_rejectsAnyCredentials() {
-        AuthHandler handler;
-        const int result = handler.authenticate(QStringLiteral("anyone"), QStringLiteral("deadbeef"));
-        QVERIFY2(result != static_cast<int>(AuthResult::SUCCESS),
-                 "未配置的 AuthHandler 不得返回 SUCCESS（空 digest 不等于无密码模式）");
-    }
-
-    // 配置未就绪时，空哈希同样不得通过
-    void unconfigured_rejectsEmptyHash() {
-        AuthHandler handler;
-        const int result = handler.authenticate(QStringLiteral("anyone"), QString());
-        QVERIFY2(result != static_cast<int>(AuthResult::SUCCESS),
-                 "未配置的 AuthHandler 不得对空哈希返回 SUCCESS");
-    }
-
-    // 无密码模式须经显式标记后才直通（不再依赖空 digest 推断）
-    void noPassword_succeedsAfterExplicitMark() {
-        AuthHandler handler;
-        handler.markNoPassword();
-        QVERIFY(handler.isConfigured());
-        QVERIFY(!handler.hasPassword());
-        QCOMPARE(handler.authenticate(QStringLiteral("anyone"), QString()),
-                 static_cast<int>(AuthResult::SUCCESS));
-    }
-
-    // 密码模式：三态改造不改变正常的用户名/摘要比对路径
-    void password_normalComparisonPath() {
-        AuthHandler handler;
-        handler.setExpectedUsername(QStringLiteral("admin"));
-        handler.setExpectedPasswordDigest(QByteArray::fromHex("0011223344"),
-                                          QByteArray::fromHex("deadbeef"));
-        QVERIFY(handler.isConfigured());
-        QVERIFY(handler.hasPassword());
-
-        // 正确用户名 + 正确摘要 → SUCCESS
-        QCOMPARE(handler.authenticate(QStringLiteral("admin"), QStringLiteral("deadbeef")),
-                 static_cast<int>(AuthResult::SUCCESS));
-        // 用户名不符 → 通用 INVALID_CREDENTIALS（失败统一化，无独立响应码）且计数
-        QCOMPARE(handler.authenticate(QStringLiteral("root"), QStringLiteral("deadbeef")),
-                 static_cast<int>(AuthResult::INVALID_CREDENTIALS));
-        QCOMPARE(handler.failedAuthCount(), 1);
-        // 摘要不符 → 同样通用 INVALID_CREDENTIALS 且计数
-        QCOMPARE(handler.authenticate(QStringLiteral("admin"), QStringLiteral("0000")),
-                 static_cast<int>(AuthResult::INVALID_CREDENTIALS));
-        QCOMPARE(handler.failedAuthCount(), 2);
-    }
-
-    // ── 连接内重试模型（2026-07-30 设计变更）：失败统一化 + 全失败计数 + 阶梯锁定 ──
-    // 任何可恢复失败对外表现一致（通用 INVALID_CREDENTIALS：消除用户名枚举 oracle），
-    // 且全部计入失败计数，使 MaxAuthFailures 阶梯锁定真正可达。
-
-    // 用户名错误、空哈希与密码错误：同码、同计数
-    void failure_unifiedCodeAndCounted() {
-        AuthHandler handler;
-        handler.setExpectedUsername(QStringLiteral("admin"));
-        handler.setExpectedPasswordDigest(QByteArray::fromHex("0011"), QByteArray::fromHex("deadbeef"));
-
-        // 用户名不符 → 通用码 + 计数（旧行为：INVALID_USERNAME 且不计数）
-        QCOMPARE(handler.authenticate(QStringLiteral("root"), QStringLiteral("deadbeef")),
-                 static_cast<int>(AuthResult::INVALID_CREDENTIALS));
-        QCOMPARE(handler.failedAuthCount(), 1);
-
-        // 空哈希 → 通用码 + 计数（旧行为：不计数，使限速恒不触发）
-        QCOMPARE(handler.authenticate(QStringLiteral("admin"), QString()),
-                 static_cast<int>(AuthResult::INVALID_CREDENTIALS));
-        QCOMPARE(handler.failedAuthCount(), 2);
-    }
-
-    // 混合失败累积到上限 → ACCESS_DENIED 终局锁定（MaxAuthFailures=5）
-    void failure_mixedLadderReachesLockout() {
-        AuthHandler handler;
-        handler.setExpectedUsername(QStringLiteral("admin"));
-        handler.setExpectedPasswordDigest(QByteArray::fromHex("0011"), QByteArray::fromHex("deadbeef"));
-
-        for (int i = 0; i < SecurityConstants::MaxAuthFailures; ++i) {
-            const int expected = (i < SecurityConstants::MaxAuthFailures - 1)
-                ? static_cast<int>(AuthResult::INVALID_CREDENTIALS)
-                : static_cast<int>(AuthResult::ACCESS_DENIED);
-            // 用户名与哈希皆错：第 1..4 次通用失败码，第 5 次锁定码
-            QCOMPARE(handler.authenticate(QStringLiteral("root"), QStringLiteral("0000")), expected);
+        QByteArray proof("old");
+        QCOMPARE(handler.authenticate({}, proof), AuthResult::ACCESS_DENIED);
+        QVERIFY(proof.isEmpty());
+        QVERIFY(!handler.configure(code, {}));
+        QVERIFY(!handler.configure(code, QByteArray(31, 'x')));
+        for (const auto& invalid : {QString{}, QStringLiteral("  \t"), QStringLiteral("foo\0bar"),
+                                    QString(257, 'a')}) {
+            QVERIFY(!handler.configure(invalid, certificate));
+            QVERIFY(!handler.isConfigured());
+            QCOMPARE(handler.authenticate(QStringLiteral("deadbeef"), proof), AuthResult::ACCESS_DENIED);
+            QVERIFY(proof.isEmpty());
         }
     }
 
-    // 退避曲线：单一实现（isRateLimited 与 worker 共用），指数预钳位消除 UB
-    void backoffDelayMs_curve() {
-        QCOMPARE(AuthHandler::backoffDelayMs(0), SecurityConstants::AuthBaseDelayMs);   // 1000
-        QCOMPARE(AuthHandler::backoffDelayMs(1), SecurityConstants::AuthBaseDelayMs);   // 1000
+    void proofsArePerConnectionAndSingleUse() {
+        AuthHandler first, second;
+        QVERIFY(first.configure(code, certificate));
+        QVERIFY(second.configure(code, certificate));
+        QCOMPARE(first.salt().size(), AccessProof::Bytes);
+        QVERIFY(first.salt() != second.salt());
+        const auto key = derive(first);
+        const auto request = QString::fromLatin1(AccessProof::client(key, certificate).toHex());
+        QByteArray proof;
+        QCOMPARE(first.authenticate(request, proof), AuthResult::SUCCESS);
+        QCOMPARE(proof, AccessProof::server(key, certificate));
+        QVERIFY(!first.isConfigured());
+        QCOMPARE(first.authenticate(request, proof), AuthResult::ACCESS_DENIED);
+        QVERIFY(proof.isEmpty());
+        QCOMPARE(second.authenticate(request, proof), AuthResult::INVALID_CREDENTIALS);
+        QVERIFY(proof.isEmpty());
+        QCOMPARE(second.failedAuthCount(), 1);
+        QVERIFY(second.isRateLimited());
+        QVERIFY(!second.configure(code, certificate));
+    }
+
+    void incorrectOrMalformedProof_data() {
+        QTest::addColumn<QString>("scenario");
+        for (const auto* invalid : {"empty", "other-certificate", "reflection", "raw-key", "extra-bytes"})
+            QTest::newRow(invalid) << QString::fromLatin1(invalid);
+    }
+    void incorrectOrMalformedProof() {
+        QFETCH(QString, scenario);
+        AuthHandler handler;
+        QVERIFY(handler.configure(code, certificate));
+        const auto key = derive(handler);
+        QByteArray message;
+        if (scenario == "reflection") message = AccessProof::server(key, certificate).toHex();
+        if (scenario == "other-certificate") message = AccessProof::client(key, QByteArray(32, 'b')).toHex();
+        if (scenario == "raw-key") message = key.toHex();
+        if (scenario == "extra-bytes") message = AccessProof::client(key, certificate).toHex() + "!!";
+        QByteArray proof;
+        QCOMPARE(handler.authenticate(QString::fromLatin1(message), proof), AuthResult::INVALID_CREDENTIALS);
+        QCOMPARE(handler.failedAuthCount(), 1);
+        QVERIFY(proof.isEmpty());
+        QVERIFY(handler.isRateLimited());
+    }
+
+    void reconnectDoesNotResetLimit() {
+        LoginThrottle throttle;
+        QByteArray proof;
+        for (int i = 1; i <= SecurityConstants::MaxAuthFailures; ++i) {
+            AuthHandler handler;
+            QVERIFY(handler.configure(code, certificate));
+            const auto expected = i == SecurityConstants::MaxAuthFailures
+                ? AuthResult::ACCESS_DENIED : AuthResult::INVALID_CREDENTIALS;
+            QCOMPARE(handler.authenticate({}, proof, &throttle), expected);
+            QVERIFY(proof.isEmpty());
+        }
+        AuthHandler valid;
+        QVERIFY(valid.configure(code, certificate));
+        const auto correct = QString::fromLatin1(AccessProof::client(derive(valid), certificate).toHex());
+        QCOMPARE(valid.authenticate(correct, proof, &throttle), AuthResult::ACCESS_DENIED);
+        QVERIFY(proof.isEmpty());
+        throttle.reset();
+        QVERIFY(throttle.allow(true));
+    }
+
+    void backoffDelay() {
+        QCOMPARE(AuthHandler::backoffDelayMs(0), SecurityConstants::AuthBaseDelayMs);
+        QCOMPARE(AuthHandler::backoffDelayMs(1), SecurityConstants::AuthBaseDelayMs);
         QCOMPARE(AuthHandler::backoffDelayMs(2), 2000);
         QCOMPARE(AuthHandler::backoffDelayMs(3), 4000);
         QCOMPARE(AuthHandler::backoffDelayMs(5), 16000);
-        QCOMPARE(AuthHandler::backoffDelayMs(6), SecurityConstants::AuthMaxDelayMs);    // 32000 → 封顶 30000
-        QCOMPARE(AuthHandler::backoffDelayMs(100), SecurityConstants::AuthMaxDelayMs);  // 大计数钳位无 UB
+        QCOMPARE(AuthHandler::backoffDelayMs(6), SecurityConstants::AuthMaxDelayMs);
+        QCOMPARE(AuthHandler::backoffDelayMs(100), SecurityConstants::AuthMaxDelayMs);
     }
 };
 
-QTEST_MAIN(TestAuthHandler)
+QTEST_GUILESS_MAIN(TestAuthHandler)
 #include "test_authhandler.moc"

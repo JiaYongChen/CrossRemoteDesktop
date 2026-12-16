@@ -2,11 +2,86 @@
 // 从 MainWindow.cpp 分离，保持文件聚焦于业务逻辑
 
 #include "MainWindow.h"
+#include "ui_MainWindow.h"
+
+#include <QtGui/QClipboard>
+#include <QtGui/QGuiApplication>
+#include <QtNetwork/QHostInfo>
+#include <QtNetwork/QNetworkInterface>
 
 #include <QtWidgets/QStatusBar>
 #include <QtWidgets/QSystemTrayIcon>
 
+#include "AccessCodeClipboard.h"
+#include "SettingsDialog.h"
+#include "common/clipboard/PrivateClipboard.h"
+#include "common/config/NetworkConstants.h"
+#include "common/config/RemoteAccessSettings.h"
+#include "common/config/SettingsManager.h"
 #include "common/theme/IconThemeProvider.h"
+
+void MainWindow::setupLocalAccess()
+{
+    new AccessCodeClipboard(ui->localAccessCodeEdit);
+    m_toggleLocalCode = ui->localAccessCodeEdit->addAction(
+        IconThemeProvider::icon("eye-off"), QLineEdit::TrailingPosition);
+    connect(m_toggleLocalCode, &QAction::triggered, this, [this] {
+        const bool reveal = ui->localAccessCodeEdit->echoMode() == QLineEdit::Password;
+        ui->localAccessCodeEdit->setEchoMode(reveal ? QLineEdit::Normal : QLineEdit::Password);
+        m_toggleLocalCode->setIcon(IconThemeProvider::icon(reveal ? "eye" : "eye-off"));
+    });
+    connect(ui->copyLocalAccessCodeBtn, &QPushButton::clicked, this, [this] {
+        PrivateClipboard::copy(ui->localAccessCodeEdit->text());
+    });
+    connect(ui->copyAddressBtn, &QPushButton::clicked, this, [this] {
+        QGuiApplication::clipboard()->setText(ui->localAddressComboBox->currentText());
+    });
+    connect(m_settingsDialog, &SettingsDialog::accessCodeChanged, this, &MainWindow::refreshLocalAccessCode);
+    connect(m_settingsDialog, &SettingsDialog::serverSettingsSaved, this, &MainWindow::refreshLocalAddresses);
+
+    ui->newCodeLabel->setVisible(m_settings->accessCodeGenerated());
+    if (m_settings->accessCodeGenerated() && m_trayIcon && m_settings->getBool("General/startWithSystem", false))
+        m_trayIcon->showMessage(windowTitle(), ui->newCodeLabel->text(), QSystemTrayIcon::Information);
+}
+
+void MainWindow::refreshLocalAccessCode()
+{
+    const auto code = RemoteAccessSettings::load(*m_settings);
+    ui->localAccessCodeEdit->setEchoMode(QLineEdit::Password);
+    ui->localAccessCodeEdit->setPlaceholderText(tr("无法读取，请在通信设置中重新设置"));
+    ui->localAccessCodeEdit->setText(code.value_or(QString{}));
+    ui->copyLocalAccessCodeBtn->setEnabled(code.has_value());
+    m_toggleLocalCode->setEnabled(code.has_value());
+    m_toggleLocalCode->setIcon(IconThemeProvider::icon("eye-off"));
+    if (!m_settings->accessCodeGenerated()) ui->newCodeLabel->hide();
+}
+
+void MainWindow::refreshLocalAddresses()
+{
+    const int port = m_localServicePort ? m_localServicePort
+        : m_settings->getInt("Server/listenPort", NetworkConstants::DefaultServerPort);
+    QStringList addresses, ipv6;
+    for (const auto& ip : QNetworkInterface::allAddresses()) {
+        if (ip.isLoopback() || ip.isLinkLocal() || ip.isNull()) continue;
+        if (ip.protocol() == QAbstractSocket::IPv4Protocol) addresses.append(ip.toString());
+        else if (ip.protocol() == QAbstractSocket::IPv6Protocol) ipv6.append(ip.toString());
+    }
+    addresses.append(ipv6);
+    const QString hostName = QHostInfo::localHostName();
+    if (!hostName.isEmpty()) addresses.append(hostName);
+    if (addresses.isEmpty()) addresses.append(QStringLiteral("127.0.0.1"));
+    addresses.removeDuplicates();
+
+    auto* combo = ui->localAddressComboBox;
+    const auto previous = combo->currentData();
+    combo->clear();
+    for (const auto& host : addresses) {
+        const auto format = host.contains(':') ? QStringLiteral("[%1]:%2") : QStringLiteral("%1:%2");
+        combo->addItem(format.arg(host).arg(port), host);
+    }
+    const int index = combo->findData(previous);
+    if (index >= 0) combo->setCurrentIndex(index);
+}
 
 // ============================================================
 // 创建 Actions（托盘菜单所需的全局 Action）
@@ -35,7 +110,7 @@ void MainWindow::createStatusBar()
     m_connectionStatusLabel = new QLabel(tr("连接：未连接"));
     m_connectionStatusLabel->setMinimumWidth(120);
     
-    m_serverStatusLabel = new QLabel(tr("服务器：已停止"));
+    m_serverStatusLabel = new QLabel();
     m_serverStatusLabel->setMinimumWidth(120);
     
     m_performanceLabel = new QLabel(tr("CPU: 0% | 内存: 0MB"));

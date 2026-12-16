@@ -1,10 +1,26 @@
 #include "PasswordCrypto.h"
 
+#include <cerrno>
+#include <memory>
+
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QStandardPaths>
+
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 #include <openssl/sha.h>
 
 #include "common/config/SecurityConstants.h"
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+#include <wincrypt.h>
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -20,7 +36,100 @@ const QByteArray& saltBytes() {
     return s;
 }
 
+#ifdef Q_OS_WIN
+QByteArray protect(bool encrypt, QByteArray input, QByteArray purpose) {
+    DATA_BLOB data{static_cast<DWORD>(input.size()), reinterpret_cast<BYTE*>(input.data())};
+    DATA_BLOB entropy{static_cast<DWORD>(purpose.size()), reinterpret_cast<BYTE*>(purpose.data())};
+    DATA_BLOB output{};
+    const BOOL ok = encrypt
+        ? CryptProtectData(&data, L"UltraDesktop", &entropy, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &output)
+        : CryptUnprotectData(&data, nullptr, &entropy, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &output);
+    if (encrypt) SecureZeroMemory(data.pbData, data.cbData);
+    if (!ok) return {};
+    const QByteArray bytes(reinterpret_cast<const char*>(output.pbData), output.cbData);
+    SecureZeroMemory(output.pbData, output.cbData);
+    LocalFree(output.pbData);
+    return bytes;
+}
+#else
+// 配置可随程序目录复制。密钥单独保存在本机用户数据目录，丢失、权限过宽或损坏时拒绝解密。
+QByteArray userKey(bool create) {
+    const auto base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    if (base.isEmpty()) return {};
+    const auto dir = base + QStringLiteral("/UltraDesktop");
+    if (create && !QDir().mkpath(dir)) return {};
+    const auto path = QFile::encodeName(dir + QStringLiteral("/access-key.bin"));
+    constexpr int keySize = 32;
+    int fd = ::open(path.constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0 && create && errno == ENOENT) {
+        QByteArray bytes(keySize, Qt::Uninitialized);
+        if (RAND_priv_bytes(reinterpret_cast<unsigned char*>(bytes.data()), keySize) != 1) return {};
+        fd = ::open(path.constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+        if (fd >= 0) {
+            const auto written = ::write(fd, bytes.constData(), keySize);
+            const bool ok = written == keySize && ::fsync(fd) == 0;
+            ::close(fd);
+            if (!ok) return {};
+            return bytes;
+        }
+        if (errno != EEXIST) return {};
+        fd = ::open(path.constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    }
+    if (fd < 0) return {};
+    struct stat st{};
+    QByteArray bytes(keySize, Qt::Uninitialized);
+    const bool ok = ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == ::geteuid()
+        && (st.st_mode & 0077) == 0 && st.st_size == keySize
+        && ::read(fd, bytes.data(), keySize) == keySize;
+    ::close(fd);
+    return ok ? bytes : QByteArray{};
+}
+
+QByteArray protect(bool encrypt, QByteArray input, const QByteArray& purpose) {
+    constexpr int nonceSize = 12, tagSize = 16;
+    if (!encrypt && input.size() <= nonceSize + tagSize) return {};
+    const auto key = userKey(encrypt);
+    if (key.isEmpty()) return {};
+    QByteArray nonce = encrypt ? QByteArray(nonceSize, Qt::Uninitialized) : input.left(nonceSize);
+    if (encrypt && RAND_bytes(reinterpret_cast<unsigned char*>(nonce.data()), nonceSize) != 1) return {};
+    QByteArray tag = encrypt ? QByteArray(tagSize, Qt::Uninitialized) : input.right(tagSize);
+    if (!encrypt) input = input.mid(nonceSize, input.size() - nonceSize - tagSize);
+    std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)> ctx(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
+    QByteArray output(input.size() + EVP_MAX_BLOCK_LENGTH, Qt::Uninitialized);
+    auto* bytes = reinterpret_cast<unsigned char*>(output.data());
+    int size = 0, tail = 0;
+    if (!ctx || EVP_CipherInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr,
+            reinterpret_cast<const unsigned char*>(key.constData()),
+            reinterpret_cast<const unsigned char*>(nonce.constData()), encrypt) != 1
+        || EVP_CipherUpdate(ctx.get(), nullptr, &size,
+            reinterpret_cast<const unsigned char*>(purpose.constData()), static_cast<int>(purpose.size())) != 1
+        || EVP_CipherUpdate(ctx.get(), bytes, &size,
+            reinterpret_cast<const unsigned char*>(input.constData()), static_cast<int>(input.size())) != 1
+        || (!encrypt && EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_TAG, tagSize, tag.data()) != 1)
+        || EVP_CipherFinal_ex(ctx.get(), bytes + size, &tail) != 1
+        || (encrypt && EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_GET_TAG, tagSize, tag.data()) != 1))
+        return {};
+    output.resize(size + tail);
+    return encrypt ? nonce + output + tag : output;
+}
+#endif
+
 } // anonymous namespace
+
+QString PasswordCrypto::seal(const QByteArray& purpose, const QString& plainText)
+{
+    if (purpose.isEmpty() || plainText.isEmpty() || !plainText.isValidUtf16()) return {};
+    return QString::fromLatin1(protect(true, plainText.toUtf8(), purpose).toBase64());
+}
+
+QString PasswordCrypto::unseal(const QByteArray& purpose, const QString& cipherText)
+{
+    if (purpose.isEmpty() || cipherText.isEmpty() || cipherText.size() > 16384) return {};
+    const auto raw = QByteArray::fromBase64(cipherText.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+    if (raw.isEmpty() || QString::fromLatin1(raw.toBase64()) != cipherText) return {};
+    const auto plain = protect(false, raw, purpose);
+    return plain.isValidUtf8() ? QString::fromUtf8(plain) : QString{};
+}
 
 QByteArray PasswordCrypto::deriveKey(const QString& username)
 {
@@ -98,9 +207,9 @@ QString PasswordCrypto::decrypt(const QString& username, const QString& cipherTe
     }
 
     const QByteArray key = deriveKey(username);
-    const QByteArray combined = QByteArray::fromBase64(cipherText.toLatin1());
+    const QByteArray combined = QByteArray::fromBase64(cipherText.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
 
-    if (combined.size() <= SecurityConstants::IvSize) {
+    if (combined.size() <= SecurityConstants::IvSize || QString::fromLatin1(combined.toBase64()) != cipherText) {
         return {};
     }
 
@@ -135,5 +244,5 @@ QString PasswordCrypto::decrypt(const QString& username, const QString& cipherTe
     }
 
     plainBytes.resize(outLen + finalLen);
-    return QString::fromUtf8(plainBytes);
+    return plainBytes.isValidUtf8() ? QString::fromUtf8(plainBytes) : QString{};
 }

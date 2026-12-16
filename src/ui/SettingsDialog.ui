@@ -338,56 +338,59 @@
              </item>
              <item>
               <widget class="QGroupBox" name="serverAuthGroup">
-               <property name="title">
-                <string>认证</string>
-               </property>
-               <layout class="QFormLayout" name="serverAuthFormLayout">
-                <property name="fieldGrowthPolicy">
-                 <enum>QFormLayout::ExpandingFieldsGrow</enum>
-                </property>
-                <property name="labelAlignment">
-                 <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
-                </property>
-                <item row="0" column="0">
-                 <widget class="QLabel" name="usernameLabel">
+               <property name="title"><string>本机识别码</string></property>
+               <layout class="QVBoxLayout" name="serverAuthLayout">
+                <property name="spacing"><number>8</number></property>
+                <item>
+                 <widget class="QLineEdit" name="accessCodeEdit">
+                  <property name="echoMode"><enum>QLineEdit::Password</enum></property>
+                  <property name="placeholderText"><string>输入自定义识别码，区分大小写</string></property>
+                  <property name="accessibleName"><string>本机识别码</string></property>
+                 </widget>
+                </item>
+                <item>
+                 <layout class="QHBoxLayout" name="accessCodeActions">
+                  <property name="spacing"><number>8</number></property>
+                  <item>
+                   <widget class="QPushButton" name="copyAccessCodeBtn">
+                    <property name="text"><string>复制</string></property>
+                    <property name="autoDefault"><bool>false</bool></property>
+                   </widget>
+                  </item>
+                  <item>
+                   <widget class="QPushButton" name="regenerateAccessCodeBtn">
+                    <property name="text"><string>重新生成</string></property>
+                    <property name="autoDefault"><bool>false</bool></property>
+                   </widget>
+                  </item>
+                  <item>
+                   <widget class="QPushButton" name="applyAccessCodeBtn">
+                    <property name="text"><string>应用</string></property>
+                    <property name="autoDefault"><bool>false</bool></property>
+                   </widget>
+                  </item>
+                 </layout>
+                </item>
+                <item>
+                 <widget class="QLabel" name="accessCodeHint">
+                  <property name="wordWrap"><bool>true</bool></property>
+                  <property name="text"><string>识别码不能为空。请仅向可信的人提供识别码，重新生成后原识别码失效。</string></property>
+                 </widget>
+                </item>
+                <item>
+                 <widget class="QLabel" name="authErrorLabel">
+                  <property name="wordWrap">
+                   <bool>true</bool>
+                  </property>
+                 </widget>
+                </item>
+                <item>
+                 <widget class="QPushButton" name="discardAuthChangesBtn">
                   <property name="text">
-                   <string>用户名:</string>
+                   <string>放弃识别码修改并关闭</string>
                   </property>
-                 </widget>
-                </item>
-                <item row="0" column="1">
-                 <widget class="QLineEdit" name="usernameEdit">
-                  <property name="minimumSize">
-                   <size><width>0</width><height>32</height></size>
-                  </property>
-                  <property name="maximumSize">
-                   <size><width>200</width><height>32</height></size>
-                  </property>
-                  <property name="placeholderText">
-                   <string>当为空时跳过认证</string>
-                  </property>
-                 </widget>
-                </item>
-                <item row="1" column="0">
-                 <widget class="QLabel" name="passwordLabel">
-                  <property name="text">
-                   <string>密码:</string>
-                  </property>
-                 </widget>
-                </item>
-                <item row="1" column="1">
-                 <widget class="QLineEdit" name="passwordEdit">
-                  <property name="minimumSize">
-                   <size><width>0</width><height>32</height></size>
-                  </property>
-                  <property name="maximumSize">
-                   <size><width>200</width><height>32</height></size>
-                  </property>
-                  <property name="echoMode">
-                   <enum>QLineEdit::Password</enum>
-                  </property>
-                  <property name="placeholderText">
-                   <string>当为空时跳过认证</string>
+                  <property name="autoDefault">
+                   <bool>false</bool>
                   </property>
                  </widget>
                 </item>
@@ -414,25 +417,6 @@
              <property name="spacing">
               <number>15</number>
              </property>
-             <item>
-              <widget class="QGroupBox" name="unattendedGroup">
-               <property name="title">
-                <string>无人值守访问</string>
-               </property>
-               <layout class="QVBoxLayout" name="unattendedLayout">
-                <item>
-                 <widget class="QCheckBox" name="unattendedCheckBox">
-                  <property name="text">
-                   <string>启用无人值守访问（默认开启）</string>
-                  </property>
-                  <property name="checked">
-                   <bool>true</bool>
-                  </property>
-                 </widget>
-                </item>
-               </layout>
-              </widget>
-             </item>
              <item>
               <widget class="QGroupBox" name="loggingGroup">
                <property name="title">

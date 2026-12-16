@@ -2,7 +2,15 @@
 
 本文件为 AI 编码代理（Codex、Claude Code 等）在本仓库中工作时提供指导。
 
-> 最后更新：2026-09-04
+> 最后更新：2026-12-16
+
+## 版本管理
+
+**应用 Major 升级必须事先取得用户针对该次升级的明确手动确认，未经确认不得自动递增。** 只有重大架构升级或重大不兼容变化才提出 Major 升级。本批应用版本保留 `5.0.0`。
+
+- 根目录 `CMakeLists.txt` 中的 `project(VERSION ...)` 是应用版本唯一来源。修复 Bug、性能优化和细节调整默认升 Patch。新增功能、界面、设置或命令行参数升 Minor。同一批未发布改动合并评估，只递增一次。
+- RDCP 版本按通信兼容性独立维护。修改协议相关文件不会自动触发应用 Major 升级。Windows 本地服务 IPC、安装和更新校验另行管理。
+- 具体规则见[应用与协议版本管理](.claude/memory/project_app_version_semver_rules.md)。
 
 ## 首次设置（新设备）
 
@@ -130,7 +138,7 @@ cmake/
 
 ## 架构
 
-本项目是基于 Qt 的远程桌面应用，客户端和服务端集成在单个可执行文件中。
+本项目是基于 Qt 的远程桌面应用。Windows 通过 `windows/unattended/` 下的系统服务接受远程连接，入口为 `Peer.h`。Linux 和 macOS 使用下述进程内服务端，由 `ClientHandlerWorker` 处理握手。所有平台的控制端通过 `ConnectionManager` 协商 RDCP。
 
 ### 依赖注入链（DI）
 
@@ -228,16 +236,11 @@ RemoteDesktopSession（组装 + 生命周期）
 
 ### 网络协议（RDCP）
 
-定义在 `src/common/network/Protocol.h`：
-- 魔数：`0x52444350`，24 字节头部（魔数 + 类型 + 长度 + 校验和 + 时间戳）；版本认证在握手载荷层以应用版本完全相等判定
-- 关键消息类型：HANDSHAKE, AUTHENTICATION, HEARTBEAT, SCREEN_DATA, MOUSE_EVENT, KEYBOARD_EVENT, CLIPBOARD_DATA
-- 默认端口：5921（见 `src/common/config/NetworkConstants.h`）
-- 校验和：CRC-32（非安全哈希，仅完整性校验）
-- **已移除协议**：AUDIO_DATA/...（音频未实现）、FILE_TRANSFER_*/...（文件传输未实现）
+`src/common/network/Protocol.h` 定义消息，`ProtocolImpl.cpp` 处理 24 字节帧头与 CRC-32，`MessageCodec.cpp` 负责载荷编解码。帧头魔数为 `0x52444350`，默认端口为 5921。
 
-序列化实现物理分离：
-- `ProtocolImpl.cpp`（120 行）— Protocol 静态函数 + CRC32 校验和
-- `MessageCodec.cpp`（~530 行）— 12 个消息结构体的 encode/decode 方法
+- `src/common/network/Rdcp.h` 定义 RDCP 版本和协商规则。`VERSION_EXCHANGE` 及响应在 TLS 内交换应用版本、协议版本、支持和必需的能力。当前使用 RDCP 4，最低安全应用版本为 `5.0.0`。
+- 应用 Minor 或 Patch 可以不同。双方必须通过协议、必要能力及安全校验，旧版或异常握手不得降级放行。身份认证与服务端核验仍然必需。
+- 可选能力取交集，仍受用户设置和授权限制。修改握手时同步检查控制端、进程内服务端和 Windows 无人值守端，覆盖跨版本互通与安全拒绝测试。详见 [RDCP 协议说明](docs/ARCHITECTURE.md#版本与兼容性)。
 
 ### 配置
 
@@ -339,8 +342,6 @@ qCWarning(lcServer) << error.logLabel();      // 推荐
 ## 已移除的功能
 
 - **音频协议**：AUDIO_DATA/AUDIO_FORMAT 枚举 + AudioData 结构体 + AudioSettings 配置（未实现）
-- **文件传输协议**：FILE_TRANSFER_* 枚举 + FileTransferStatus + FileTransferRequest/Response/FileData（未实现）
-- **FileTransferManager**：整类删除（仅处理客户端拖放 UI，无服务端处理）
 - **性能叠加层**：ClientRemoteWindow::drawPerformanceInfo()（m_showPerformanceInfo 恒为 false）
 - **ServerManager / ServerWorker**：整类删除，服务端编排逻辑由 `ServerService`（`src/server/service/`）接管，`TcpListener` + `CapturePipeline` + 会话管理统一封装
 - **ConfigBinding<T> 模板类** + 7 个 CONFIG_* 便利宏（零引用死代码）

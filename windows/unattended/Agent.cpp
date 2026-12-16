@@ -1,13 +1,17 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
+#include <QtCore/QElapsedTimer>
+#include <QtCore/QEvent>
 #include <QtCore/QThread>
-#include <QtCore/QTimer>
+#include <QtGui/QGuiApplication>
 
 #include <turbojpeg.h>
 
 #include "common/network/Protocol.h"
 #include "server/capture/windows/WindowsDesktopCapture.h"
 #include "server/simulator/InputSimulator.h"
+#include "AgentClipboard.h"
+#include "AgentPacket.h"
 #include "LocalProtocol.h"
 
 namespace {
@@ -58,7 +62,7 @@ void handleInput(InputSimulator& input, MessageType type, const QByteArray& payl
 int main(int argc, char** argv) {
     using namespace Unattended;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    QCoreApplication app(argc, argv);
+    QGuiApplication app(argc, argv);
     const auto channel = app.arguments().value(1).toStdWString();
     if (!channel.starts_with(LR"(\\.\pipe\UltraDesktop.Agent.)")) return 1;
     Handle pipe(CreateFileW(channel.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
@@ -69,18 +73,37 @@ int main(int argc, char** argv) {
     tjhandle compressor = tjInitCompress();
     if (!compressor) return 1;
 
-    while (userDesktop()) {
+    bool connected = true;
+    const auto send = [&](quint64 subscription, const QByteArray& packet) {
+        if (!connected || !userDesktop()) { connected = false; return; }
+        auto bytes = AgentPacket::wrap(subscription, packet);
+        connected = transfer(pipe.value, true, bytes.data(), static_cast<DWORD>(bytes.size()), 1500);
+    };
+    AgentClipboard clipboard(send);
+    QElapsedTimer timeouts;
+    timeouts.start();
+    while (connected && userDesktop()) {
+        app.processEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        if (timeouts.hasExpired(2000)) {
+            clipboard.checkTimeouts();
+            timeouts.restart();
+        }
         DWORD incoming{};
         if (!PeekNamedPipe(pipe.value, nullptr, 0, nullptr, &incoming, nullptr)) break;
-        while (incoming >= 4) {
-            DWORD length{};
-            if (!transfer(pipe.value, false, &length, sizeof(length), 500) || length > 8192) return 1;
+        for (int i = 0; i < 64 && connected && incoming >= AgentPacket::PrefixSize; ++i) {
+            char prefix[AgentPacket::PrefixSize]{};
+            quint32 length{};
+            quint64 subscription{};
+            if (!transfer(pipe.value, false, prefix, sizeof(prefix), 500)
+                || !AgentPacket::readPrefix(prefix, length, subscription, AgentPacket::MaxInputSize)) return 1;
             QByteArray packet(length, Qt::Uninitialized);
-            if (!transfer(pipe.value, false, packet.data(), length, 500)) return 1;
+            if (!transfer(pipe.value, false, packet.data(), length, 1500)) return 1;
             MessageHeader header;
             QByteArray payload;
-            if (Protocol::parseMessage(packet, header, payload) == packet.size())
-                handleInput(input, header.type, payload);
+            if (Protocol::parseMessage(packet, header, payload) != packet.size() || !userDesktop()) return 1;
+            if (subscription) clipboard.receive(subscription, header.type, payload);
+            else handleInput(input, header.type, payload);
             if (!PeekNamedPipe(pipe.value, nullptr, 0, nullptr, &incoming, nullptr)) return 1;
         }
         const auto image = WindowsDesktopCapture::capturePrimaryScreen();
@@ -101,10 +124,7 @@ int main(int argc, char** argv) {
         data.imageData = QByteArray(reinterpret_cast<char*>(jpeg), size);
         data.captureTimestamp = QDateTime::currentMSecsSinceEpoch();
         tjFree(jpeg);
-        auto frame = Protocol::createMessage(MessageType::SCREEN_DATA, data);
-        DWORD length = static_cast<DWORD>(frame.size());
-        if (!userDesktop() || !transfer(pipe.value, true, &length, sizeof(length), 1500)
-            || !transfer(pipe.value, true, frame.data(), length, 1500)) break;
+        send(0, Protocol::createMessage(MessageType::SCREEN_DATA, data));
         QThread::msleep(50);
     }
     tjDestroy(compressor);

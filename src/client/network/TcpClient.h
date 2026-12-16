@@ -43,11 +43,13 @@ public:
 
     // 连接状态
     bool isConnected() const;
-    [[nodiscard]] bool isPaired() const { return m_pairPin.size() == 32; }
 
     /// 获取对端证书（TLS 握手完成后有效；未加密或握手失败返回 null）
     QSslCertificate peerCertificate() const;
 #ifdef Q_OS_WIN
+    // 仅用于经验证的本机服务管道提供的证书。
+    void connectToLocalHost(const QString& host, quint16 port, const QSslCertificate& certificate);
+    [[nodiscard]] quint16 localPort() const { return m_socket->localPort(); }
     [[nodiscard]] QByteArray deviceDigest() const;
     [[nodiscard]] bool pinPeer(const QString& host, quint16 port, const QByteArray& digest);
 #endif
@@ -74,20 +76,16 @@ private:
     void processMessage(const MessageHeader& header, const QByteArray& payload);
     void handleHeartbeat();
 
-public:
-    /// 暂停心跳超时检查（信任挂起等验证过程不需要服务端心跳保活）
-    void pauseHeartbeat();
-    /// 恢复心跳超时检查并重置基线时间
-    void resumeHeartbeat();
-
-private:
     void checkHeartbeat();
     void configureSsl();
 
     // 网络
     QSslSocket* m_socket;
     QByteArray m_receiveBuffer;
-    QByteArray m_pairPin;
+    QByteArray m_serverPin;
+#ifdef Q_OS_WIN
+    QSslCertificate m_localPeer;
+#endif
     std::optional<QSslCertificate> m_savedCert;   ///< 受信服务端证书（注入后以 VerifyPeer 验证）
 
     // 连接状态（原子变量，跨线程安全读取）

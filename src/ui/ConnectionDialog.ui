@@ -53,10 +53,19 @@
          <layout class="QFormLayout" name="authFormLayout">
           <property name="fieldGrowthPolicy"><enum>QFormLayout::ExpandingFieldsGrow</enum></property>
           <property name="labelAlignment"><set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set></property>
-          <item row="0" column="0"><widget class="QLabel" name="usernameLabel"><property name="text"><string>用户名:</string></property></widget></item>
-          <item row="0" column="1"><widget class="QLineEdit" name="usernameLineEdit"><property name="minimumSize"><size><width>0</width><height>32</height></size></property><property name="maximumSize"><size><width>200</width><height>32</height></size></property><property name="placeholderText"><string>输入用户名（可选）</string></property></widget></item>
-          <item row="1" column="0"><widget class="QLabel" name="passwordLabel"><property name="text"><string>密码:</string></property></widget></item>
-          <item row="1" column="1"><widget class="QLineEdit" name="passwordLineEdit"><property name="minimumSize"><size><width>0</width><height>32</height></size></property><property name="maximumSize"><size><width>200</width><height>32</height></size></property><property name="echoMode"><enum>QLineEdit::Password</enum></property><property name="placeholderText"><string>输入密码（可选）</string></property></widget></item>
+          <item row="0" column="0"><widget class="QLabel" name="accessCodeLabel"><property name="text"><string>识别码:</string></property></widget></item>
+          <item row="0" column="1">
+           <widget class="QLineEdit" name="accessCodeLineEdit">
+            <property name="minimumSize"><size><width>0</width><height>32</height></size></property>
+            <property name="echoMode"><enum>QLineEdit::Password</enum></property>
+            <property name="placeholderText"><string>输入对方的识别码，区分大小写</string></property>
+           </widget>
+          </item>
+          <item row="1" column="1">
+           <widget class="QCheckBox" name="rememberAccessCodeCheckBox">
+            <property name="text"><string>记住此设备的识别码</string></property>
+           </widget>
+          </item>
          </layout>
         </widget>
        </item>

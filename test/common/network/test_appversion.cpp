@@ -1,15 +1,11 @@
-#include <QtCore/QCoreApplication>
 #include <QtTest/QTest>
 
 #include "common/network/AppVersion.h"
+#include "common/network/Protocol.h"
 
 class TestAppVersion : public QObject {
     Q_OBJECT
 private slots:
-    void initTestCase() {
-        QCoreApplication::setApplicationVersion(QStringLiteral("1.0.0"));
-    }
-
     // ── parse：合法输入 ──
     void parse_validThreeSegments() {
         const std::optional<AppVersion> v = AppVersion::parse(QStringLiteral("1.2.3"));
@@ -59,7 +55,7 @@ private slots:
         QVERIFY(!AppVersion::parse(text).has_value());
     }
 
-    // ── 相等比较（完全相等规则）──
+    // ── 版本值比较 ──
     void equality_identicalVersionsAreEqual() {
         QCOMPARE(*AppVersion::parse(QStringLiteral("1.2.3")),
                  *AppVersion::parse(QStringLiteral("1.2.3")));
@@ -72,19 +68,50 @@ private slots:
         QVERIFY(base != *AppVersion::parse(QStringLiteral("2.2.3")));   // major 不同
     }
 
-    // ── appVersionMatches：与本机 ProtocolConstants::AppVersion 完全相等 ──
-    void matches_localVersionStringIsTrue() {
-        QVERIFY(appVersionMatches(QCoreApplication::applicationVersion()));
+    void compatibleBuildsNegotiateIntersection() {
+        const auto app = QStringLiteral("5.0.0");
+        quint32 common = 0;
+        auto offer = Rdcp::serverOffer();
+        offer.supported |= 1u << 31; // 后续版本的未知可选能力可以忽略
+        offer.supported &= ~Rdcp::Clipboard;
+        for (const auto& peer : {QStringLiteral("5.0.1"), QStringLiteral("5.10.0")}) {
+            QCOMPARE(Rdcp::negotiate(peer, offer, app, {}, common), Rdcp::Status::Ok);
+            QCOMPARE(common, Rdcp::Required | Rdcp::EncodePrefs);
+            QVERIFY(Rdcp::allows(common, MessageType::ENCODE_PREFS));
+            QVERIFY(!Rdcp::allows(common, MessageType::CLIPBOARD_DATA));
+            QVERIFY(!Rdcp::allows(common, MessageType::FILE_TRANSFER_INIT));
+            QVERIFY(!Rdcp::allows(common, MessageType::LOGIN_ENVELOPE));
+            QCOMPARE(Rdcp::negotiate(app, {}, peer, offer, common), Rdcp::Status::Ok);
+            QCOMPARE(common, Rdcp::Required | Rdcp::EncodePrefs);
+        }
     }
 
-    void matches_differentVersionIsFalse() {
-        // 在本机版本后追加字符构造必然不匹配的串（不硬编码版本号）
-        QVERIFY(!appVersionMatches(QCoreApplication::applicationVersion() + QStringLiteral("-x")));
-    }
-
-    void matches_malformedPeerVersionIsFalse() {
-        QVERIFY(!appVersionMatches(QStringLiteral("1.0")));
-        QVERIFY(!appVersionMatches(QString()));
+    void refusesDowngrade() {
+        const auto app = QStringLiteral("5.0.0");
+        const auto base = Rdcp::serverOffer();
+        quint32 common = 0xffffffffu;
+        for (const auto& text : {QStringLiteral("5.0"), QStringLiteral("5.0.0-beta"), QString{}}) {
+            QCOMPARE(Rdcp::negotiate(text, base, app, {}, common), Rdcp::Status::Malformed);
+            QCOMPARE(common, 0u);
+            QCOMPARE(Rdcp::negotiate(app, base, text, {}, common), Rdcp::Status::Malformed);
+        }
+        QCOMPARE(Rdcp::negotiate("4.99.9", base, app, {}, common), Rdcp::Status::UnsafeVersion);
+        QCOMPARE(Rdcp::negotiate(app, base, "4.9.9", {}, common), Rdcp::Status::UnsafeVersion);
+        auto offer = base;
+        --offer.version;
+        QCOMPARE(Rdcp::negotiate(app, offer, app, {}, common), Rdcp::Status::Incompatible);
+        offer = base;
+        offer.required &= ~Rdcp::MutualProof;
+        QCOMPARE(Rdcp::negotiate(app, offer, app, {}, common), Rdcp::Status::MissingCapability);
+        offer = base;
+        offer.supported &= ~Rdcp::AccessIntent;
+        QCOMPARE(Rdcp::negotiate(app, offer, app, {}, common), Rdcp::Status::MissingCapability);
+        offer = base;
+        offer.supported |= 1u << 31;
+        offer.required |= 1u << 31;
+        QCOMPARE(Rdcp::negotiate(app, offer, app, {}, common), Rdcp::Status::MissingCapability);
+        QCOMPARE(Rdcp::negotiate(app, {}, app, offer, common), Rdcp::Status::MissingCapability);
+        QCOMPARE(common, 0u);
     }
 };
 

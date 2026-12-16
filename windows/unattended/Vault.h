@@ -4,22 +4,46 @@
 
 namespace Unattended {
 
-// 仅保存 UltraDesktop 的通信配置和授权设备。Windows 登录凭据不属于持久化格式。
+// Access2 注册表值继续使用服务账户 DPAPI 保护，记录仅包含识别码和桌面范围。
 struct AccessSettings {
-    DWORD version = ProtocolVersion;
+    static constexpr DWORD Version = 3;
+    DWORD version = Version;
     Mode mode{};
+    DWORD port{};
+    Secret appSecret;
+    // 已解锁桌面的授权绑定 Windows 用户，不绑定控制端。
+    BYTE desktopGrant[32]{};
+    DWORD viewOnly{};
+};
+
+// 旧版格式仅供读取，设备指纹不参与新协议的认证，也不写回新记录。
+struct LegacyAccessSettings {
+    DWORD version = 2;
+    DWORD mode{};
     DWORD port{};
     wchar_t appUser[129]{};
     Secret appSecret;
     BYTE device[32]{};
-    // 仅限制已解锁桌面的共享范围。登录目标由每次连接提供。
     BYTE desktopGrant[32]{};
-    bool viewOnly = false;
+    BYTE viewOnly{};
+};
+static_assert(sizeof(LegacyAccessSettings) == 852);
+
+// 服务可能先于 Windows 用户启动。只在内存中保留用于还原原用户授权的摘要。
+struct LegacyDesktopGrant {
+    bool pending = false;
+    BYTE device[32]{};
+    BYTE desktopGrant[32]{};
+    [[nodiscard]] bool permits(const std::wstring& sid, bool verifiedFrontend = false) const;
 };
 
+[[nodiscard]] bool migrateAccess(const LegacyAccessSettings& legacy, AccessSettings& next,
+                                 LegacyDesktopGrant* grant = nullptr);
+[[nodiscard]] DWORD compareAccess(const AccessSettings& current, const Request& request);
+[[nodiscard]] DWORD prepareAccess(const AccessSettings& current, const Request& request, AccessSettings& next);
 [[nodiscard]] DWORD saveSettings(const AccessSettings& settings);
-[[nodiscard]] DWORD readSettings(AccessSettings& settings);
+[[nodiscard]] DWORD readSettings(AccessSettings& settings, LegacyDesktopGrant& grant);
 [[nodiscard]] bool validSettings(const AccessSettings& settings);
-[[nodiscard]] std::wstring localSid(const wchar_t* account);
+[[nodiscard]] std::wstring localSid(const wchar_t* account, DWORD* error = nullptr);
 
 }

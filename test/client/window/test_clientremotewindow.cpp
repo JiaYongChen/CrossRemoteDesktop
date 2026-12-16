@@ -1,7 +1,14 @@
+#include <QtWidgets/QCheckBox>
+#include <QtWidgets/QLineEdit>
+#include <QtWidgets/QPushButton>
 #include <QtCore/QCoreApplication>
+#include <QtCore/QPointer>
+#include <QtCore/QTemporaryDir>
 #include <QtTest/QtTest>
 #include <QtWidgets/QApplication>
+#include <QtWidgets/QDialog>
 #include <QtWidgets/QLabel>
+#include <QtWidgets/QMessageBox>
 #include <QtWidgets/QWidget>
 #include <QtGui/QPainter>
 #include <QtGui/QPixmap>
@@ -10,8 +17,21 @@
 #include "client/window/ConnectionLifecycle.h"
 #include "client/session/ProtocolSession.h"
 #include "client/session/DecodePipeline.h"
+#include "client/session/RemoteDesktopSession.h"
 #include "client/network/ConnectionManager.h"
+#include "common/config/SettingsManager.h"
 #include "common/error/RdError.h"
+
+namespace {
+ClientRemoteWindow* sessionWindow() {
+    for (auto* widget : QApplication::topLevelWidgets()) {
+        auto* window = qobject_cast<ClientRemoteWindow*>(widget);
+        if (window && !window->isClosing()) return window;
+    }
+    return nullptr;
+}
+} // namespace
+
 /**
  * @brief ClientRemoteWindow 组件的单元测试
  *
@@ -31,6 +51,9 @@ private slots:
 
     void testDefaultWindowSize();
     void testWindowTitleUpdate();
+    void testConnectionErrorReportedOnce();
+    void testDedicatedDialog_data();
+    void testDedicatedDialog();
     void testRestrictedDesktopState() {
         m_window->restrictToViewing();
         m_window->setInputEnabled(true);
@@ -180,6 +203,97 @@ void TestClientRemoteWindow::testWindowTitleUpdate()
         RdError(ErrorCode::NetworkConnectionFailed, QStringLiteral("test"), QStringLiteral("test")));
     title = m_window->windowTitle();
     QVERIFY(!title.isEmpty());
+}
+
+// 使用真实会话的信号连接，不建立网络连接，也不接触用户配置和凭据。
+void TestClientRemoteWindow::testConnectionErrorReportedOnce()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    SettingsManager settings(dir.filePath("client.json"));
+    ConnectionParams params;
+    params.host = QStringLiteral("127.0.0.1");
+    params.port = 15921;
+    RemoteDesktopSession session(params, QStringLiteral("tls-test"), settings);
+    auto* manager = session.findChild<ConnectionManager*>();
+    QPointer<ClientRemoteWindow> window = sessionWindow();
+    QVERIFY(manager && window);
+    QSignalSpy errors(&session, &RemoteDesktopSession::errorOccurred);
+    QSignalSpy finished(&session, &RemoteDesktopSession::finished);
+    const RdError error(ErrorCode::NetworkTlsError, QStringLiteral("证书不匹配"), QStringLiteral("TcpClient"));
+    emit manager->connecting();
+    emit manager->errorOccurred(error);
+    emit manager->disconnected();
+    QCOMPARE(errors.count(), 1);
+    QCOMPARE(errors.first().first().value<RdError>().message, error.message);
+    QTRY_VERIFY(!window || window->findChild<QMessageBox*>());
+    QVERIFY(window);
+    QCOMPARE(window->findChildren<QMessageBox*>().size(), 1);
+    auto* box = window->findChild<QMessageBox*>();
+    QVERIFY(box->text().contains(QStringLiteral("127.0.0.1:15921")));
+    QVERIFY(box->informativeText().contains(error.message));
+    box->accept();
+    QCOMPARE(finished.count(), 1);
+    emit manager->errorOccurred(error);
+    QCOMPARE(errors.count(), 1);
+}
+
+void TestClientRemoteWindow::testDedicatedDialog_data()
+{
+    QTest::addColumn<QString>("expectedTitle");
+    QTest::newRow("invalid credentials") << QStringLiteral("认证失败");
+    QTest::newRow("access denied") << QStringLiteral("登录已锁定");
+    QTest::newRow("version mismatch") << QStringLiteral("版本不兼容");
+}
+
+void TestClientRemoteWindow::testDedicatedDialog()
+{
+    QFETCH(QString, expectedTitle);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    SettingsManager settings(dir.filePath("client.json"));
+    ConnectionParams params;
+    params.host = QStringLiteral("127.0.0.1");
+    RemoteDesktopSession session(params, QStringLiteral("dialog-test"), settings);
+    auto* manager = session.findChild<ConnectionManager*>();
+    QPointer<ClientRemoteWindow> window = sessionWindow();
+    QVERIFY(manager && window);
+    QSignalSpy finished(&session, &RemoteDesktopSession::finished);
+    emit manager->connecting();
+    emit manager->connected();
+    if (expectedTitle == QStringLiteral("版本不兼容")) {
+        emit manager->versionMismatched(QStringLiteral("2.0.0"), QStringLiteral("1.0.0"));
+    } else {
+        const auto result = expectedTitle == QStringLiteral("登录已锁定")
+            ? AuthResult::ACCESS_DENIED : AuthResult::INVALID_CREDENTIALS;
+        emit manager->authenticationFailed(result, QStringLiteral("认证未通过"));
+    }
+    emit manager->disconnected();
+    QTest::qWait(200); // 超过通用断连弹窗的延时，专用对话框仍应保持唯一。
+    QCOMPARE(finished.count(), 0);
+    QVERIFY(window);
+    const auto dialogs = window->findChildren<QDialog*>();
+    QCOMPARE(dialogs.size(), 1);
+    QCOMPARE(dialogs.front()->windowTitle(), expectedTitle);
+    if (expectedTitle == QStringLiteral("认证失败")) {
+        auto* dialog = dialogs.front();
+        QCOMPARE(dialog->findChildren<QLineEdit*>().size(), 1);
+        auto* code = dialog->findChild<QLineEdit*>("accessCodeEdit");
+        QVERIFY(code);
+        QCOMPARE(code->echoMode(), QLineEdit::Password);
+        QVERIFY(code->text().isEmpty());
+        QVERIFY(dialog->findChild<QCheckBox*>());
+        auto* retry = dialog->findChild<QPushButton*>();
+        QVERIFY(retry);
+        QCOMPARE(retry->text(), QStringLiteral("重试"));
+        QVERIFY(!retry->isEnabled());
+        code->setText("  ");
+        QVERIFY(!retry->isEnabled());
+        code->setText("ValidCode");
+        QVERIFY(retry->isEnabled());
+    }
+    dialogs.front()->reject();
+    QCOMPARE(finished.count(), 1);
 }
 
 QTEST_MAIN(TestClientRemoteWindow)

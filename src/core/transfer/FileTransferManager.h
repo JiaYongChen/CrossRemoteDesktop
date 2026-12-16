@@ -78,10 +78,10 @@ public:
      */
     void cancelTransfer(int fileIndex);
 
-    /**
-     * @brief 取消全部进行中的传输
-     */
     bool hasTransfer(int fileIndex) const { return m_transfers.contains(fileIndex); }
+    /// 仅在收到下一份文件清单时释放已收齐的索引，保留活跃的收发窗口。
+    void releaseCompletedDownloads();
+    /// 取消全部进行中的传输
     void cancelAllTransfers();
 
     /**

@@ -14,4 +14,4 @@ metadata:
 
 **Why（当年暂缓的理由已不成立）**：原顾虑是"salt 进握手响应会迫使响应等待预派生"。改为惰性派生后，未握手的连接（端口扫描等）零派生成本，缓解按连接预派生 ~1.7s 的 CPU 放大（审查发现 3 的一部分）；客户端少一轮消息往返。总耗时不变但结构与命名更简。
 
-**How to apply**：协议版本为 3（ProtocolConstants::ProtocolVersion），客户端与服务端同仓库发布、无旧端兼容包袱；后续认证改动基于此结构。相关：[[auth-retry-model]]。
+**适用范围**　以上仅记录历史帧头协议 v3。当前 RDCP 4 通过 `VERSION_EXCHANGE` 和 `VERSION_EXCHANGE_RESPONSE` 协商。空盐值不能授权远程免密访问。后续改动见[应用与协议版本规则](project_app_version_semver_rules.md)和[当前协议说明](../../docs/ARCHITECTURE.md)。

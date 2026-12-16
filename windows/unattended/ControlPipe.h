@@ -31,11 +31,20 @@ public:
         }
         if (replied || bytes != sizeof(Request)) return;
         Request request;
-        Reply reply;
-        if (transfer(pipe.handle.value, false, &request, sizeof(request), 200)
-            && request.version == ProtocolVersion) callback(pipe.handle.value, request, reply);
+        const bool valid = transfer(pipe.handle.value, false, &request, sizeof(request), 200)
+            && request.version == ProtocolVersion;
         replied = true;
-        transfer(pipe.handle.value, true, &reply, sizeof(reply), 200);
+        const auto respond = [&](auto& reply) {
+            if (valid) callback(pipe.handle.value, request, reply);
+            transfer(pipe.handle.value, true, &reply, sizeof(reply), 200);
+        };
+        if (valid && request.command == Command::LocalCertificate) {
+            CertificateReply reply;
+            respond(reply);
+        } else {
+            Reply reply;
+            respond(reply);
+        }
     }
 };
 }

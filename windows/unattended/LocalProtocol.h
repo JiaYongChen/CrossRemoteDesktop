@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cwchar>
 #include <string>
+#include <type_traits>
 
 namespace Unattended {
 inline constexpr wchar_t ServiceName[] = L"UltraDesktopService";
@@ -21,8 +22,28 @@ inline constexpr wchar_t Channel[] = LR"(\\.\pipe\UltraDesktop.Logon.v2)";
 inline constexpr wchar_t Registry[] = LR"(SOFTWARE\UltraDesktop\Unattended)";
 inline constexpr wchar_t ProviderGuid[] = L"{E2B0B0F2-B052-47F9-B038-F46FB063A1B9}";
 inline constexpr DWORD ProtocolVersion = 2;
-enum class Command : DWORD { Configure = 1, Poll, Approve, Deny, Query, Redeem, Failed, Succeeded };
-enum class Mode : DWORD { None, Passwordless, Password };
+// 保持既有管道编号。废弃的配置和设备审批指令不再接受。
+enum class Command : DWORD {
+    Poll = 2, Query = 5, Redeem, Failed, Succeeded, LocalSession, LocalCertificate,
+    SyncAccess = 11, Health = 13, Attach, InvalidCredentials, AccountLocked, AccountDisabled
+};
+enum class Mode : DWORD { None, AccessCode = 3, Pending };
+
+// ReportResult 的主状态可能只是通用登录失败，优先使用 Windows 给出的具体子状态。
+// 非凭据错误（包括系统错误、超时及策略限制）禁止触发重新提交。
+[[nodiscard]] inline Command loginFailure(DWORD status, DWORD substatus) {
+    constexpr DWORD Locked = 0xc0000234;
+    constexpr DWORD Disabled = 0xc0000072;
+    constexpr DWORD NoSuchUser = 0xc0000064;
+    constexpr DWORD WrongPassword = 0xc000006a;
+    constexpr DWORD LogonFailure = 0xc000006d;
+    if (status == Locked || substatus == Locked) return Command::AccountLocked;
+    if (status == Disabled || substatus == Disabled) return Command::AccountDisabled;
+    const auto specific = substatus ? substatus : status;
+    if (specific == WrongPassword || specific == NoSuchUser || specific == LogonFailure)
+        return Command::InvalidCredentials;
+    return Command::Failed;
+}
 
 struct Secret {
     wchar_t password[257]{};
@@ -32,9 +53,11 @@ struct Secret {
 struct Request {
     DWORD version = ProtocolVersion;
     Command command{};
+    // LocalSession 用 nonce 传客户端 TCP 端口。SyncAccess 的 nonce=1 只允许首次初始化。
+    // device 为本次 TLS 客户端证书摘要。
     std::uint64_t nonce{};
     Mode mode{};
-    wchar_t appUser[129]{};
+    wchar_t reserved[129]{};
     Secret appSecret;
     DWORD port{};
     BYTE device[32]{};
@@ -42,12 +65,20 @@ struct Request {
 
 struct Reply {
     DWORD error = ERROR_ACCESS_DENIED;
+    // 前端同步只返回监听端口和服务端指纹。登录组件另用 nonce 绑定一次请求。
     std::uint64_t nonce{};
     wchar_t sid[192]{};
     wchar_t account[257]{};
     Secret secret;
     BYTE device[32]{};
     BYTE server[32]{};
+};
+
+// 仅 LocalCertificate 使用。保留其他指令的线格式和早期登录组件的固定缓冲区。
+struct CertificateReply {
+    DWORD error = ERROR_ACCESS_DENIED;
+    DWORD size{};
+    BYTE der[8192]{};
 };
 
 struct Handle {
@@ -99,7 +130,11 @@ inline bool transfer(HANDLE h, bool write, void* buffer, DWORD size, DWORD timeo
     return actual == size;
 }
 
-inline bool exchange(Request& request, Reply& reply, DWORD timeout = 500) {
+template<typename Response>
+inline bool exchange(Request& request, Response& reply, DWORD timeout = 500) {
+    static_assert(std::is_same_v<Response, Reply> || std::is_same_v<Response, CertificateReply>);
+    if ((request.command == Command::LocalCertificate) != std::is_same_v<Response, CertificateReply>)
+        return false;
     auto connect = [] {
         return CreateFileW(Channel, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
             FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);

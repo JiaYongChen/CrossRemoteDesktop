@@ -8,10 +8,10 @@
 |------|:-------:|:-----:|:-----:|
 | **构建基线** | ✅ x64 缓存完整 | ✅ x64 已验证 | ⛔ 第三方缓存不完整 |
 | **屏幕捕获** |  |  |  |
-| DXGI Desktop Duplication | ✅ | — | — |
+| DXGI Desktop Duplication | 仅保留共用实现及测试 | — | — |
 | PipeWire | — | 🚫 当前禁用 | — |
 | ScreenCaptureKit (`AvFoundationCapture`) | — | — | ⚠️ 已接入，待验证 |
-| Windows 会话 GDI | ✅ DXGI 回退；RDP 默认使用 | — | — |
+| Windows 会话 GDI | ✅ 本地控制台用户桌面 | — | — |
 | Qt QScreen (`QScreen::grabWindow`) | — | ✅ 当前基线 | ⚠️ 已接入回退，待验证 |
 | **JPEG 解码** |  |  |  |
 | NVIDIA NVJPEG (CUDA) | ✅ | — | — |
@@ -22,13 +22,21 @@
 | 键盘 | ✅ SendInput | ✅ X11/XTest | ⚠️ CGEvent 源码存在，未整体验证 |
 | 鼠标 | ✅ SendInput | ✅ X11/XTest | ⚠️ CGEvent 源码存在，未整体验证 |
 | **其他** |  |  |  |
+| 被控端运行方式 | 无人值守系统服务 | 主程序内服务 | 主程序内服务，待验证 |
+| 识别码加密保存 | 当前用户 DPAPI | AES-256-GCM，用户私有密钥文件 | 同 Linux，待验证 |
+| Windows 本地账户登录 | Windows 控制端按需发起 | — | — |
 | 开机自启 | 注册表 | autostart .desktop | LaunchAgent plist |
 | TLS 证书生成 | ✅ | ✅ | ✅ |
 
-## 回退路径
+## 运行方式与回退路径
+
+所有平台使用同一套 [RDCP 协商规则](ARCHITECTURE.md#版本与兼容性)。应用小版本和修订版本可以不同。当前双方需支持 RDCP 4、具备必要能力并达到最低安全版本 5.0.0。旧版 4.x 应用需先升级。
+
+普通网络连接使用 TLS 和被控端识别码进行认证，首次验证后记录服务端身份。各控制端可分别记住同一被控端的识别码，无需逐台配对。Linux 和 macOS 仍使用进程内服务，不安装 Windows 服务或登录组件。
 
 ### Windows
-- 捕获：DXGI 初始化失败时回退当前进程所在 Windows 会话的 GDI；检测到 RDP 时直接使用 GDI，运行中切入 RDP 也会切换。服务端必须运行在要共享的登录会话内。
+- Debug 和 Release 主程序启动时均检查、安装、更新或启动系统服务。服务独占监听端口。若取消 UAC 授权或服务不可用，主程序仍能连接其他电脑，不会自行监听。
+- 服务在已授权的本地控制台用户会话中启动 Agent，通过 GDI 捕获桌面并处理输入、剪贴板及文件传输。锁屏或 RDP 会话冲突时停止共享。Windows 本地账户登录独立于应用认证。仅在本机环回连接通过身份核验且桌面已解锁时免输识别码。详见 [Windows 无人值守访问](WINDOWS_LOCK_SCREEN.md)。
 - 解码：NVJPEG → TurboJPEG CPU
 
 ### Linux

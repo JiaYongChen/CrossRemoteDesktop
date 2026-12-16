@@ -248,6 +248,7 @@ add_rd_test(TARGET test_tcplistener  NAME TcpListenerTest
     SOURCES server/listener/test_tcplistener.cpp
     EXTRA_SOURCES ../src/server/listener/TcpListener.cpp
                   ../src/server/service/TcpServer.cpp
+                  ../src/common/crypto/SelfSignedCertificate.cpp
     LIBRARIES Qt6::Core Qt6::Test Qt6::Network OpenSSL::SSL OpenSSL::Crypto threading_test_core common_test_core
     TIMEOUT 30  LABELS integration server listener)
 
@@ -324,6 +325,8 @@ add_rd_test(TARGET test_clientremotewindow  NAME ClientRemoteWindowTest
         ../src/client/window/InputForwarder.cpp
         ../src/client/window/ConnectionLifecycle.cpp
         ../src/client/window/CursorManager.cpp
+        ../src/client/session/RemoteDesktopSession.cpp
+        ../src/core/transfer/FileTransferManager.cpp
         ../src/client/session/ProtocolSession.cpp
         ../src/client/session/DecodePipeline.cpp
         ../src/client/managers/DecodeWorker.cpp
@@ -343,6 +346,10 @@ add_rd_test(TARGET test_clientremotewindow  NAME ClientRemoteWindowTest
         ../src/client/window/FloatingRemoteToolbar.cpp
     LIBRARIES Qt6::Core Qt6::Test Qt6::Gui Qt6::Widgets Qt6::Network Qt6::OpenGL Qt6::OpenGLWidgets OpenSSL::SSL OpenSSL::Crypto common_test_core LibJpegTurbo::turbojpeg $<$<BOOL:${WIN32}>:Cuda::cudart> $<$<BOOL:${WIN32}>:Cuda::nvjpeg>
     TIMEOUT 30  LABELS unit client window)
+if(WIN32)
+    target_sources(test_clientremotewindow PRIVATE ../src/client/session/WindowsLogin.cpp)
+    target_link_libraries(test_clientremotewindow PRIVATE advapi32 credui)
+endif()
 
 # unit / server worker
 add_rd_test(TARGET test_clienthandlerworker  NAME ClientHandlerWorkerTest
@@ -352,6 +359,15 @@ add_rd_test(TARGET test_clienthandlerworker  NAME ClientHandlerWorkerTest
 
 # unit / server auth
 if(WIN32)
+    add_test(NAME ServiceUpdateTest COMMAND powershell.exe -NoProfile -NonInteractive
+        -File "${CMAKE_CURRENT_SOURCE_DIR}/app/test_service_update.ps1")
+    set_tests_properties(ServiceUpdateTest PROPERTIES TIMEOUT 60 LABELS "integration;app;update")
+    add_rd_test(TARGET test_agentclipboard NAME AgentClipboardTest
+        SOURCES ../windows/unattended/test_agentclipboard.cpp
+        EXTRA_SOURCES ../src/common/clipboard/ClipboardManager.cpp
+                      ../src/core/transfer/FileTransferManager.cpp
+        LIBRARIES Qt6::Core Qt6::Gui Qt6::Test ud_wire
+        TIMEOUT 30 LABELS unit server)
     add_rd_test(TARGET test_unattended NAME UnattendedTest
         SOURCES ../windows/unattended/test_unattended.cpp ../windows/unattended/Vault.cpp
         EXTRA_SOURCES
@@ -364,13 +380,12 @@ if(WIN32)
     target_compile_definitions(test_unattended PRIVATE UD_TEST_IDENTITY
         UD_PROVIDER_PATH="$<TARGET_FILE:UltraDesktopCredentialProvider>")
     target_link_libraries(test_unattended PRIVATE ole32 uuid credui netapi32 wtsapi32)
-    target_include_directories(test_unattended PRIVATE "${PROJECT_SOURCE_DIR}/windows/unattended")
 endif()
 
 add_rd_test(TARGET test_authhandler  NAME AuthHandlerTest
     SOURCES server/clienthandler/test_authhandler.cpp
     EXTRA_SOURCES ../src/server/clienthandler/AuthHandler.cpp
-    LIBRARIES Qt6::Core Qt6::Test common_test_core
+    LIBRARIES Qt6::Core Qt6::Network Qt6::Test common_test_core
     TIMEOUT 30  LABELS unit server auth)
 
 # unit / app
@@ -378,18 +393,19 @@ add_rd_test(TARGET test_connectiondialog  NAME ConnectionDialogTest
     SOURCES app/test_connectiondialog.cpp
     EXTRA_SOURCES ../src/app/ConnectionDialog.cpp
                   ../src/common/theme/TitleBarTheme.cpp
-    LIBRARIES Qt6::Core Qt6::Test Qt6::Gui Qt6::Widgets common_test_core
+    LIBRARIES Qt6::Core Qt6::Network Qt6::Test Qt6::Gui Qt6::Widgets common_test_core
     TIMEOUT 30  LABELS unit app gui)
 if(WIN32)
-    target_link_libraries(test_connectiondialog PRIVATE dwmapi)
+    target_link_libraries(test_connectiondialog PRIVATE dwmapi iphlpapi wtsapi32)
 endif()
 
+# 仅让 AUTOMOC 处理自启动接口，测试文件提供内存实现，避免修改系统自启动项。
 add_rd_test(TARGET test_settingsdialog  NAME SettingsDialogTest
     SOURCES app/test_settingsdialog.cpp
     EXTRA_SOURCES ../src/app/SettingsDialog.cpp
                   ../src/common/config/TranslationUtils.cpp
                   ../src/common/theme/TitleBarTheme.cpp
-                  ../src/common/platform/AutoStartManager.cpp
+                  ../src/common/platform/AutoStartManager.h
     LIBRARIES Qt6::Core Qt6::Test Qt6::Gui Qt6::Widgets common_test_core
     TIMEOUT 30  LABELS unit app gui)
 if(WIN32)
@@ -403,13 +419,13 @@ if(LRELEASE_EXECUTABLE AND QTBASE_ZH_CN_QM)
         EXTRA_SOURCES ../src/common/config/TranslationUtils.cpp
                       ../src/app/ConnectionDialog.cpp
                       ../src/common/theme/TitleBarTheme.cpp
-        LIBRARIES Qt6::Core Qt6::Test Qt6::Gui Qt6::Widgets common_test_core
+        LIBRARIES Qt6::Core Qt6::Network Qt6::Test Qt6::Gui Qt6::Widgets common_test_core
         TIMEOUT 30 LABELS unit common config app translation)
     set_target_properties(test_translationutils PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/translation/$<CONFIG>")
     add_dependencies(test_translationutils release_translations)
     if(WIN32)
-        target_link_libraries(test_translationutils PRIVATE dwmapi)
+        target_link_libraries(test_translationutils PRIVATE dwmapi iphlpapi wtsapi32)
     endif()
     file(GENERATE OUTPUT "$<TARGET_FILE_DIR:test_translationutils>/qt.conf"
         CONTENT "[Paths]\nTranslations=missing-qt-translations\n")
@@ -450,6 +466,7 @@ add_rd_test(TARGET test_producer_consumer_integration  NAME ProducerConsumerInte
         ../src/server/clienthandler/ClientHandlerWorker.cpp
         ../src/server/clienthandler/AuthHandler.cpp
         ../src/server/service/TcpServer.cpp
+        ../src/common/crypto/SelfSignedCertificate.cpp
         ../src/server/simulator/InputSimulator.cpp
         ../src/server/simulator/MouseSimulator.cpp
         ../src/server/simulator/KeyboardSimulator.cpp
@@ -459,6 +476,7 @@ add_rd_test(TARGET test_producer_consumer_integration  NAME ProducerConsumerInte
     LIBRARIES Qt6::Core Qt6::Test Qt6::Gui Qt6::Network Qt6::Concurrent OpenSSL::SSL OpenSSL::Crypto capture_test_core LibJpegTurbo::turbojpeg
     TIMEOUT 300  LABELS integration producer consumer queue threading)
 if(WIN32)
+    target_link_libraries(test_producer_consumer_integration PRIVATE iphlpapi advapi32)
     target_sources(test_producer_consumer_integration PRIVATE
         ../src/server/simulator/windows/MouseSimulatorWindows.cpp
         ../src/server/simulator/windows/KeyboardSimulatorWindows.cpp)
@@ -482,6 +500,7 @@ add_rd_test(TARGET test_tofu_handshake  NAME TofuHandshakeTest
         ../src/client/network/TcpClient.cpp
         ../src/client/network/ServerTrustStore.cpp
         ../src/server/service/TcpServer.cpp
+        ../src/common/crypto/SelfSignedCertificate.cpp
         ../src/common/network/AppVersion.cpp
         ../src/common/network/ProtocolImpl.cpp
         ../src/common/network/MessageCodec.cpp
@@ -574,6 +593,7 @@ add_rd_test(TARGET test_tcpclient_hostname  NAME TcpClientHostnameTest
     EXTRA_SOURCES
         ../src/client/network/TcpClient.cpp
         ../src/server/service/TcpServer.cpp
+        ../src/common/crypto/SelfSignedCertificate.cpp
         ../src/common/network/ProtocolImpl.cpp
         ../src/common/network/MessageCodec.cpp
     LIBRARIES Qt6::Core Qt6::Test Qt6::Network OpenSSL::SSL OpenSSL::Crypto common_test_core
@@ -639,6 +659,7 @@ add_rd_test(TARGET test_servertruststore  NAME ServerTrustStoreTest
 add_rd_test(TARGET test_server_cert_persistence  NAME ServerCertPersistenceTest
     SOURCES server/service/test_server_cert_persistence.cpp
     EXTRA_SOURCES ../src/server/service/TcpServer.cpp
+                  ../src/common/crypto/SelfSignedCertificate.cpp
     LIBRARIES Qt6::Core Qt6::Test Qt6::Network OpenSSL::SSL OpenSSL::Crypto common_test_core
     TIMEOUT 30  LABELS unit server trust tls)
 
@@ -654,6 +675,16 @@ add_rd_test(TARGET test_connectionmanager_trust  NAME ConnectionManagerTrustTest
         ../src/common/network/MessageCodec.cpp
     LIBRARIES Qt6::Core Qt6::Test Qt6::Network OpenSSL::SSL OpenSSL::Crypto common_test_core
     TIMEOUT 30  LABELS unit client trust network)
+
+# 直接编译 TcpClient 的 Windows 测试需要本机服务身份核验。
+if(WIN32)
+    target_compile_definitions(test_tofu_handshake PRIVATE UD_TEST_IDENTITY UD_TEST_SERVICE_PIPE)
+    foreach(_network_test IN ITEMS test_clientremotewindow test_unattended test_tofu_handshake
+            test_protocolsession test_smoke_network test_tcpclient_hostname test_connectionmanager_trust)
+        target_include_directories(${_network_test} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../windows/unattended")
+        target_link_libraries(${_network_test} PRIVATE iphlpapi advapi32 wtsapi32 user32 Qt6::Concurrent)
+    endforeach()
+endif()
 
 # 这些测试直接编译 DecodeWorker.cpp，因此 macOS 下也必须加入其平台解码实现。
 if(APPLE)

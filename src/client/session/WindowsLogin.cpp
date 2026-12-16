@@ -6,7 +6,13 @@
 
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
-#include <QtWidgets/QMessageBox>
+#include <QtWidgets/QCheckBox>
+#include <QtWidgets/QDialog>
+#include <QtWidgets/QDialogButtonBox>
+#include <QtWidgets/QFormLayout>
+#include <QtWidgets/QLabel>
+#include <QtWidgets/QLineEdit>
+#include <QtWidgets/QPushButton>
 
 #include "client/network/ConnectionManager.h"
 #include "common/logging/LoggingCategories.h"
@@ -61,17 +67,19 @@ struct Attempt {
     std::wstring target;
     LoginFields pending;
     LoginReceipt receipt;
-    bool approved = false;
+    bool retry = false;
+    QString lastUser;
     bool sent = false;
     bool fromStore = false;
-    bool save = false;
+    bool save = true;
     bool ended = false;
-    QPointer<QMessageBox> question;
+    QPointer<QDialog> prompt;
     void discard() {
         ended = true;
         pending = {};
+        challenge.clear();
         receipt.cancel();
-        if (question) question->close();
+        if (prompt) prompt->reject();
     }
 };
 }
@@ -89,102 +97,168 @@ WindowsLogin::WindowsLogin(ConnectionManager* connection, QWidget* window, const
     connect(connection, &ConnectionManager::disconnected, this, reset);
     connect(connection, &ConnectionManager::reconnecting, this, reset);
     connect(window, &QObject::destroyed, this, reset);
+    // 在用户输入期间进入桌面或切换会话，立即撤销尚未提交的凭据。
+    connect(connection, &ConnectionManager::messageReceived, this,
+            [attempt](MessageType type, const QByteArray& data) {
+        if (type != MessageType::DESKTOP_STATE || data.size() != 2 || attempt->receipt.inFlight()) return;
+        switch (static_cast<DesktopState>(data[0])) {
+        case DesktopState::Ready:
+        case DesktopState::OtherUser:
+        case DesktopState::SessionUnavailable:
+        case DesktopState::CaptureStarting:
+        case DesktopState::CaptureUnavailable:
+            attempt->discard();
+            break;
+        default: break;
+        }
+    });
     const auto endpoint = host + ":" + QString::number(port);
-    const auto submit = [this, connection, parent, attempt, endpoint, host, port] {
-        if (!parent || attempt->ended || attempt->sent || !attempt->approved || attempt->question
-            || !connection->manualConnection() || !connection->isPaired() || !connection->isAuthenticated()
+    // 主动取消直接关闭会话。失败时先通知窗口，再断开以保留具体错误。
+    const auto fail = [this, connection, attempt](ErrorCode code, const QString& message) {
+        attempt->discard();
+        emit failed(RdError(code, message, QStringLiteral("WindowsLogin")));
+        connection->disconnectFromHost();
+    };
+    const auto submit = [this, connection, parent, attempt, endpoint, host, port, fail] {
+        if (!parent || attempt->ended || attempt->sent || connection->isSelfConnection() || attempt->prompt
+            || !connection->manualConnection() || !connection->isUnattended() || !connection->isAuthenticated()
             || attempt->challenge.size() != 32 || attempt->server != connection->peerDigest()) return;
         attempt->sent = true;
         const auto token = attempt->challenge;
         attempt->target = credentialName(host, port, attempt->server);
         LoginFields fields;
-        attempt->fromStore = readSaved(attempt->target, fields);
+        if (serverPin(host, port) != attempt->server) {
+            fail(ErrorCode::NetworkTlsError, tr("服务端身份已变更，已取消 Windows 登录。"));
+            return;
+        }
+        attempt->fromStore = !attempt->retry && readSaved(attempt->target, fields);
         if (!attempt->fromStore) {
             const QPointer<WindowsLogin> alive(this);
-            CREDUI_INFOW info{};
-            info.cbSize = sizeof(info);
-            info.hwndParent = reinterpret_cast<HWND>(parent->winId());
-            const auto caption = tr("登录远程 Windows").toStdWString();
-            const auto message = tr("请输入 %1 的本地 Windows 用户名和密码（不支持 PIN）。勾选保存后，仅在登录成功时记住凭据。").arg(endpoint).toStdWString();
-            info.pszCaptionText = caption.c_str();
-            info.pszMessageText = message.c_str();
-            BOOL save = FALSE;
-            const auto result = CredUIPromptForCredentialsW(&info, attempt->target.c_str(), nullptr, 0,
-                fields.user, 257, fields.secret.password, 257, &save,
-                CREDUI_FLAGS_GENERIC_CREDENTIALS | CREDUI_FLAGS_ALWAYS_SHOW_UI
-                | CREDUI_FLAGS_DO_NOT_PERSIST | CREDUI_FLAGS_SHOW_SAVE_CHECK_BOX);
+            QPointer<QDialog> dialog = new QDialog(parent);
+            attempt->prompt = dialog;
+            dialog->setWindowTitle(tr("登录远程 Windows"));
+            auto* form = new QFormLayout(dialog);
+            auto* label = new QLabel(attempt->retry
+                ? tr("Windows 用户名或密码错误，请重新输入 %1 的登录凭据。").arg(endpoint)
+                : tr("请输入 %1 的本地 Windows 用户名和密码（不支持 PIN）。").arg(endpoint));
+            label->setTextFormat(Qt::PlainText);
+            label->setWordWrap(true);
+            form->addRow(label);
+            auto* user = new QLineEdit(attempt->lastUser);
+            user->setMaxLength(256);
+            auto* password = new QLineEdit();
+            password->setEchoMode(QLineEdit::Password);
+            password->setMaxLength(256);
+            form->addRow(tr("Windows 用户名"), user);
+            form->addRow(tr("Windows 密码"), password);
+            auto* save = new QCheckBox(tr("记住 Windows 登录凭据"));
+            save->setChecked(attempt->save);
+            form->addRow(save);
+            auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+            buttons->button(QDialogButtonBox::Ok)->setText(tr("登录"));
+            buttons->button(QDialogButtonBox::Cancel)->setText(tr("取消"));
+            form->addRow(buttons);
+            connect(buttons, &QDialogButtonBox::accepted, dialog, &QDialog::accept);
+            connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+            if (attempt->retry) password->setFocus();
+            const auto result = dialog->exec();
+            if (!dialog) return;
+            dialog->deleteLater();
             if (!alive || !parent || attempt->ended || attempt->challenge != token) return;
-            if (result != NO_ERROR || !fields.valid()) {
+            attempt->prompt.clear();
+            if (result != QDialog::Accepted) {
                 attempt->discard();
-                connection->disconnectFromHost();
+                parent->close();
                 return;
             }
-            attempt->save = save != FALSE;
+            user->text().trimmed().toWCharArray(fields.user);
+            password->text().toWCharArray(fields.secret.password);
+            password->clear();
+            attempt->save = save->isChecked();
+            if (!fields.valid()) {
+                fail(ErrorCode::Unknown, tr("请使用有效的 Windows 本地用户名和密码。"));
+                return;
+            }
         }
-        if (!connection->isAuthenticated() || !connection->isPaired() || !connection->manualConnection()
+        attempt->lastUser = QString::fromWCharArray(fields.user);
+        if (!connection->isAuthenticated() || !connection->isUnattended() || !connection->manualConnection()
             || attempt->server != connection->peerDigest() || serverPin(host, port) != attempt->server) {
             attempt->discard();
             return;
         }
         BaseMessage envelope;
         envelope.data = LoginEnvelope::seal(token, fields);
-        if (envelope.data.isEmpty()) { attempt->discard(); connection->disconnectFromHost(); return; }
+        if (envelope.data.isEmpty()) {
+            fail(ErrorCode::Unknown, tr("无法加密 Windows 登录凭据。"));
+            return;
+        }
         if (attempt->save) attempt->pending = fields;
         attempt->receipt.begin(token, attempt->server, attempt->fromStore, attempt->save);
         connection->sendMessage(MessageType::LOGIN_ENVELOPE, envelope);
     };
     connect(connection, &ConnectionManager::loginMessage, this,
-            [this, connection, parent, host, port, endpoint, attempt, submit](MessageType type, const QByteArray& data) {
+            [this, connection, parent, host, port, attempt, submit, fail](MessageType type, const QByteArray& data) {
         if (!parent || attempt->ended || !connection->manualConnection()) return;
         const auto pin = connection->peerDigest();
-        if (type == MessageType::DEVICE_APPROVAL) {
-            const auto code = pairingCode(connection->deviceDigest(), pin);
-            if (code.isEmpty() || attempt->approved) return;
+        if (connection->isSelfConnection() || !connection->isUnattended() || !connection->isAuthenticated()
+            || pin.size() != 32 || serverPin(host, port) != pin) return;
+        if (type == MessageType::LOGIN_CHALLENGE && data.size() == 32 && attempt->challenge.isEmpty()) {
             attempt->server = pin;
-            attempt->approved = data[0] == 1;
-            if (!connection->isPaired() && !attempt->question) {
-                auto* box = new QMessageBox(QMessageBox::Question, tr("确认无人值守设备"),
-                    tr("请与 %1 上显示的核对码比较。两端一致时才允许连接。\n\n%2").arg(endpoint, code),
-                    QMessageBox::Yes | QMessageBox::No, parent);
-                box->setTextFormat(Qt::PlainText);
-                box->setDefaultButton(QMessageBox::No);
-                box->setAttribute(Qt::WA_DeleteOnClose);
-                attempt->question = box;
-                connect(box, &QMessageBox::finished, this, [this, box, connection, attempt, pin, submit](int answer) {
-                    if (attempt->ended || attempt->question != box) return;
-                    attempt->question.clear();
-                    if (answer != QMessageBox::Yes || !connection->trustPeer(pin)) {
-                        attempt->discard();
-                        connection->disconnectFromHost();
-                        return;
-                    }
-                    QTimer::singleShot(0, this, submit);
-                });
-                box->open();
-            }
-        } else if (type == MessageType::LOGIN_CHALLENGE && data.size() == 32
-                   && attempt->approved && attempt->server == pin && attempt->challenge.isEmpty()) {
             attempt->challenge = data;
-            QTimer::singleShot(155000, this, [attempt, data] {
-                if (attempt->challenge == data) attempt->discard();
+            attempt->receipt.waitForInput(data, pin);
+            QTimer::singleShot(155000, this, [this, attempt, data, fail] {
+                if (!attempt->ended && attempt->challenge == data)
+                    fail(ErrorCode::Unknown, tr("Windows 登录未完成，请重新连接。"));
             });
             QTimer::singleShot(0, this, submit);
-        } else if (type == MessageType::LOGIN_RESULT && connection->isPaired()
-                   && connection->isAuthenticated() && serverPin(host, port) == pin) {
+        } else if (type == MessageType::LOGIN_RESULT) {
+            const bool submitted = attempt->receipt.inFlight();
             const auto action = attempt->receipt.complete(data, pin);
             if (action == CredentialAction::Ignore) return;
+            if (!submitted) {
+                attempt->discard();
+                return;
+            }
+            const auto outcome = static_cast<LoginOutcome>(data[32]);
+            if (outcome == LoginOutcome::Rejected && !attempt->retry) {
+                attempt->pending = {};
+                attempt->retry = true;
+                attempt->sent = false;
+                attempt->challenge.clear();
+                // 仅接受服务端发出的新挑战。第二次必须由用户重新输入。
+                QTimer::singleShot(5000, this, [this, attempt, fail] {
+                    if (attempt->retry && !attempt->ended && attempt->challenge.isEmpty())
+                        fail(ErrorCode::Unknown, tr("Windows 登录失败，请重新连接。"));
+                });
+                return;
+            }
+            if (outcome != LoginOutcome::Success) {
+                const auto reason = outcome == LoginOutcome::Locked ? tr("Windows 账户已锁定，已停止登录。")
+                    : outcome == LoginOutcome::Disabled ? tr("Windows 账户已禁用，已停止登录。")
+                    : outcome == LoginOutcome::Rejected ? tr("Windows 用户名或密码错误，已停止登录。")
+                    : tr("Windows 登录未完成，请重新连接。");
+                fail(ErrorCode::Unknown, reason);
+                return;
+            }
             if (action == CredentialAction::Save && !remember(attempt->target, attempt->pending))
                 qCWarning(lcClientSession) << "Windows credential could not be saved";
-            if (action == CredentialAction::Forget)
-                CredDeleteW(attempt->target.c_str(), CRED_TYPE_GENERIC, 0);
+            if (action == CredentialAction::Forget && !CredDeleteW(attempt->target.c_str(), CRED_TYPE_GENERIC, 0)
+                && GetLastError() != ERROR_NOT_FOUND)
+                qCWarning(lcClientSession) << "Windows credential could not be removed";
             attempt->discard();
         }
     });
 }
 
-void WindowsLogin::forget(const QString& host, quint16 port) {
-    const auto name = credentialName(host, port, Unattended::serverPin(host, port));
-    if (!name.empty()) CredDeleteW(name.c_str(), CRED_TYPE_GENERIC, 0);
-    QFile::remove(Unattended::pinFile(host, port));
+bool WindowsLogin::forget(const QString& host, quint16 port, const QByteArray& trustedDigest) {
+    // 兼容旧版仅有指纹文件的记录，也能在该文件损坏或丢失时按证书定位原凭据。
+    const auto pin = Unattended::serverPin(host, port);
+    const auto remove = [&](const QByteArray& digest) {
+        const auto name = credentialName(host, port, digest);
+        return name.empty() || CredDeleteW(name.c_str(), CRED_TYPE_GENERIC, 0) || GetLastError() == ERROR_NOT_FOUND;
+    };
+    if (!remove(pin) || (pin != trustedDigest && !remove(trustedDigest))) return false;
+    const auto path = Unattended::pinFile(host, port);
+    return !QFile::exists(path) || QFile::remove(path);
 }
 #endif

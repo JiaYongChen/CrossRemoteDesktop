@@ -1,20 +1,124 @@
-#include <QtTest>
+#include <QtTest/QSignalSpy>
+#include <QtTest/QtTest>
+#include <QtWidgets/QAbstractButton>
 #include <QtWidgets/QDialog>
+#include <QtWidgets/QMessageBox>
 #include <QtWidgets/QWidget>
-#include <QSignalSpy>
 
 #include "client/window/ConnectionLifecycle.h"
 
-/// ConnectionLifecycle 信任对话框生命周期：
-/// 状态离开 Connecting（挂起期）时对话框必须被关闭（不得滞留于健康会话之上），
-/// 挂起期拒绝关闭窗口，挂起期接受放行且不关窗
+/// 信任确认、失败提示和重连期间的窗口生命周期。
 class ConnectionLifecycleTest : public QObject {
     Q_OBJECT
 private slots:
     void trustDialogDismissedWhenStateLeavesConnecting();
     void rejectWhilePendingClosesWindow();
     void acceptWhilePendingProceedsWithoutClosing();
+    void initialTlsFailureShownOnce();
+    void reconnectDefersDialogAndManualRetryKeepsWindow();
+    void recoveryDismissesStaleDialog();
+    void userCancellationAndAuthDialogsSuppressErrors();
 };
+
+void ConnectionLifecycleTest::initialTlsFailureShownOnce() {
+    ConnectionLifecycle lc;
+    QWidget window;
+    lc.manage(&window);
+    lc.setEndpoint(QStringLiteral("user:secret@127.0.0.1"), 5921);
+    window.show();
+    lc.onConnecting();
+    const RdError error(ErrorCode::NetworkTlsError, QStringLiteral("证书不匹配"), QStringLiteral("TcpClient"));
+    lc.onErrorOccurred(error);
+    lc.onErrorOccurred({ErrorCode::NetworkConnectionFailed, QStringLiteral("连接已关闭")});
+    lc.onDisconnected();
+    QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QMessageBox*>(), 1000);
+    auto* box = window.findChild<QMessageBox*>();
+    QCOMPARE(box->windowTitle(), QStringLiteral("远程连接失败"));
+    QCOMPARE(box->textFormat(), Qt::PlainText);
+    QVERIFY(box->text().contains(QStringLiteral("127.0.0.1:5921")));
+    QVERIFY(!box->text().contains(QStringLiteral("secret")));
+    QVERIFY(box->informativeText().contains(error.message));
+    QVERIFY(box->detailedText().contains(error.logLabel()));
+    QVERIFY(!box->detailedText().contains(QStringLiteral("secret")));
+    QVERIFY(!box->button(QMessageBox::Retry));
+    lc.onErrorOccurred(error);
+    lc.onDisconnected();
+    QTest::qWait(150);
+    QCOMPARE(window.findChildren<QMessageBox*>().size(), 1);
+    QVERIFY(window.isVisible());
+    QVERIFY(box->button(QMessageBox::Ok));
+    box->button(QMessageBox::Ok)->click();
+    QTRY_VERIFY_WITH_TIMEOUT(window.isHidden(), 1000);
+}
+
+void ConnectionLifecycleTest::reconnectDefersDialogAndManualRetryKeepsWindow() {
+    ConnectionLifecycle lc;
+    QWidget window;
+    lc.manage(&window);
+    lc.setEndpoint(QStringLiteral("::1"), 5921);
+    QSignalSpy retries(&lc, &ConnectionLifecycle::retryRequested);
+    connect(&lc, &ConnectionLifecycle::retryRequested, &lc, &ConnectionLifecycle::onConnecting);
+    window.show();
+    lc.onConnecting();
+    lc.onConnected();
+    lc.onAuthenticated();
+    lc.onErrorOccurred({ErrorCode::NetworkHeartbeatTimeout, QStringLiteral("心跳超时")});
+    lc.onReconnecting();
+    QTest::qWait(150);
+    QVERIFY(!window.findChild<QMessageBox*>());
+    lc.onErrorOccurred({ErrorCode::NetworkConnectionFailed, QStringLiteral("连接被拒绝")});
+    lc.onDisconnected();
+    QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QMessageBox*>(), 1000);
+    auto* box = window.findChild<QMessageBox*>();
+    QCOMPARE(box->windowTitle(), QStringLiteral("连接已断开"));
+    QVERIFY(box->text().contains(QStringLiteral("[::1]:5921")));
+    QVERIFY(box->informativeText().contains(QStringLiteral("连接被拒绝")));
+    QVERIFY(!box->informativeText().contains(QStringLiteral("心跳超时")));
+    QVERIFY(box->button(QMessageBox::Retry));
+    box->button(QMessageBox::Retry)->click();
+    QCOMPARE(retries.count(), 1);
+    QTRY_VERIFY_WITH_TIMEOUT(!window.findChild<QMessageBox*>(), 1000);
+    QVERIFY(window.isVisible());
+}
+
+void ConnectionLifecycleTest::recoveryDismissesStaleDialog() {
+    ConnectionLifecycle lc;
+    QWidget window;
+    lc.manage(&window);
+    lc.setEndpoint(QStringLiteral("localhost"), 5921);
+    window.show();
+    lc.onConnecting();
+    lc.onConnected();  // 仅完成 TLS，尚未通过认证。
+    lc.onDisconnected();
+    QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QMessageBox*>(), 1000);
+    QCOMPARE(window.findChild<QMessageBox*>()->windowTitle(), QStringLiteral("远程连接失败"));
+    lc.onReconnecting();
+    lc.onConnected();
+    lc.onAuthenticated();
+    QTRY_VERIFY_WITH_TIMEOUT(!window.findChild<QMessageBox*>(), 1000);
+    QVERIFY(window.isVisible());
+}
+
+void ConnectionLifecycleTest::userCancellationAndAuthDialogsSuppressErrors() {
+    ConnectionLifecycle lc;
+    QWidget window;
+    lc.manage(&window);
+    window.show();
+    lc.onConnecting();
+    lc.onConnected();
+    lc.setAuthRetryPending(true);
+    lc.onDisconnected();
+    QTest::qWait(150);
+    QVERIFY(!window.findChild<QMessageBox*>());
+    QVERIFY(window.isVisible());
+    lc.setAuthRetryPending(false);
+    lc.onConnecting();
+    lc.onErrorOccurred({ErrorCode::NetworkConnectionFailed, QStringLiteral("连接超时")});
+    lc.onUserDisconnect();
+    lc.onDisconnected();
+    QTest::qWait(150);
+    QVERIFY(!window.findChild<QMessageBox*>());
+}
 
 void ConnectionLifecycleTest::trustDialogDismissedWhenStateLeavesConnecting() {
     ConnectionLifecycle lc;

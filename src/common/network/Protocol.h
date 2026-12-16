@@ -6,6 +6,8 @@
 #include <QtCore/QtGlobal>
 #include <QtCore/QVector>
 
+#include "Rdcp.h"
+
 // 取消Windows SDK中的宏定义,避免命名冲突
 #ifdef _WIN32
 #ifdef MOUSE_EVENT
@@ -30,7 +32,7 @@ enum class MessageType : quint32 {
     LOGIN_CHALLENGE             = 0x0007,
     LOGIN_ENVELOPE              = 0x0008,
     LOGIN_RESULT                = 0x0009,
-    DEVICE_APPROVAL             = 0x000A,
+    // 0x000A 保留给旧版设备配对消息，不再使用。
 
     // 屏幕数据 (0x10xx)
     SCREEN_DATA             = 0x1001,
@@ -46,6 +48,7 @@ enum class MessageType : quint32 {
     // 剪贴板文件传输 (0x30xx) — 扩展
     CLIPBOARD_FILE_REQUEST   = 0x3002,       // 粘贴方 → 复制方：请求文件数据
     CLIPBOARD_FILE_CHUNK     = 0x3003,       // 复制方 → 粘贴方：文件数据块
+    CLIPBOARD_SUBSCRIBE      = 0x3004,       // 已授权的无人值守连接，单字节 1 订阅，0 关闭
 
     // 文件传输 (0x40xx)
     FILE_TRANSFER_INIT       = 0x4001,       // 粘贴方 → 复制方：发起大文件传输
@@ -57,6 +60,33 @@ enum class MessageType : quint32 {
     HEARTBEAT               = 0xF001,
     HEARTBEAT_RESPONSE      = 0xF002
 };
+
+// 选项按连接协商，业务层仍需另外核验身份、控制权限和用户选择。
+namespace Rdcp {
+[[nodiscard]] constexpr bool allows(quint32 negotiated, MessageType type) {
+    switch (type) {
+    case MessageType::ENCODE_PREFS:
+        return (negotiated & EncodePrefs) != 0;
+    case MessageType::DESKTOP_STATE:
+        return (negotiated & DesktopState) != 0;
+    case MessageType::LOGIN_CHALLENGE:
+    case MessageType::LOGIN_ENVELOPE:
+    case MessageType::LOGIN_RESULT:
+        return (negotiated & WindowsLogin) != 0;
+    case MessageType::CLIPBOARD_DATA:
+    case MessageType::CLIPBOARD_SUBSCRIBE:
+    case MessageType::CLIPBOARD_FILE_REQUEST:
+    case MessageType::CLIPBOARD_FILE_CHUNK:
+    case MessageType::FILE_TRANSFER_INIT:
+    case MessageType::FILE_TRANSFER_CHUNK:
+    case MessageType::FILE_TRANSFER_ACK:
+    case MessageType::FILE_TRANSFER_CANCEL:
+        return (negotiated & Clipboard) != 0;
+    default:
+        return true;
+    }
+}
+} // namespace Rdcp
 
 // 鼠标事件类型
 enum class MouseEventType : quint8 {
@@ -126,7 +156,8 @@ enum class DesktopState : quint8 {
 
 // 连接意图只能缩小权限，授权来自服务端。
 struct VersionExchange : public IMessageCodec {
-    QString appVersion;   // 应用版本（"x.y.z"，服务端校验与本机完全相等）
+    QString appVersion;   // 用于诊断和最低安全版本检查
+    Rdcp::Offer rdcp;
     QString clientName;
     QString clientOS;
     bool viewOnly = false;
@@ -141,17 +172,19 @@ struct VersionExchange : public IMessageCodec {
 // 版本交换响应数据（身份/应用版本 + 认证参数）
 //
 // PBKDF2 认证参数随版本交换响应下发：
-// saltHex 为空 = 无密码模式（客户端等待服务端直通 AUTHENTICATION_RESPONSE）；
-// saltHex 非空 = 密码模式（客户端以 salt/iterations/keyLength 派生后发认证请求）。
+// 外部连接必须使用识别码派生证明。仅经系统核验的本机自连允许空盐值。
 struct VersionExchangeResponse : public IMessageCodec {
-    QString appVersion;   // 应用版本（"x.y.z"，客户端校验与本机完全相等）
+    QString appVersion;   // 用于诊断和最低安全版本检查
+    Rdcp::Offer rdcp = Rdcp::serverOffer();
+    Rdcp::Status status = Rdcp::Status::Ok;
     QString serverName;
     QString serverOS;
 
     // 认证参数（每连接动态生成）
     quint32 iterations = 0;   // PBKDF2 迭代次数，如 100000
     quint32 keyLength = 0;    // 派生密钥长度（字节），如 32
-    QString saltHex;          // 盐值（hex 字符串；空 = 无密码模式）
+    QString saltHex;
+    bool unattended = false;  // 无人值守角色，登录和剪贴板仍需单独协商
 
     [[nodiscard]] QByteArray encode() const;
     [[nodiscard]] bool decode(const QByteArray& dataBuffer);
@@ -170,8 +203,7 @@ struct EncodePrefs : public IMessageCodec {
 
 // 认证请求数据
 struct AuthenticationRequest : public IMessageCodec {
-    QString username;
-    QString passwordHash;
+    QString passwordHash;    // 识别码与本次连接随机盐派生的 PBKDF2 证明
 
     [[nodiscard]] QByteArray encode() const;
     [[nodiscard]] bool decode(const QByteArray& dataBuffer);
@@ -181,6 +213,7 @@ struct AuthenticationRequest : public IMessageCodec {
 struct AuthenticationResponse : public IMessageCodec {
     AuthResult result;
     QString sessionId;
+    QByteArray serverProof;
 
     [[nodiscard]] QByteArray encode() const;
     [[nodiscard]] bool decode(const QByteArray& dataBuffer);

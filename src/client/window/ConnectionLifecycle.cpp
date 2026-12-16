@@ -1,6 +1,7 @@
 #include "ConnectionLifecycle.h"
 
 #include <QtCore/QTimer>
+#include <QtWidgets/QAbstractButton>
 #include <QtWidgets/QDialog>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLabel>
@@ -29,37 +30,48 @@ ConnectionLifecycle::ConnectionLifecycle(QObject* parent)
     : QObject(parent) {
     m_terminalTimer = new QTimer(this);
     m_terminalTimer->setSingleShot(true);
-    connect(m_terminalTimer, &QTimer::timeout, this, [this]() {
-        if (m_wasAuthenticated) {
-            showDisconnectionDialog();
-        } else {
-            if (m_window) m_window->close();
-        }
-    });
+    connect(m_terminalTimer, &QTimer::timeout, this, &ConnectionLifecycle::showDisconnectionDialog);
 }
 
 void ConnectionLifecycle::manage(QWidget* window) {
     m_window = window;
 }
 
-// ── 事件槽（各一行，直接映射 ConnectionManager 语义化事件）──
-void ConnectionLifecycle::onConnecting()    { setDisplayState(DisplayState::Connecting); }
+void ConnectionLifecycle::setEndpoint(const QString& host, quint16 port) {
+    // 不回显误填到地址中的用户名或密码。
+    const auto address = host.section('@', -1);
+    m_endpoint = (address.contains(':') && !address.startsWith('[')
+        ? QStringLiteral("[%1]").arg(address) : address) + ':' + QString::number(port);
+}
+
+void ConnectionLifecycle::onConnecting() {
+    m_userDisconnect = false;
+    m_wasAuthenticated = false;
+    setDisplayState(DisplayState::Connecting);
+}
+
 void ConnectionLifecycle::onConnected()     { setDisplayState(DisplayState::Connected); }
+void ConnectionLifecycle::onAuthenticated() { m_wasAuthenticated = true; }
 void ConnectionLifecycle::onDisconnected()  { setDisplayState(DisplayState::Disconnected); }
 void ConnectionLifecycle::onReconnecting()  { setDisplayState(DisplayState::Reconnecting); }
-void ConnectionLifecycle::onErrorOccurred(const RdError&) { setDisplayState(DisplayState::Error); }
+
+void ConnectionLifecycle::onUserDisconnect() {
+    m_userDisconnect = true;
+    cancelTerminalHandling();
+}
+
+void ConnectionLifecycle::onErrorOccurred(const RdError& error) {
+    if (m_userDisconnect || m_authRetryPending || m_errorDialog) return;
+    // 后续 socket 关闭事件不应覆盖更具体的握手失败原因。
+    if (!m_lastError || error.code == ErrorCode::NetworkTlsError) m_lastError = error;
+    setDisplayState(DisplayState::Error);
+}
 
 void ConnectionLifecycle::setDisplayState(DisplayState state) {
     if (m_displayState == state) return;
 
     m_displayState = state;
     updateWindowTitle();
-
-    // 曾建立会话标记：进入 Connected 即置位——区分"真实会话丢失"（弹断连对话框）
-    // 与"初始连接失败"（静默关窗）
-    if (state == DisplayState::Connected) {
-        m_wasAuthenticated = true;
-    }
 
     // 状态离开 Connecting（信任验证期）时无条件收起信任对话框：无论连接恢复（→ Connected）、
     // 转入重连（→ Reconnecting）还是连接终结（→ Disconnected/Error）——
@@ -68,30 +80,28 @@ void ConnectionLifecycle::setDisplayState(DisplayState state) {
         dismissTrustDialog();
     }
 
-    // 终态处理：曾建立会话 → 弹断连对话框；从未建立 → 静默关闭窗口。
-    // 认证重试挂起（凭据/版本对话框展示中）：认证失败后的断开属于预期流程，
-    // 不触发任何终端处理，由对话框的重试/取消决定窗口去向
-    if (m_authRetryPending) return;
-
-    // 重连/新连接时取消已调度但尚未触发的对话框/关窗定时器
-    if (state == DisplayState::Connecting || state == DisplayState::Connected
-        || state == DisplayState::Reconnecting) {
-        m_terminalTimer->stop();
+    if (state != DisplayState::Disconnected && state != DisplayState::Error) {
+        cancelTerminalHandling();
+    } else if (!m_userDisconnect && !m_authRetryPending && !m_errorDialog) {
+        // 同一次失败可能先报错再断开，待本轮重连决策结束后统一提示。
+        m_terminalTimer->start(100);
     }
+}
 
-    if (state == DisplayState::Disconnected || state == DisplayState::Error) {
-        if (m_wasAuthenticated) {
-            qCInfo(lcClientRemoteWindow) << "ConnectionLifecycle: Connection lost, scheduling disconnection dialog";
-            m_terminalTimer->start(100);
-        } else {
-            qCInfo(lcClientRemoteWindow) << "ConnectionLifecycle: Pre-auth connection failed, closing window silently";
-            m_terminalTimer->start(100);
-        }
+void ConnectionLifecycle::cancelTerminalHandling() {
+    m_terminalTimer->stop();
+    m_lastError.reset();
+    if (m_errorDialog) {
+        // 先断开 finished，避免取消过期弹窗时一起关闭已恢复的窗口。
+        m_errorDialog->disconnect(this);
+        m_errorDialog->close();
+        m_errorDialog.clear();
     }
 }
 
 void ConnectionLifecycle::setAuthRetryPending(bool pending) {
     m_authRetryPending = pending;
+    if (pending) cancelTerminalHandling();
 }
 
 void ConnectionLifecycle::setHostName(const QString& name) {
@@ -134,24 +144,55 @@ void ConnectionLifecycle::updateWindowTitle() {
 }
 
 void ConnectionLifecycle::showDisconnectionDialog() {
-    if (!m_window || m_dialogShowing) return;
+    if (!m_window || m_userDisconnect || m_authRetryPending || m_errorDialog) return;
 
-    m_dialogShowing = true;
+    const auto target = m_endpoint.isEmpty() ? m_hostName : m_endpoint;
+    const auto code = m_lastError ? m_lastError->code : ErrorCode::NetworkDisconnected;
+    const bool retryable = code == ErrorCode::NetworkConnectionFailed
+        || code == ErrorCode::NetworkDisconnected || code == ErrorCode::NetworkHeartbeatTimeout;
+    const auto reason = m_lastError && !m_lastError->message.isEmpty()
+        ? m_lastError->message : tr("远程主机已断开连接。");
+    QString advice;
+    if (code == ErrorCode::NetworkTlsError) {
+        advice = tr("请核实目标设备的身份，并检查服务端证书和版本。");
+    } else if (retryable) {
+        advice = tr("请检查目标地址、端口、网络连接和远程服务是否正常。");
+    } else {
+        advice = tr("请检查两端的应用版本和连接设置。");
+    }
 
-    qCInfo(lcClientRemoteWindow) << "ConnectionLifecycle: Showing disconnection dialog";
-
-    QMessageBox msgBox(m_window);
-    msgBox.setWindowTitle(tr("连接已断开"));
-    msgBox.setText(tr("与远程主机 %1 的连接已断开。")
-        .arg(m_hostName.isEmpty() ? tr("服务器") : m_hostName));
-    msgBox.setInformativeText(tr("窗口即将关闭。"));
-    msgBox.setIcon(QMessageBox::Information);
-    msgBox.setStandardButtons(QMessageBox::Ok);
-    msgBox.setDefaultButton(QMessageBox::Ok);
-    msgBox.exec();
-
-    qCInfo(lcClientRemoteWindow) << "ConnectionLifecycle: User confirmed disconnect, closing window";
-    m_window->close();
+    auto* box = new QMessageBox(m_window);
+    m_errorDialog = box;
+    box->setOption(QMessageBox::Option::DontUseNativeDialog);
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->setTextFormat(Qt::PlainText);
+    box->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+    box->setIcon(QMessageBox::Warning);
+    box->setWindowTitle(m_wasAuthenticated ? tr("连接已断开") : tr("远程连接失败"));
+    box->setText(m_wasAuthenticated ? tr("与远程主机 %1 的连接已断开。").arg(target)
+                                    : tr("无法连接到远程主机 %1。").arg(target));
+    box->setInformativeText(QStringLiteral("%1\n\n%2").arg(reason, advice));
+    box->setDetailedText(QStringLiteral("%1\n%2").arg(target, m_lastError ? m_lastError->logLabel() : reason));
+    if (retryable) {
+        box->setStandardButtons(QMessageBox::Retry | QMessageBox::Close);
+        box->button(QMessageBox::Retry)->setText(tr("重试"));
+        box->button(QMessageBox::Close)->setText(tr("关闭"));
+        box->setDefaultButton(QMessageBox::Close);
+        box->setEscapeButton(QMessageBox::Close);
+    } else {
+        box->setStandardButtons(QMessageBox::Ok);
+        box->button(QMessageBox::Ok)->setText(tr("确定"));
+        box->setEscapeButton(QMessageBox::Ok);
+    }
+    connect(box, &QMessageBox::finished, this, [this, retryable](int result) {
+        m_errorDialog.clear();
+        if (retryable && result == QMessageBox::Retry) {
+            emit retryRequested();
+        } else if (m_window) {
+            m_window->close();
+        }
+    });
+    box->open();
 }
 
 void ConnectionLifecycle::dismissTrustDialog() {

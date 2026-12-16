@@ -6,11 +6,14 @@
 /**
  * @brief 密码加解密工具类
  *
- * 使用 AES-256-CBC 加密密码，Base64 编码后存储到 QSettings。
- * 加密密钥由用户名 + 固定盐通过 SHA-256 派生。
+ * 识别码按用途及目标隔离。Windows 使用当前用户 DPAPI，其他平台使用带认证的 AES-GCM。
  */
 class PasswordCrypto {
 public:
+    static QString seal(const QByteArray& purpose, const QString& plainText);
+    static QString unseal(const QByteArray& purpose, const QString& cipherText);
+
+    // 仅用于迁移兼容旧版本基于用户名的 AES-CBC 密文。
     static QString encrypt(const QString& username, const QString& plainText);
     static QString decrypt(const QString& username, const QString& cipherText);
 

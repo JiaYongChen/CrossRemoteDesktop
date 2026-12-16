@@ -9,6 +9,7 @@
 #include <QtTest/QSignalSpy>
 #include <QtTest/QTest>
 #include "common/clipboard/ClipboardManager.h"
+#include "common/clipboard/PrivateClipboard.h"
 
 class ClipboardManagerTest : public QObject {
     Q_OBJECT
@@ -49,6 +50,21 @@ private slots:
         // applyRemoteText 写入后 onClipboardChanged 检测到等于 m_lastReceivedText
         // → 清空 m_lastReceivedText → 不 emit
         QCOMPARE(spy.count(), 0);
+    }
+
+    void testPrivateAccessCodeIsNotBroadcast() {
+        ClipboardManager mgr;
+        mgr.setEnabled(true);
+        QSignalSpy changed(&mgr, &ClipboardManager::clipboardTextChanged);
+        PrivateClipboard::copy(QStringLiteral("test-only-code"));
+        QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("test-only-code"));
+        QCOMPARE(changed.count(), 0);
+        mgr.setEnabled(false);
+        mgr.setEnabled(true);
+        mgr.resync();
+        QCOMPARE(changed.count(), 0);
+        QGuiApplication::clipboard()->setText(QStringLiteral("regular text"));
+        QTRY_COMPARE(changed.count(), 1);
     }
 
     void testDifferentLocalTextEmitsSignal() {

@@ -2,10 +2,12 @@
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
+#include <QtCore/QQueue>
 #include <QtCore/QUuid>
 #include <QtCore/QElapsedTimer>
 
 #include "common/network/Protocol.h"
+#include "AgentPacket.h"
 #include "Console.h"
 
 #include <userenv.h>
@@ -16,7 +18,41 @@ class AgentChannel {
     Pipe pipe;
     Handle process;
     QByteArray frame;
-    DWORD remaining = 0;
+    quint32 remaining = 0;
+    quint64 recipient = 0;
+    Handle writeEvent{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    OVERLAPPED writeOp{};
+    QQueue<QByteArray> outgoing;
+    qsizetype queued = 0;
+    bool writing = false;
+
+    // 读写独立推进。同步写大图片可能与 Agent 同时写入的画面互相等待。
+    void flush() {
+        while (!outgoing.isEmpty()) {
+            DWORD actual{};
+            if (writing) {
+                if (!GetOverlappedResult(pipe.handle.value, &writeOp, &actual, FALSE)) {
+                    if (GetLastError() == ERROR_IO_INCOMPLETE) return;
+                    stop();
+                    return;
+                }
+                writing = false;
+            } else {
+                writeOp = {};
+                writeOp.hEvent = writeEvent.value;
+                ResetEvent(writeEvent.value);
+                const auto& packet = outgoing.constFirst();
+                if (!WriteFile(pipe.handle.value, packet.constData(), static_cast<DWORD>(packet.size()),
+                               &actual, &writeOp)) {
+                    if (GetLastError() == ERROR_IO_PENDING) writing = true;
+                    else stop();
+                    return;
+                }
+            }
+            if (actual != outgoing.constFirst().size()) { stop(); return; }
+            queued -= outgoing.dequeue().size();
+        }
+    }
     QElapsedTimer lastFrame;
     QElapsedTimer retry;
     DWORD agentPid = 0;
@@ -26,7 +62,7 @@ class AgentChannel {
         if (retry.isValid() && !retry.hasExpired(2500)) return false;
         retry.start();
         Handle token;
-        if (target.state != Console::Unlocked || !WTSQueryUserToken(target.session, &token.value)
+        if (!writeEvent || !target.isUnlockedConsole() || !WTSQueryUserToken(target.session, &token.value)
             || tokenSid(token.value) != target.sid) return false;
         auto channel = LR"(\\.\pipe\UltraDesktop.Agent.)" + QUuid::createUuid().toString(QUuid::WithoutBraces).toStdWString();
         if (!pipe.open(channel.c_str(), L"D:P(A;;GA;;;SY)(A;;GRGW;;;" + target.sid + L")",
@@ -53,7 +89,16 @@ class AgentChannel {
     }
 
 public:
+    ~AgentChannel() { stop(); }
     void stop() {
+        if (writing) {
+            CancelIoEx(pipe.handle.value, &writeOp);
+            DWORD ignored{};
+            GetOverlappedResult(pipe.handle.value, &writeOp, &ignored, TRUE);
+            writing = false;
+        }
+        outgoing.clear();
+        queued = 0;
         pipe.close();
         process.reset();
         frame.clear();
@@ -63,7 +108,7 @@ public:
     }
     bool running() const { return static_cast<bool>(process); }
 
-    QByteArray receive(const Target& target) {
+    QByteArray receive(const Target& target, quint64& subscription) {
         if (!process && !launch(target)) return {};
         if (WaitForSingleObject(process.value, 0) != WAIT_TIMEOUT || lastFrame.hasExpired(5000)) {
             stop();
@@ -78,24 +123,27 @@ public:
             }
             verified = true;
         }
+        flush();
+        if (!verified) return {};
         DWORD available{};
         if (!PeekNamedPipe(pipe.handle.value, nullptr, 0, nullptr, &available, nullptr)) {
             stop();
             return {};
         }
         if (!remaining) {
-            if (available < sizeof(remaining)) return {};
-            if (!transfer(pipe.handle.value, false, &remaining, sizeof(remaining), 100)
-                || remaining < 24 || remaining > 25 * 1024 * 1024) {
+            char prefix[AgentPacket::PrefixSize]{};
+            if (available < sizeof(prefix)) return {};
+            if (!transfer(pipe.handle.value, false, prefix, sizeof(prefix), 100)
+                || !AgentPacket::readPrefix(prefix, remaining, recipient, AgentPacket::MaxFrameSize)) {
                 stop();
                 return {};
             }
-            available -= sizeof(remaining);
+            available -= sizeof(prefix);
             frame.clear();
             frame.reserve(remaining);
         }
         if (!available) return {};
-        const DWORD read = qMin(remaining, available);
+        const DWORD read = qMin<DWORD>(remaining, available);
         const auto offset = frame.size();
         frame.resize(offset + read);
         if (!transfer(pipe.handle.value, false, frame.data() + offset, read, 100)) {
@@ -108,21 +156,27 @@ public:
         QByteArray payload;
         ScreenData data;
         if (Protocol::parseMessage(frame, header, payload) != frame.size()
-            || header.type != MessageType::SCREEN_DATA || !data.decode(payload)
-            || !data.width || !data.height || data.imageData.isEmpty()) {
+            || (recipient ? !AgentPacket::fromAgent(header.type, payload)
+                          : (header.type != MessageType::SCREEN_DATA || !data.decode(payload)
+                             || !data.width || !data.height || data.imageData.isEmpty()))) {
             stop();
             return {};
         }
-        lastFrame.restart();
+        subscription = recipient;
+        if (!recipient) lastFrame.restart();
         return std::move(frame);
     }
 
-    void sendInput(QByteArray packet) {
-        if (!verified || packet.isEmpty() || packet.size() > 8192) return;
-        DWORD length = static_cast<DWORD>(packet.size());
-        packet.prepend(reinterpret_cast<char*>(&length), sizeof(length));
-        if (!transfer(pipe.handle.value, true, packet.data(), static_cast<DWORD>(packet.size()), 100))
+    void sendInput(QByteArray packet, quint64 subscription = 0) {
+        if (!verified || packet.isEmpty()
+            || packet.size() > (subscription ? AgentPacket::MaxSharedSize : AgentPacket::MaxInputSize)) return;
+        if (queued + packet.size() > 3 * AgentPacket::MaxSharedSize || outgoing.size() >= 4096) {
             stop();
+            return;
+        }
+        outgoing.enqueue(AgentPacket::wrap(subscription, std::move(packet)));
+        queued += outgoing.constLast().size();
+        flush();
     }
 };
 }
