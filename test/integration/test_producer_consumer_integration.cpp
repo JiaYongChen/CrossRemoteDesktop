@@ -879,8 +879,8 @@ QByteArray versionRequest(const QString& scenario) {
     if (scenario == "incompatible") ++request.rdcp.version;
     if (scenario == "missing-required") request.rdcp.supported &= ~Rdcp::MutualProof;
     if (scenario == "unsupported-required") {
-        request.rdcp.supported |= Rdcp::WindowsLogin;
-        request.rdcp.required |= Rdcp::WindowsLogin;
+        request.rdcp.supported |= Rdcp::ConsolePreview;
+        request.rdcp.required |= Rdcp::ConsolePreview;
     }
     if (scenario == "no-clipboard") request.rdcp.supported &= ~Rdcp::Clipboard;
     if (scenario == "no-prefs") request.rdcp.supported &= ~Rdcp::EncodePrefs;

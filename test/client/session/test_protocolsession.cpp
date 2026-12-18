@@ -45,18 +45,18 @@ private slots:
         int events = 0;
         connect(&session, &ProtocolSession::desktopStateChanged, this,
                 [&](DesktopState state, bool readOnly) {
-            QCOMPARE(state, DesktopState::Unlocking);
+            QCOMPARE(state, DesktopState::Waiting);
             QVERIFY(readOnly);
             ++events;
         });
         QByteArray bytes(2, char(1));
-        bytes[0] = static_cast<char>(DesktopState::Unlocking);
+        bytes[0] = static_cast<char>(DesktopState::Waiting);
         mock.injectMessage(MessageType::DESKTOP_STATE, bytes);
         mock.mockAuthenticated = true;
         mock.injectMessage(MessageType::DESKTOP_STATE, bytes.left(1));
         mock.injectMessage(MessageType::DESKTOP_STATE, bytes + 'x');
         mock.injectMessage(MessageType::DESKTOP_STATE, QByteArray::fromHex("ff01"));
-        mock.injectMessage(MessageType::DESKTOP_STATE, QByteArray::fromHex("0102"));
+        mock.injectMessage(MessageType::DESKTOP_STATE, QByteArray::fromHex("0002"));
         // 只有认证状态的普通连接没有协商 Windows 服务的扩展状态。
         for (auto state : {DesktopState::NativeSignIn, DesktopState::NativeUnavailable,
                            DesktopState::RdpActive, DesktopState::RdpRecovering, DesktopState::RdpFailed}) {

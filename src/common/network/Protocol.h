@@ -29,12 +29,13 @@ enum class MessageType : quint32 {
     ENCODE_PREFS                = 0x0005,   // 编码偏好（编码参数）单向通知：客户端 → 服务端
 
     DESKTOP_STATE               = 0x0006,
+    // 保留旧登录消息编号，所有连接均拒绝收发。
     LOGIN_CHALLENGE             = 0x0007,
     LOGIN_ENVELOPE              = 0x0008,
     LOGIN_RESULT                = 0x0009,
     // 0x000A 保留给旧版设备配对消息，不再使用。
-    LOGIN_CANCEL                = 0x000B, // 取消尚未提交的本次挑战，不包含登录凭据
-    LOGIN_REQUEST               = 0x000C, // 用户主动重新打开登录框，引用本连接撤销的挑战
+    LOGIN_CANCEL                = 0x000B,
+    LOGIN_REQUEST               = 0x000C,
 
     // 屏幕数据 (0x10xx)
     SCREEN_DATA             = 0x1001,
@@ -73,12 +74,10 @@ namespace Rdcp {
         return (negotiated & DesktopState) != 0;
     case MessageType::LOGIN_REQUEST:
     case MessageType::LOGIN_CANCEL:
-        return (negotiated & (NativeSignIn | WindowsLogin | DesktopState))
-            == (NativeSignIn | WindowsLogin | DesktopState);
     case MessageType::LOGIN_CHALLENGE:
     case MessageType::LOGIN_ENVELOPE:
     case MessageType::LOGIN_RESULT:
-        return (negotiated & WindowsLogin) != 0;
+        return false;
     case MessageType::CLIPBOARD_DATA:
     case MessageType::CLIPBOARD_SUBSCRIBE:
     case MessageType::CLIPBOARD_FILE_REQUEST:
@@ -158,7 +157,7 @@ struct BaseMessage : public IMessageCodec {
 enum class DesktopState : quint8 {
     Waiting, SigningIn, Unlocking, Manual, OtherUser, CaptureUnavailable,
     Ready, LoginFailed, SessionUnavailable, CaptureStarting, NativeSignIn, NativeUnavailable,
-    RdpActive, RdpRecovering, RdpFailed // 仅协商 RdpRecovery 后可用
+    RdpActive, RdpRecovering, RdpFailed // 保留旧状态编号，不再支持会话切换
 };
 
 // 连接意图只能缩小权限，授权来自服务端。

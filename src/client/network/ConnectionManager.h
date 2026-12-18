@@ -49,17 +49,14 @@ public:
 
     // 状态查询
     virtual bool isConnected() const;
-    [[nodiscard]] bool nativeSignIn() const {
-        return m_authenticated && m_manualConnection && m_unattended && !m_self && (m_negotiated & Rdcp::NativeSignIn);
-    }
-    [[nodiscard]] bool rdpRecovery() const {
-        return !m_viewOnly && nativeSignIn() && (m_negotiated & Rdcp::RdpRecovery);
+    [[nodiscard]] bool consolePreview() const {
+        return m_authenticated && m_manualConnection && m_unattended && !m_self
+            && (m_negotiated & Rdcp::ConsolePreview);
     }
     [[nodiscard]] bool acceptsDesktopState(const QByteArray& payload) const;
     [[nodiscard]] bool isUnattended() const { return m_unattended; }
 #ifdef Q_OS_WIN
     [[nodiscard]] QByteArray deviceDigest() const;
-    [[nodiscard]] bool manualConnection() const { return m_manualConnection; }
 #endif
     [[nodiscard]] QByteArray peerDigest() const;
     virtual bool isAuthenticated() const;
@@ -97,7 +94,6 @@ signals:
     // 会话事件（版本交换/认证的预期结果，非系统故障）
     void authenticated();
     void clipboardActiveChanged(bool active);
-    void loginMessage(MessageType type, const QByteArray& payload);
     void authenticationFailed(AuthResult result, const QString& message);
     void versionMismatched(const QString& reason, const QString& details);
 
@@ -181,10 +177,10 @@ private:
     /// 不持久化——不会被 onTcpError/onConnectionTimeout 读取或修改。
     bool m_userInitiatedDisconnect = false;
     bool m_viewOnly = false;
-    bool m_systemSignIn = false;
+    bool m_serverViewOnly = false;
     bool m_clipboardEnabled = false;
     bool m_clipboardActive = false;
-    bool m_desktopAllowsClipboard = false;
+    bool m_desktopAllowsControl = false;
     bool m_userInitiated = false;
     bool m_manualConnection = false;
     bool m_unattended = false;

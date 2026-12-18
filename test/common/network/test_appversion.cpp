@@ -86,63 +86,68 @@ private slots:
         }
     }
 
-    void nativeSignInRequiresLoginAndDesktopState() {
+    void consolePreviewRequiresDesktopState() {
         const auto app = QStringLiteral("5.0.0");
-        // 显式声明可选能力，测试不依赖运行测试的操作系统。
-        auto full = Rdcp::serviceOffer();
+        const auto service = Rdcp::serviceOffer();
+        QCOMPARE(Rdcp::ConsolePreview, 1u << 8);
+        QVERIFY(service.supported & Rdcp::ConsolePreview);
+        QVERIFY(!(service.required & Rdcp::ConsolePreview));
+        QVERIFY(!(Rdcp::serverOffer().supported & Rdcp::ConsolePreview));
+        quint32 common{};
+        QCOMPARE(Rdcp::negotiate(app, service, app, {}, common), Rdcp::Status::Ok);
+#ifdef Q_OS_WIN
+        QVERIFY(common & Rdcp::ConsolePreview);
+#else
+        QVERIFY(!(common & Rdcp::ConsolePreview));
+#endif
+        // 显式声明能力，跨平台核对依赖和双向协商。
+        auto full = service;
         full.required = Rdcp::Required;
-        quint32 common = 0;
-        QCOMPARE(Rdcp::negotiate(app, full, app, Rdcp::serviceOffer(), common), Rdcp::Status::Ok);
-        QVERIFY(common & Rdcp::NativeSignIn);
-        QVERIFY(Rdcp::allows(common, MessageType::LOGIN_CANCEL));
-        for (auto missing : {Rdcp::NativeSignIn, Rdcp::WindowsLogin, Rdcp::DesktopState}) {
+        QCOMPARE(Rdcp::negotiate(app, full, app, full, common), Rdcp::Status::Ok);
+        QVERIFY(common & Rdcp::ConsolePreview);
+        for (auto missing : {Rdcp::ConsolePreview, Rdcp::DesktopState}) {
             auto limited = full;
             limited.supported &= ~missing;
-            QVERIFY(!Rdcp::allows(limited.supported, MessageType::LOGIN_CANCEL));
             for (bool swap : {false, true}) {
                 auto peer = swap ? full : limited;
                 auto local = swap ? limited : full;
                 QCOMPARE(Rdcp::negotiate(app, peer, app, local, common), Rdcp::Status::Ok);
-                QCOMPARE(common, limited.supported & ~(Rdcp::NativeSignIn | Rdcp::RdpRecovery));
-                QVERIFY(!Rdcp::allows(common, MessageType::LOGIN_CANCEL));
-                QCOMPARE(Rdcp::allows(common, MessageType::LOGIN_CHALLENGE), missing != Rdcp::WindowsLogin);
-                // 若任一方强制要求原生登录能力，则不能静默降级。
-                (swap ? peer : local).required |= Rdcp::NativeSignIn;
+                QCOMPARE(common, limited.supported & ~Rdcp::ConsolePreview);
+                (swap ? peer : local).required |= Rdcp::ConsolePreview;
                 QCOMPARE(Rdcp::negotiate(app, peer, app, local, common), Rdcp::Status::MissingCapability);
                 QCOMPARE(common, 0u);
             }
         }
     }
 
-    void rdpRecoveryRequiresCompleteNativeSignIn() {
+    void retiredLoginCapabilitiesNeverAuthorizeMessages() {
         const auto app = QStringLiteral("5.0.0");
-        const auto service = Rdcp::serviceOffer();
-        QVERIFY(service.supported & Rdcp::RdpRecovery);
-        QVERIFY(!(service.required & Rdcp::RdpRecovery));
-        QVERIFY(!(Rdcp::serverOffer().supported & Rdcp::RdpRecovery));
+        const auto current = Rdcp::serviceOffer();
+        const auto retired = Rdcp::WindowsLogin | Rdcp::NativeSignIn | Rdcp::RdpRecovery;
+        QVERIFY(!(current.supported & retired));
+        QVERIFY(!(Rdcp::ClientCapabilities & retired));
+        auto legacy = current;
+        legacy.supported = (legacy.supported & ~Rdcp::ConsolePreview) | retired;
         quint32 common{};
-        QCOMPARE(Rdcp::negotiate(app, service, app, {}, common), Rdcp::Status::Ok);
-#ifdef Q_OS_WIN
-        QVERIFY(common & Rdcp::RdpRecovery);
-#else
-        QVERIFY(!(common & Rdcp::RdpRecovery));
-#endif
-        auto full = service;
-        full.required = Rdcp::Required;
-        for (auto missing : {Rdcp::RdpRecovery, Rdcp::NativeSignIn, Rdcp::WindowsLogin, Rdcp::DesktopState}) {
-            auto limited = full;
-            limited.supported &= ~missing;
+        for (const auto& peer : {current, legacy}) {
             for (bool swap : {false, true}) {
-                auto peer = swap ? full : limited;
-                auto local = swap ? limited : full;
-                QCOMPARE(Rdcp::negotiate(app, peer, app, local, common), Rdcp::Status::Ok);
-                QVERIFY(!(common & Rdcp::RdpRecovery));
-                QCOMPARE(bool(common & Rdcp::NativeSignIn), missing == Rdcp::RdpRecovery);
-                (swap ? peer : local).required |= Rdcp::RdpRecovery;
-                QCOMPARE(Rdcp::negotiate(app, peer, app, local, common), Rdcp::Status::MissingCapability);
-                QCOMPARE(common, 0u);
+                const auto& first = swap ? peer : legacy;
+                const auto& second = swap ? legacy : peer;
+                QCOMPARE(Rdcp::negotiate(app, first, app, second, common), Rdcp::Status::Ok);
+                QCOMPARE(common, current.supported & ~Rdcp::ConsolePreview);
+                QVERIFY(Rdcp::allows(common, MessageType::DESKTOP_STATE));
             }
         }
+        for (auto bit : {Rdcp::WindowsLogin, Rdcp::NativeSignIn, Rdcp::RdpRecovery}) {
+            auto mandatory = legacy;
+            mandatory.required |= bit;
+            QCOMPARE(Rdcp::negotiate(app, mandatory, app, legacy, common), Rdcp::Status::MissingCapability);
+            QCOMPARE(Rdcp::negotiate(app, legacy, app, mandatory, common), Rdcp::Status::MissingCapability);
+            QCOMPARE(common, 0u);
+        }
+        for (auto type : {MessageType::LOGIN_CHALLENGE, MessageType::LOGIN_ENVELOPE, MessageType::LOGIN_RESULT,
+                          MessageType::LOGIN_REQUEST, MessageType::LOGIN_CANCEL})
+            QVERIFY(!Rdcp::allows(0xffffffffu, type));
     }
 
     void refusesDowngrade() {

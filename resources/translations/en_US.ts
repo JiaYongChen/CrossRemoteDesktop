@@ -609,14 +609,6 @@ Remote technical version %1, RDCP %2</translation>
         <source>无法读取本机识别码</source>
         <translation>Cannot read local access code</translation>
     </message>
-    <message>
-        <source>无法清理登录凭据</source>
-        <translation>Unable to remove sign-in credentials</translation>
-    </message>
-    <message>
-        <source>请在 Windows 凭据管理器中移除该目标的 UltraDesktop 记录。服务端身份已保留。</source>
-        <translation>Remove this device’s UltraDesktop entry in Windows Credential Manager. The server identity has been retained.</translation>
-    </message>
 </context>
 <context>
     <name>NavPanel</name>
@@ -655,24 +647,8 @@ Remote technical version %1, RDCP %2</translation>
 <context>
     <name>RemoteDesktopSession</name>
     <message>
-        <source>同一 Windows 用户正在使用 RDP。断开 RDP 后将自动尝试恢复原桌面。</source>
-        <translation>This Windows account is using RDP. UltraDesktop will try to restore the desktop when RDP disconnects.</translation>
-    </message>
-    <message>
-        <source>RDP 已断开，正在等待 Windows 验证以恢复原桌面。恢复后，被控机的显示器可能会显示桌面。</source>
-        <translation>RDP has disconnected. Waiting for Windows authentication to restore the desktop. The desktop may become visible on the remote computer&apos;s monitor.</translation>
-    </message>
-    <message>
-        <source>无法恢复原 RDP 会话。请检查 Windows 登录状态后重新连接。</source>
-        <translation>Could not restore the original RDP session. Check the Windows sign-in status and reconnect.</translation>
-    </message>
-    <message>
         <source>其他用户正在使用此电脑，无法接管桌面。</source>
         <translation>Another user is using this computer. Their desktop is unavailable.</translation>
-    </message>
-    <message>
-        <source>控制台会话不可用，请检查远程桌面连接。</source>
-        <translation>The console session is unavailable. Check for a Remote Desktop connection.</translation>
     </message>
     <message>
         <source>Windows 已登录，正在等待画面…</source>
@@ -699,10 +675,6 @@ Remote technical version %1, RDCP %2</translation>
         <translation>Login Locked</translation>
     </message>
     <message>
-        <source>Windows 登录未完成，请检查凭据后重新连接。</source>
-        <translation>Windows sign-in did not complete. Check your credentials and reconnect.</translation>
-    </message>
-    <message>
         <source>确定</source>
         <translation>OK</translation>
     </message>
@@ -723,20 +695,20 @@ Remote technical version %1, RDCP %2</translation>
         <translation>The desktop is temporarily unavailable. Check the display output, Remote Desktop session, or system security prompts.</translation>
     </message>
     <message>
-        <source>已取消登录，连接已保留。</source>
-        <translation>Sign-in canceled. You are still connected.</translation>
+        <source>正在等待被控端登录或解锁 Windows。</source>
+        <translation>Waiting for someone to sign in to Windows or unlock the remote computer.</translation>
     </message>
     <message>
-        <source>正在等待 Windows 会话…</source>
-        <translation>Waiting for the Windows session…</translation>
+        <source>被控端控制台暂不可用。请在该电脑上登录或解锁 Windows。</source>
+        <translation>The remote console is temporarily unavailable. Sign in to Windows or unlock the remote computer.</translation>
     </message>
     <message>
-        <source>正在等待被控机登录。</source>
-        <translation>Waiting for someone to sign in on the remote PC.</translation>
+        <source>无法显示 Windows 登录预览。请在被控端登录或解锁 Windows。</source>
+        <translation>The Windows sign-in preview is unavailable. Sign in to Windows or unlock the remote computer.</translation>
     </message>
     <message>
-        <source>Windows 登录画面暂不可用，可能受到系统或显示输出限制。可通过登录框或在被控机上登录。</source>
-        <translation>The Windows sign-in screen is unavailable. System policy or display output may prevent sharing. Use the sign-in dialog or sign in on the remote PC.</translation>
+        <source>登录预览仅供查看，请在被控端登录或解锁 Windows。</source>
+        <translation>This sign-in preview is view-only. Sign in to Windows or unlock the remote computer.</translation>
     </message>
 </context>
 <context>
@@ -1415,109 +1387,6 @@ Remote technical version %1, RDCP %2</translation>
     <message>
         <source>已取消管理员授权。仍可连接其他电脑。</source>
         <translation>Administrator approval was cancelled. You can still connect to other computers.</translation>
-    </message>
-</context>
-<context>
-    <name>WindowsLogin</name>
-    <message>
-        <source>%1 秒后恢复 RDP 原桌面</source>
-        <translation>Restoring your RDP desktop in %1 seconds</translation>
-    </message>
-    <message>
-        <source>恢复后，被控电脑的实体屏幕可能显示该桌面。</source>
-        <translation>The restored desktop may be visible on the remote computer&apos;s monitor.</translation>
-    </message>
-    <message>
-        <source>恢复 RDP 原桌面</source>
-        <translation>Restore original RDP desktop</translation>
-    </message>
-    <message>
-        <source>手动恢复 RDP 原桌面</source>
-        <translation>Restore original RDP desktop manually</translation>
-    </message>
-    <message>
-        <source>登录远程 Windows</source>
-        <translation>Sign in to remote Windows</translation>
-    </message>
-    <message>
-        <source>请使用有效的 Windows 本地用户名和密码。</source>
-        <translation>Enter a valid local Windows username and password.</translation>
-    </message>
-    <message>
-        <source>无法加密 Windows 登录凭据。</source>
-        <translation>Could not encrypt the Windows sign-in credentials.</translation>
-    </message>
-    <message>
-        <source>服务端身份已变更，已取消 Windows 登录。</source>
-        <translation>The server’s identity has changed. Windows sign-in was canceled.</translation>
-    </message>
-    <message>
-        <source>Windows 用户名</source>
-        <translation>Windows username</translation>
-    </message>
-    <message>
-        <source>Windows 密码</source>
-        <translation>Windows password</translation>
-    </message>
-    <message>
-        <source>记住 Windows 登录凭据</source>
-        <translation>Remember Windows sign-in credentials</translation>
-    </message>
-    <message>
-        <source>登录</source>
-        <translation>Sign in</translation>
-    </message>
-    <message>
-        <source>取消</source>
-        <translation>Cancel</translation>
-    </message>
-    <message>
-        <source>Windows 账户已锁定，已停止登录。</source>
-        <translation>The Windows account is locked. Sign-in has stopped.</translation>
-    </message>
-    <message>
-        <source>Windows 账户已禁用，已停止登录。</source>
-        <translation>The Windows account is disabled. Sign-in has stopped.</translation>
-    </message>
-    <message>
-        <source>Windows 用户名或密码错误，已停止登录。</source>
-        <translation>Incorrect Windows username or password. Sign-in has stopped.</translation>
-    </message>
-    <message>
-        <source>Windows 登录未完成，请重新连接。</source>
-        <translation>Windows sign-in did not finish. Please reconnect.</translation>
-    </message>
-    <message>
-        <source>原生画面只读，取消后保持连接。</source>
-        <translation>The Windows sign-in screen is read-only. Canceling keeps you connected.</translation>
-    </message>
-    <message>
-        <source>取消后保持连接。</source>
-        <translation>Canceling keeps you connected.</translation>
-    </message>
-    <message>
-        <source>%1 秒后自动登录 Windows</source>
-        <translation>Signing in to Windows in %1 seconds</translation>
-    </message>
-    <message>
-        <source>用户名或密码错误，请重试。</source>
-        <translation>Incorrect username or password. Try again.</translation>
-    </message>
-    <message>
-        <source>本地账户</source>
-        <translation>Local account</translation>
-    </message>
-    <message>
-        <source>不支持 PIN</source>
-        <translation>PINs are not supported</translation>
-    </message>
-    <message>
-        <source>Windows 登录未完成。</source>
-        <translation>Windows sign-in did not complete.</translation>
-    </message>
-    <message>
-        <source>手动登录 Windows</source>
-        <translation>Sign in to Windows manually</translation>
     </message>
 </context>
 </TS>

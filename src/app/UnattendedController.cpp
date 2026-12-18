@@ -25,7 +25,6 @@
 #include "common/logging/LoggingCategories.h"
 #include "common/network/ServerState.h"
 #include "common/platform/DeviceIdentity.h"
-#include "LoginEnvelope.h"
 
 #include <shellapi.h>
 #include <shlobj.h>

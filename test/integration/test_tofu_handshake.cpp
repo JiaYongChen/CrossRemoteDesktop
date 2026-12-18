@@ -86,8 +86,8 @@ private slots:
     void authenticationRejectedEmitsSignal();
     void missingServerProofRefused();
 #if defined(Q_OS_WIN) && defined(UD_TEST_IDENTITY)
-    void rdpRecoveryStates_data();
-    void rdpRecoveryStates();
+    void consolePreviewStates_data();
+    void consolePreviewStates();
     void localServiceIdentity_data();
     void localServiceIdentity();
 #endif
@@ -746,14 +746,23 @@ void TofuHandshakeTest::authenticationRejectedEmitsSignal() {
 }
 
 #if defined(Q_OS_WIN) && defined(UD_TEST_IDENTITY)
-void TofuHandshakeTest::rdpRecoveryStates_data() {
+void TofuHandshakeTest::consolePreviewStates_data() {
     QTest::addColumn<bool>("supported");
-    QTest::newRow("new-service-and-background-reconnect") << true;
-    QTest::newRow("legacy-service") << false;
+    QTest::addColumn<bool>("requestedViewOnly");
+    QTest::addColumn<bool>("forcedViewOnly");
+    QTest::newRow("preview-and-background-reconnect") << true << false << false;
+    QTest::newRow("requested-view-only") << true << true << false;
+    QTest::newRow("forced-view-only") << true << false << true;
+    QTest::newRow("legacy-service") << false << false << false;
 }
 
-void TofuHandshakeTest::rdpRecoveryStates() {
+void TofuHandshakeTest::consolePreviewStates() {
     QFETCH(bool, supported);
+    QFETCH(bool, requestedViewOnly);
+    QFETCH(bool, forcedViewOnly);
+    const bool readOnly = requestedViewOnly || forcedViewOnly;
+    const bool reconnect = supported && !readOnly;
+    const auto retired = Rdcp::WindowsLogin | Rdcp::NativeSignIn | Rdcp::RdpRecovery;
     TcpServer server;
     startTlsServer(server, 0);
     const auto host = QStringLiteral("127.0.0.1");
@@ -768,11 +777,12 @@ void TofuHandshakeTest::rdpRecoveryStates() {
     const auto digest = server.sslCertificate().digest(QCryptographicHash::Sha256);
     ConnectionManager client;
     client.setAccessCode(code);
+    client.setViewOnly(requestedViewOnly);
     client.setClipboardEnabled(true);
-    client.setAutoReconnect(true);
+    client.setAutoReconnect(reconnect);
     client.setReconnectInterval(1000);
     client.connectToHost(host, port);
-    for (int attempt = 1; attempt <= (supported ? 2 : 1); ++attempt) {
+    for (int attempt = 1; attempt <= (reconnect ? 2 : 1); ++attempt) {
         QTRY_COMPARE_WITH_TIMEOUT(m_serverSockets.size(), attempt, 5000);
         auto* socket = m_serverSockets.last();
         MessageHeader header{};
@@ -788,14 +798,17 @@ void TofuHandshakeTest::rdpRecoveryStates() {
         receive(MessageType::VERSION_EXCHANGE);
         VersionExchange hello;
         QVERIFY(hello.decode(payload));
-        QVERIFY(hello.rdcp.supported & Rdcp::RdpRecovery);
+        QVERIFY(hello.rdcp.supported & Rdcp::ConsolePreview);
+        QVERIFY(!(hello.rdcp.supported & retired));
+        QCOMPARE(hello.viewOnly, requestedViewOnly);
         QCOMPARE(hello.userInitiated, attempt == 1);
         const QByteArray salt(AccessProof::Bytes, attempt == 1 ? 'a' : 'b');
         VersionExchangeResponse version;
         version.appVersion = QCoreApplication::applicationVersion();
         version.unattended = true;
         version.rdcp = Rdcp::serviceOffer();
-        if (!supported) version.rdcp.supported &= ~Rdcp::RdpRecovery;
+        if (!supported)
+            version.rdcp.supported = (version.rdcp.supported & ~Rdcp::ConsolePreview) | retired;
         version.saltHex = QString::fromLatin1(salt.toHex());
         version.iterations = AccessProof::Iterations;
         version.keyLength = AccessProof::Bytes;
@@ -805,51 +818,83 @@ void TofuHandshakeTest::rdpRecoveryStates() {
         AuthenticationRequest request;
         QVERIFY(request.decode(payload));
         QCOMPARE(request.passwordHash, QString::fromLatin1(AccessProof::client(key, digest).toHex()));
-        QVERIFY(!client.rdpRecovery());
+        QVERIFY(!client.consolePreview());
         AuthenticationResponse ok;
         ok.result = AuthResult::SUCCESS;
         ok.serverProof = AccessProof::server(key, digest);
         socket->write(Protocol::createMessage(MessageType::AUTHENTICATION_RESPONSE, ok));
         QTRY_VERIFY_WITH_TIMEOUT(client.isAuthenticated(), 3000);
-        QCOMPARE(client.nativeSignIn(), attempt == 1);
-        QCOMPARE(client.rdpRecovery(), supported && attempt == 1);
+        const bool preview = supported && attempt == 1;
+        QCOMPARE(client.consolePreview(), preview);
 
         QSignalSpy states(&client, &ConnectionManager::messageReceived);
         QSignalSpy sharing(&client, &ConnectionManager::clipboardActiveChanged);
-        const auto report = [&](DesktopState state) {
+        const auto report = [&](DesktopState state, bool restricted) {
             BaseMessage message;
-            message.data = QByteArray(2, char(0));
-            message.data[0] = static_cast<char>(state);
+            message.data = QByteArray(1, static_cast<char>(state)) + static_cast<char>(restricted);
             socket->write(Protocol::createMessage(MessageType::DESKTOP_STATE, message));
         };
-        report(DesktopState::SessionUnavailable);
-        QTRY_COMPARE_WITH_TIMEOUT(states.size(), 1, 3000);
-        if (!supported || attempt == 2) {
-            // 缺少协商能力或后台自动重连，均不能触发任何恢复流程。
-            report(DesktopState::RdpRecovering);
-            QTRY_VERIFY_WITH_TIMEOUT(!client.isAuthenticated(), 3000);
-            QCOMPARE(states.size(), 1);
-            QVERIFY(sharing.isEmpty());
-            break;
+        BaseMessage sample;
+        sample.data = QByteArray(32, 'x');
+        const auto tryBlockedMessages = [&] {
+            for (auto type : {MessageType::MOUSE_EVENT, MessageType::KEYBOARD_EVENT,
+                              MessageType::CLIPBOARD_SUBSCRIBE, MessageType::CLIPBOARD_DATA,
+                              MessageType::CLIPBOARD_FILE_REQUEST, MessageType::FILE_TRANSFER_INIT})
+                client.sendMessage(type, sample);
+            socket->write(Protocol::createMessage(MessageType::CLIPBOARD_DATA, sample));
+        };
+
+        // 对端误发的旧挑战不能上送 UI，客户端也不能向旧服务回传任何登录消息。
+        for (auto type : {MessageType::LOGIN_CHALLENGE, MessageType::LOGIN_RESULT, MessageType::LOGIN_REQUEST,
+                          MessageType::LOGIN_CANCEL, MessageType::LOGIN_ENVELOPE}) {
+            socket->write(Protocol::createMessage(type, sample));
+            client.sendMessage(type, sample);
         }
-        for (auto state : {DesktopState::RdpActive, DesktopState::RdpRecovering, DesktopState::RdpFailed}) {
+        tryBlockedMessages();
+        report(DesktopState::SessionUnavailable, forcedViewOnly);
+        QTRY_COMPARE_WITH_TIMEOUT(states.size(), 1, 3000);
+        QCOMPARE(states.first().first().value<MessageType>(), MessageType::DESKTOP_STATE);
+        QVERIFY(sharing.isEmpty());
+
+        QList<DesktopState> blocked{DesktopState::Waiting, DesktopState::CaptureStarting};
+        if (preview) blocked << DesktopState::NativeSignIn << DesktopState::NativeUnavailable;
+        for (const auto state : blocked) {
             states.clear();
             sharing.clear();
-            report(DesktopState::Ready);
-            // 上一轮被阻止的输入、剪贴板和文件请求都不能出现在下一次订阅之前。
-            receive(MessageType::CLIPBOARD_SUBSCRIBE);
-            QCOMPARE(payload, QByteArray(1, char(1)));
-            report(state);
+            tryBlockedMessages();
+            // 即使后续 Ready 没有重申限制，主动仅查看与被控端强制只读都不能升级权限。
+            report(DesktopState::Ready, false);
+            QTRY_COMPARE_WITH_TIMEOUT(states.size(), 1, 3000);
+            if (readOnly) {
+                tryBlockedMessages();
+            } else {
+                // 上一轮受限时的输入和共享请求不能排在订阅之前。
+                receive(MessageType::CLIPBOARD_SUBSCRIBE);
+                QCOMPARE(payload, QByteArray(1, char(1)));
+                client.sendMessage(MessageType::MOUSE_EVENT, sample);
+                receive(MessageType::MOUSE_EVENT);
+                QCOMPARE(payload, sample.data);
+            }
+            report(state, forcedViewOnly);
             QTRY_COMPARE_WITH_TIMEOUT(states.size(), 2, 3000);
             QCOMPARE(states.last().at(1).toByteArray().at(0), static_cast<char>(state));
-            QCOMPARE(sharing.size(), 2);
-            QVERIFY(sharing.first().first().toBool());
-            QVERIFY(!sharing.last().first().toBool());
-            for (auto type : {MessageType::MOUSE_EVENT, MessageType::KEYBOARD_EVENT,
-                              MessageType::CLIPBOARD_DATA, MessageType::FILE_TRANSFER_INIT})
-                client.sendMessage(type, BaseMessage{});
+            if (readOnly) {
+                QVERIFY(sharing.isEmpty());
+            } else {
+                QCOMPARE(sharing.size(), 2);
+                QVERIFY(sharing.first().first().toBool());
+                QVERIFY(!sharing.last().first().toBool());
+            }
         }
-        socket->disconnectFromHost();
+        tryBlockedMessages();
+        if (reconnect && attempt == 1) {
+            socket->disconnectFromHost();
+        } else {
+            // 旧服务和后台重连禁止扩展预览。即使已协商预览，也禁止旧 RDP 恢复状态。
+            report(preview ? DesktopState::RdpRecovering : DesktopState::NativeSignIn, false);
+            QTRY_VERIFY_WITH_TIMEOUT(!client.isAuthenticated(), 3000);
+            QCOMPARE(states.size(), 2);
+        }
         QTRY_COMPARE_WITH_TIMEOUT(socket->state(), QAbstractSocket::UnconnectedState, 3000);
         QCOMPARE(socket->bytesAvailable(), 0);
     }
@@ -984,7 +1029,7 @@ void TofuHandshakeTest::localServiceIdentity() {
     QSignalSpy authenticated(&client, &ConnectionManager::authenticated);
     QSignalSpy errors(&client, &ConnectionManager::errorOccurred);
     QSignalSpy retry(&client, &ConnectionManager::reconnecting);
-    QSignalSpy pairing(&client, &ConnectionManager::loginMessage);
+    QSignalSpy messages(&client, &ConnectionManager::messageReceived);
     QSignalSpy prompt(&client, &ConnectionManager::authenticationFailed);
     client.connectToHost(host, port);
     QTRY_VERIFY_WITH_TIMEOUT(!authenticated.isEmpty() || !errors.isEmpty(), 5000);
@@ -992,7 +1037,7 @@ void TofuHandshakeTest::localServiceIdentity() {
         QCOMPARE(authenticated.count(), 1);
         QVERIFY(client.isSelfConnection());
         QVERIFY(client.isAuthenticated());
-        QVERIFY(!client.rdpRecovery());
+        QVERIFY(!client.consolePreview());
         QVERIFY(errors.isEmpty());
         QVERIFY(!sent.contains(MessageType::ENCODE_PREFS));
     } else {
@@ -1050,7 +1095,7 @@ void TofuHandshakeTest::localServiceIdentity() {
     QVERIFY(!sent.contains(MessageType::AUTHENTICATION_REQUEST));
     QVERIFY(!sent.contains(MessageType::LOGIN_CHALLENGE));
     QVERIFY(client.isSelfConnection());
-    QVERIFY(pairing.isEmpty());
+    QVERIFY(messages.isEmpty());
     QVERIFY(prompt.isEmpty());
     QVERIFY(retry.isEmpty());
     QCOMPARE(settings.value("trusted_certs").toJsonObject(), initialTrust);

@@ -14,7 +14,6 @@
 #include <mach/task.h>
 #endif
 
-#include <QtCore/QCryptographicHash>
 #include <QtCore/QDateTime>
 #include <QtCore/QEvent>
 #include <QtCore/QFile>
@@ -45,7 +44,6 @@
 #include "SettingsDialog.h"
 #ifdef Q_OS_WIN
 #include "UnattendedController.h"
-#include "client/session/WindowsLogin.h"
 #include "common/platform/LoopbackIdentity.h"
 #else
 #include "common/config/ProcessingConstants.h"
@@ -152,15 +150,6 @@ MainWindow::MainWindow(SettingsManager *settings, QWidget *parent)
         const auto targetPort = static_cast<quint16>(port);
         ServerTrustStore trust(*m_settings);
         const auto endpoint = ServerTrustStore::endpointFor(host, targetPort);
-#ifdef Q_OS_WIN
-        const auto cert = trust.storedCertificate(endpoint);
-        const auto digest = cert ? cert->digest(QCryptographicHash::Sha256) : QByteArray{};
-        if (!WindowsLogin::forget(host, targetPort, digest)) {
-            QMessageBox::warning(this, tr("无法清理登录凭据"),
-                tr("请在 Windows 凭据管理器中移除该目标的 UltraDesktop 记录。服务端身份已保留。"));
-            return;
-        }
-#endif
         trust.forget(endpoint);
     });
 }

@@ -92,6 +92,7 @@ public:
 // 每个远程连接独立验证识别码。本机自连另经控制台管道与 TLS 双重核验。
 class Peer final : public QSslSocket {
     QByteArray buffer;
+    bool discardPartial = false;
     AuthHandler auth;
     LoginThrottle* throttle{};
     Mode mode = Mode::None;
@@ -150,6 +151,8 @@ class Peer final : public QSslSocket {
             if (size < 0) break;
             if (!size) { abort(); return; }
             buffer.remove(0, size);
+            // 按完整包边界丢弃在上一桌面或登录预览期间开始接收的指令。
+            if (std::exchange(discardPartial, false)) continue;
             process(header.type, payload);
         }
     }
@@ -180,7 +183,6 @@ class Peer final : public QSslSocket {
             exchanged = true;
             access.viewOnly = hello.viewOnly || !access.allowControl;
             access.userInitiated = hello.userInitiated;
-            access.allowLogin = !isLocal() && (negotiated & Rdcp::WindowsLogin);
             if (isLocal()) {
                 send(MessageType::VERSION_EXCHANGE_RESPONSE, reply);
                 authenticate(Authentication::LocalConsole, AuthResult::SUCCESS);
@@ -210,16 +212,6 @@ class Peer final : public QSslSocket {
         }
         if (type == MessageType::VERSION_EXCHANGE) { abort(); return; }
         if (!Rdcp::allows(negotiated, type)) return;
-        if (type == MessageType::LOGIN_CANCEL || type == MessageType::LOGIN_REQUEST) {
-            if (!nativeSignIn() || payload.size() != 32) return;
-            if (type == MessageType::LOGIN_CANCEL && onCancel) onCancel(payload);
-            if (type == MessageType::LOGIN_REQUEST && onRequest) onRequest(payload);
-            return;
-        }
-        if (type == MessageType::LOGIN_ENVELOPE && access.maySignIn() && onEnvelope) {
-            onEnvelope(payload);
-            return;
-        }
         if (type == MessageType::HEARTBEAT_RESPONSE) { active.restart(); return; }
         if (!isLocal() && access.mayControl() && lastState == DesktopState::Ready) {
             if (type == MessageType::CLIPBOARD_SUBSCRIBE) {
@@ -254,9 +246,6 @@ class Peer final : public QSslSocket {
 
 public:
     Access access;
-    // 恢复期间若原会话身份发生变化，本连接不能随后看到同账户的新桌面。
-    bool recoveryFailed = false;
-    const quint64 id = QRandomGenerator::system()->generate64();
     std::function<void()> onAuthorized;
     std::function<void(const QByteArray&)> onInput;
     std::function<void(quint64, const QByteArray&)> onClipboard;
@@ -265,15 +254,9 @@ public:
             && lastState == DesktopState::Ready ? clipboardId : 0;
     }
     void unsubscribe() { subscribe(false); }
-    std::function<void(const QByteArray&)> onEnvelope;
-    std::function<void(const QByteArray&)> onCancel;
-    std::function<void(const QByteArray&)> onRequest;
     [[nodiscard]] bool nativeSignIn() const {
-        return access.maySignIn() && !isLocal() && (negotiated & Rdcp::NativeSignIn);
-    }
-    [[nodiscard]] bool mayRecover() const {
-        return nativeSignIn() && access.mayControl() && (negotiated & Rdcp::RdpRecovery)
-            && !recoveryFailed && state() == ConnectedState && isEncrypted();
+        return access.mayPreview() && !isLocal() && (negotiated & Rdcp::ConsolePreview)
+            && state() == ConnectedState && isEncrypted();
     }
     std::function<Target()> onLocalConnection;
     [[nodiscard]] bool isLocal() const { return localTarget.has_value(); }
@@ -282,7 +265,7 @@ public:
     }
     [[nodiscard]] bool desktopAllowed(const LocalFrontend& frontend, const Target& current,
                                       bool remoteGrant) const {
-        if (state() != ConnectedState || !access.mayView() || recoveryFailed) return false;
+        if (state() != ConnectedState || !access.mayView() || !current.isUnlockedConsole()) return false;
         if (!isLocal()) return remoteGrant;
         return matchesDesktop(current) && frontend.matches(localProcess, localDevice, current);
     }
@@ -370,6 +353,9 @@ public:
     }
     void report(DesktopState state) {
         if (!access.mayView() || (announced && lastState == state)) return;
+        if ((state == DesktopState::NativeSignIn || state == DesktopState::NativeUnavailable)
+            && !nativeSignIn()) return;
+        if (state == DesktopState::Ready && !buffer.isEmpty()) discardPartial = true;
         announced = true;
         if (state != DesktopState::Ready) unsubscribe();
         lastState = state;

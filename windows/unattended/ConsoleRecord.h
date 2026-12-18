@@ -1,7 +1,9 @@
 #pragma once
 
+#include <algorithm>
 #include <cstring>
 #include <deque>
+#include <iterator>
 #include <utility>
 
 #include <windows.h>
@@ -89,6 +91,51 @@ namespace Unattended {
 
 [[nodiscard]] inline QByteArray desktopGrantFor(const std::wstring& sid) {
     return QCryptographicHash::hash(QString::fromStdWString(sid).toUtf8(), QCryptographicHash::Sha256);
+}
+
+[[nodiscard]] inline bool matchesGrant(const AccessSettings& config, const std::wstring& sid) {
+    return config.mode == Mode::AccessCode && !sid.empty()
+        && desktopGrantFor(sid) == QByteArray::fromRawData(
+            reinterpret_cast<const char*>(config.desktopGrant), sizeof(config.desktopGrant));
+}
+
+// 授权绑定用户，采集和输入绑定本次解锁的完整快照。新会话不会继承旧会话的通道。
+[[nodiscard]] inline bool permitsDesktop(const AccessSettings& config, const Target& current) {
+    return current.isUnlockedConsole() && matchesGrant(config, current.sid);
+}
+
+// 只允许同一授权用户的断开会话留在后台。未知、活动或其他用户的会话不参与预览。
+[[nodiscard]] inline bool previewSessionsSafe(const Target& current, const WTS_SESSION_INFOW* list,
+                                              DWORD count, const auto& authorizedSession) {
+    bool found = false;
+    for (DWORD i = 0; i < count; ++i) {
+        const auto& item = list[i];
+        if (!item.SessionId || item.State == WTSListen) continue;
+        if (item.SessionId == current.session) {
+            if (found || (item.State != WTSActive && item.State != WTSConnected)) return false;
+            found = true;
+        } else if (item.State != WTSDisconnected || !authorizedSession(item.SessionId)) return false;
+    }
+    return found;
+}
+
+[[nodiscard]] inline bool previewTarget(const AccessSettings& config, const Target& current) {
+    if (config.mode != Mode::AccessCode || std::all_of(std::begin(config.desktopGrant),
+        std::end(config.desktopGrant), [](BYTE b) { return !b; })) return false;
+    return signInTarget(current, matchesGrant(config, current.sid));
+}
+
+[[nodiscard]] inline bool permitsPreview(const AccessSettings& config, const Target& current) {
+    if (!previewTarget(config, current)) return false;
+    PWTS_SESSION_INFOW list{};
+    DWORD count{};
+    if (!WTSEnumerateSessionsW(nullptr, 0, 1, &list, &count) || !list) return false;
+    const auto release = qScopeGuard([list] { WTSFreeMemory(list); });
+    return previewSessionsSafe(current, list, count, [&config](DWORD other) {
+        Handle user;
+        return WTSQueryUserToken(other, &user.value) && ConsoleDetail::ownsSession(user.value, other)
+            && matchesGrant(config, tokenSid(user.value));
+    }) && consoleTarget() == current;
 }
 
 // 两个状态前缀只描述前端的同步意图。只根据服务当前实际使用的码给出结论。

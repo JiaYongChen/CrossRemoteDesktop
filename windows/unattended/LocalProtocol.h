@@ -22,29 +22,12 @@ inline constexpr wchar_t Channel[] = LR"(\\.\pipe\UltraDesktop.Logon.v2)";
 inline constexpr wchar_t Registry[] = LR"(SOFTWARE\UltraDesktop\Unattended)";
 inline constexpr wchar_t ProviderGuid[] = L"{E2B0B0F2-B052-47F9-B038-F46FB063A1B9}";
 inline constexpr DWORD ProtocolVersion = 2;
-// 保持既有管道编号。废弃的配置和设备审批指令不再接受。
+// 废弃的 Windows 密码兑换及回执指令保留编号，永不复用。预览仅使用 Query + PreviewQuery。
 enum class Command : DWORD {
-    Poll = 2, Query = 5, Redeem, Failed, Succeeded, LocalSession, LocalCertificate,
-    SyncAccess = 11, Health = 13, Attach, InvalidCredentials, AccountLocked, AccountDisabled,
-    Inspect = 18 // 只读，不建立或替换前端绑定
+    Poll = 2, Query = 5, LocalSession = 9, LocalCertificate = 10,
+    SyncAccess = 11, Health = 13, Attach = 14, Inspect = 18
 };
 enum class Mode : DWORD { None, AccessCode = 3, Pending };
-
-// ReportResult 的主状态可能只是通用登录失败，优先使用 Windows 给出的具体子状态。
-// 非凭据错误（包括系统错误、超时及策略限制）禁止触发重新提交。
-[[nodiscard]] inline Command loginFailure(DWORD status, DWORD substatus) {
-    constexpr DWORD Locked = 0xc0000234;
-    constexpr DWORD Disabled = 0xc0000072;
-    constexpr DWORD NoSuchUser = 0xc0000064;
-    constexpr DWORD WrongPassword = 0xc000006a;
-    constexpr DWORD LogonFailure = 0xc000006d;
-    if (status == Locked || substatus == Locked) return Command::AccountLocked;
-    if (status == Disabled || substatus == Disabled) return Command::AccountDisabled;
-    const auto specific = substatus ? substatus : status;
-    if (specific == WrongPassword || specific == NoSuchUser || specific == LogonFailure)
-        return Command::InvalidCredentials;
-    return Command::Failed;
-}
 
 struct Secret {
     wchar_t password[257]{};
@@ -66,8 +49,9 @@ struct Request {
 
 struct Reply {
     DWORD error = ERROR_ACCESS_DENIED;
-    // 前端同步只返回监听端口和服务端指纹。登录组件另用 nonce 绑定一次请求。
+    // 前端同步只返回监听端口和服务端指纹。只读预览使用一次性帧标识。
     std::uint64_t nonce{};
+    // 保留 v2 应答布局，原 Windows 登录相关字段始终留空。
     wchar_t sid[192]{};
     wchar_t account[257]{};
     Secret secret;

@@ -6,48 +6,51 @@
 
 namespace Unattended {
 
-inline Target consoleTarget() {
+namespace ConsoleDetail {
+
+// 一次快照只描述此刻实际附着的控制台。切换期间不推测身份，也不沿用上次的会话。
+[[nodiscard]] inline Target snapshot(DWORD session, DWORD attached, const WTSINFOEX_LEVEL1_W& info,
+                                     DWORD tokenSession, const std::wstring& sid) {
+    if (!session || session == MAXDWORD || session != attached || session != info.SessionId
+        || (info.SessionState != WTSActive && info.SessionState != WTSConnected)
+        || info.LogonTime.QuadPart < 0) return {};
+    const auto since = static_cast<std::uint64_t>(info.LogonTime.QuadPart);
+    if (!tokenSession && sid.empty() && !info.UserName[0])
+        return {session, {}, Console::SignedOut, since};
+    if (tokenSession != session || sid.empty() || !since) return {};
+    if (info.SessionFlags == WTS_SESSIONSTATE_LOCK) return {session, sid, Console::Locked, since};
+    if (info.SessionFlags == WTS_SESSIONSTATE_UNLOCK && info.SessionState == WTSActive)
+        return {session, sid, Console::Unlocked, since};
+    return {};
+}
+
+[[nodiscard]] inline bool ownsSession(HANDLE token, DWORD session) {
+    DWORD actual{}, size{};
+    return GetTokenInformation(token, TokenSessionId, &actual, sizeof(actual), &size)
+        && size == sizeof(actual) && actual == session;
+}
+
+} // namespace ConsoleDetail
+
+[[nodiscard]] inline Target consoleTarget() {
     const DWORD session = WTSGetActiveConsoleSessionId();
     if (!session || session == MAXDWORD) return {};
     LPWSTR raw{};
     DWORD bytes{};
-    if (!WTSQuerySessionInformationW(nullptr, session, WTSSessionInfoEx, &raw, &bytes))
-        return {};
+    if (!WTSQuerySessionInformationW(nullptr, session, WTSSessionInfoEx, &raw, &bytes) || !raw) return {};
     const auto* data = reinterpret_cast<const WTSINFOEXW*>(raw);
     WTSINFOEX_LEVEL1_W info{};
     if (bytes >= sizeof(WTSINFOEXW) && data->Level == 1)
         info = data->Data.WTSInfoExLevel1;
     WTSFreeMemory(raw);
-    if (info.SessionId != session || (info.SessionState != WTSActive
-        && info.SessionState != WTSConnected)) return {};
-    Target target{session, {}, Console::Unavailable, static_cast<std::uint64_t>(info.LogonTime.QuadPart)};
     Handle token;
     if (WTSQueryUserToken(session, &token.value)) {
-        const auto current = tokenSid(token.value);
-        if (current.empty()) return {};
-        target.sid = current;
-        if (info.SessionFlags == WTS_SESSIONSTATE_LOCK) target.state = Console::Locked;
-        else if (info.SessionFlags == WTS_SESSIONSTATE_UNLOCK) target.state = Console::Unlocked;
-    } else if (GetLastError() == ERROR_NO_TOKEN && !info.UserName[0]) {
-        target.state = Console::SignedOut;
+        if (!ConsoleDetail::ownsSession(token.value, session)) return {};
+        const auto sid = tokenSid(token.value);
+        return ConsoleDetail::snapshot(session, WTSGetActiveConsoleSessionId(), info, session, sid);
     }
-    // RDP 或快速用户切换留下的其他会话不可被无人值守登录顶替。
-    if (target.state == Console::SignedOut || target.state == Console::Locked) {
-        PWTS_SESSION_INFOW list{};
-        DWORD count{};
-        if (!WTSEnumerateSessionsW(nullptr, 0, 1, &list, &count)) return {};
-        for (DWORD i = 0; i < count; ++i) {
-            if (!list[i].SessionId || list[i].SessionId == session || list[i].State == WTSListen) continue;
-            Handle user;
-            if (WTSQueryUserToken(list[i].SessionId, &user.value)
-                || GetLastError() != ERROR_NO_TOKEN) {
-                target.state = Console::Unavailable;
-                break;
-            }
-        }
-        WTSFreeMemory(list);
-    }
-    return target;
+    if (GetLastError() != ERROR_NO_TOKEN) return {};
+    return ConsoleDetail::snapshot(session, WTSGetActiveConsoleSessionId(), info, 0, {});
 }
 
 // 管理操作只允许未锁定的物理控制台用户，远程命名管道与其他会话均被拒绝。

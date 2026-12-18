@@ -10,7 +10,6 @@
 
 #include <openssl/crypto.h>
 
-#include <lm.h>
 #include <wincrypt.h>
 
 #include "common/config/RemoteAccessSettings.h"
@@ -124,31 +123,6 @@ DWORD prepareAccess(const AccessSettings& current, const Request& request, Acces
     if (match != ERROR_SUCCESS && match != ERROR_NOT_FOUND) return match;
     next = candidate;
     return ERROR_SUCCESS;
-}
-
-std::wstring localSid(const wchar_t* account, DWORD* error) {
-    if (error) *error = ERROR_INVALID_DATA;
-    if (!account || !*account || wcspbrk(account, L"\\/@")) return {};
-    USER_INFO_4* info{};
-    const DWORD status = NetUserGetInfo(nullptr, account, 4, reinterpret_cast<LPBYTE*>(&info));
-    if (status != NERR_Success) {
-        if (error && status == NERR_UserNotFound) *error = ERROR_NO_SUCH_USER;
-        return {};
-    }
-    LPWSTR text{};
-    std::wstring sid;
-    if (info->usri4_flags & UF_LOCKOUT) {
-        if (error) *error = ERROR_ACCOUNT_LOCKED_OUT;
-    } else if (info->usri4_flags & UF_ACCOUNTDISABLE) {
-        if (error) *error = ERROR_ACCOUNT_DISABLED;
-    } else if ((info->usri4_flags & UF_NORMAL_ACCOUNT) && !info->usri4_password_expired
-        && ConvertSidToStringSidW(info->usri4_user_sid, &text)) {
-        sid = text;
-        if (error) *error = ERROR_SUCCESS;
-        LocalFree(text);
-    }
-    NetApiBufferFree(info);
-    return sid;
 }
 
 DWORD saveSettings(const AccessSettings& value) {

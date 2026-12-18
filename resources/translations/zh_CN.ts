@@ -589,14 +589,6 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>无法清理登录凭据</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>请在 Windows 凭据管理器中移除该目标的 UltraDesktop 记录。服务端身份已保留。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>本机识别码</source>
         <translation type="unfinished"></translation>
     </message>
@@ -654,10 +646,6 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>控制台会话不可用，请检查远程桌面连接。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>Windows 已登录，正在等待画面…</source>
         <translation type="unfinished"></translation>
     </message>
@@ -682,10 +670,6 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>Windows 登录未完成，请检查凭据后重新连接。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>确定</source>
         <translation type="unfinished"></translation>
     </message>
@@ -702,35 +686,23 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>已取消登录，连接已保留。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>正在等待 Windows 会话…</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>正在等待被控机登录。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>Windows 登录画面暂不可用，可能受到系统或显示输出限制。可通过登录框或在被控机上登录。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>12 位小写字母和数字，不含 0、1、l</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>同一 Windows 用户正在使用 RDP。断开 RDP 后将自动尝试恢复原桌面。</source>
+        <source>正在等待被控端登录或解锁 Windows。</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>RDP 已断开，正在等待 Windows 验证以恢复原桌面。恢复后，被控机的显示器可能会显示桌面。</source>
+        <source>被控端控制台暂不可用。请在该电脑上登录或解锁 Windows。</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>无法恢复原 RDP 会话。请检查 Windows 登录状态后重新连接。</source>
+        <source>无法显示 Windows 登录预览。请在被控端登录或解锁 Windows。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>登录预览仅供查看，请在被控端登录或解锁 Windows。</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
@@ -1409,109 +1381,6 @@
     </message>
     <message>
         <source>无法确认登录组件的待重启更新。请检查更新日志。</source>
-        <translation type="unfinished"></translation>
-    </message>
-</context>
-<context>
-    <name>WindowsLogin</name>
-    <message>
-        <source>登录远程 Windows</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>请使用有效的 Windows 本地用户名和密码。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>无法加密 Windows 登录凭据。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>服务端身份已变更，已取消 Windows 登录。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>Windows 用户名</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>Windows 密码</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>记住 Windows 登录凭据</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>登录</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>取消</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>Windows 账户已锁定，已停止登录。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>Windows 账户已禁用，已停止登录。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>Windows 用户名或密码错误，已停止登录。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>Windows 登录未完成，请重新连接。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>原生画面只读，取消后保持连接。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>取消后保持连接。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>%1 秒后自动登录 Windows</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>用户名或密码错误，请重试。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>本地账户</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>不支持 PIN</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>Windows 登录未完成。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>手动登录 Windows</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>恢复后，被控电脑的实体屏幕可能显示该桌面。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>%1 秒后恢复 RDP 原桌面</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>手动恢复 RDP 原桌面</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>恢复 RDP 原桌面</source>
         <translation type="unfinished"></translation>
     </message>
 </context>

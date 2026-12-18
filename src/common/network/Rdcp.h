@@ -17,14 +17,16 @@ inline constexpr quint32 MutualProof = 1u << 0;
 inline constexpr quint32 AccessIntent = 1u << 1;
 inline constexpr quint32 DesktopState = 1u << 2;
 inline constexpr quint32 Clipboard = 1u << 3; // 包括剪贴板文件和分块传输
-inline constexpr quint32 WindowsLogin = 1u << 4;
 inline constexpr quint32 EncodePrefs = 1u << 5;
-inline constexpr quint32 NativeSignIn = 1u << 6; // 只读系统登录窗口及撤销当前登录挑战
-inline constexpr quint32 RdpRecovery = 1u << 7; // 恢复已断开的 Windows RDP 会话
+inline constexpr quint32 ConsolePreview = 1u << 8; // 物理控制台的只读登录预览
+// 保留旧能力编号，永不协商，避免旧端误发 Windows 登录挑战。
+inline constexpr quint32 WindowsLogin = 1u << 4;
+inline constexpr quint32 NativeSignIn = 1u << 6;
+inline constexpr quint32 RdpRecovery = 1u << 7;
 inline constexpr quint32 Required = MutualProof | AccessIntent;
 inline constexpr quint32 ClientCapabilities = Required | DesktopState | Clipboard | EncodePrefs
 #ifdef Q_OS_WIN
-    | WindowsLogin | NativeSignIn | RdpRecovery
+    | ConsolePreview
 #endif
     ;
 
@@ -39,8 +41,7 @@ struct Offer {
 }
 
 [[nodiscard]] constexpr Offer serviceOffer() {
-    return {Version, Required | DesktopState | Clipboard | WindowsLogin | NativeSignIn | RdpRecovery,
-            Required | DesktopState};
+    return {Version, Required | DesktopState | Clipboard | ConsolePreview, Required | DesktopState};
 }
 
 enum class Status : quint8 {
@@ -63,10 +64,8 @@ enum class Status : quint8 {
     if (*remote < MinimumSafeApp || *current < MinimumSafeApp) return Status::UnsafeVersion;
 
     // 先移除依赖不完整的可选能力，再检查双方的必需项，禁止强制能力被静默降级。
-    quint32 common = local.supported & peer.supported;
-    if ((common & (WindowsLogin | DesktopState)) != (WindowsLogin | DesktopState))
-        common &= ~NativeSignIn;
-    if (!(common & NativeSignIn)) common &= ~RdpRecovery;
+    quint32 common = local.supported & peer.supported & ~(WindowsLogin | NativeSignIn | RdpRecovery);
+    if (!(common & DesktopState)) common &= ~ConsolePreview;
     const quint32 required = Required | local.required | peer.required;
     if ((common & required) != required || (peer.required & Required) != Required
         || (local.required & Required) != Required) return Status::MissingCapability;

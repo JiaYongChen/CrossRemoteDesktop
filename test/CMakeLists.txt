@@ -351,8 +351,7 @@ add_rd_test(TARGET test_clientremotewindow  NAME ClientRemoteWindowTest
     LIBRARIES Qt6::Core Qt6::Test Qt6::Gui Qt6::Widgets Qt6::Network Qt6::OpenGL Qt6::OpenGLWidgets OpenSSL::SSL OpenSSL::Crypto common_test_core LibJpegTurbo::turbojpeg $<$<BOOL:${WIN32}>:Cuda::cudart> $<$<BOOL:${WIN32}>:Cuda::nvjpeg>
     TIMEOUT 30  LABELS unit client window)
 if(WIN32)
-    target_sources(test_clientremotewindow PRIVATE ../src/client/session/WindowsLogin.cpp)
-    target_link_libraries(test_clientremotewindow PRIVATE advapi32 credui)
+    target_link_libraries(test_clientremotewindow PRIVATE advapi32)
 endif()
 
 # unit / server worker
@@ -383,14 +382,6 @@ endif()
 
 # unit / server auth
 if(WIN32)
-    # 使用内存凭据存储、临时身份目录和模拟连接，不链接真实网络连接或 Windows 凭据操作。
-    add_rd_test(TARGET test_windowslogin NAME WindowsLoginTest
-        SOURCES client/session/test_windowslogin.cpp
-        EXTRA_SOURCES ../src/client/session/WindowsLogin.cpp ../src/client/network/ConnectionManager.h
-        LIBRARIES Qt6::Core Qt6::Network Qt6::Widgets Qt6::Test ud_wire OpenSSL::Crypto
-        TIMEOUT 30 LABELS unit client auth gui)
-    target_include_directories(test_windowslogin PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../windows/unattended")
-    target_compile_definitions(test_windowslogin PRIVATE UD_TEST_IDENTITY UD_TEST_LOGIN_STORE)
     add_test(NAME ServiceUpdateTest COMMAND powershell.exe -NoProfile -NonInteractive
         -File "${CMAKE_CURRENT_SOURCE_DIR}/app/test_service_update.ps1")
     set_tests_properties(ServiceUpdateTest PROPERTIES TIMEOUT 60 LABELS "integration;app;update")
@@ -421,7 +412,7 @@ if(WIN32)
         UD_SERVICE_VERSION="${CrossRemoteDesktop_VERSION}"
         UD_SERVICE_PATH="$<TARGET_FILE:UltraDesktopService>"
         UD_PROVIDER_PATH="$<TARGET_FILE:UltraDesktopCredentialProvider>")
-    target_link_libraries(test_unattended PRIVATE ole32 uuid credui netapi32 wtsapi32 shell32 version)
+    target_link_libraries(test_unattended PRIVATE ole32 uuid wtsapi32 shell32 version)
     foreach(target IN ITEMS access_code_cli_fixture test_access_code_cli test_service_update_diagnostics test_unattended)
         ud_use_build_version(${target})
     endforeach()

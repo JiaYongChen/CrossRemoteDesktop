@@ -98,7 +98,8 @@ void ConnectionManager::connectToHost(const QString& host, int port) {
 #endif
     // 新连接开始前复位认证状态（认证参数每连接由服务端重新下发）
     m_authenticated = false;
-    m_desktopAllowsClipboard = false;
+    m_serverViewOnly = false;
+    m_desktopAllowsControl = false;
     updateClipboardState();
 
     emit connecting();
@@ -128,11 +129,10 @@ void ConnectionManager::startConnection(const QString& host, int port) {
     ++m_attempt;
     m_attemptEnded = false;
     m_selfVerified = false;
-    m_desktopAllowsClipboard = false;
+    m_desktopAllowsControl = false;
     m_versionReceived = false;
     m_negotiated = 0;
     m_unattended = false;
-    m_systemSignIn = false;
     m_expectedProof.clear();
     m_proofDigest.clear();
     m_initialCertificate.reset();
@@ -232,8 +232,8 @@ bool ConnectionManager::acceptsDesktopState(const QByteArray& payload) const {
     if (!isAuthenticated() || payload.size() != 2 || quint8(payload[1]) > 1) return false;
     const auto state = static_cast<DesktopState>(quint8(payload[0]));
     if (state <= DesktopState::CaptureStarting) return true;
-    if (state <= DesktopState::NativeUnavailable) return nativeSignIn();
-    return state <= DesktopState::RdpFailed && payload[1] == 0 && rdpRecovery();
+    return (state == DesktopState::NativeSignIn || state == DesktopState::NativeUnavailable)
+        && consolePreview();
 }
 
 // ═══════════════════════════════════════════════════════════════════
@@ -248,11 +248,11 @@ void ConnectionManager::setClipboardEnabled(bool enabled) {
 void ConnectionManager::updateClipboardState() {
     const bool active = m_clipboardEnabled && (m_negotiated & Rdcp::Clipboard)
         && m_authenticated && !m_userInitiatedDisconnect
-        && !m_self && !m_viewOnly && (!isUnattended() || m_desktopAllowsClipboard);
+        && !m_self && !m_viewOnly && (!isUnattended() || m_desktopAllowsControl);
     if (active == m_clipboardActive) return;
     m_clipboardActive = active;
     // 仅用户主动切换时需要退订，锁屏、断线时服务会自行清理。
-    if ((m_negotiated & Rdcp::Clipboard) && m_authenticated && isUnattended() && m_desktopAllowsClipboard && isConnected()) {
+    if ((m_negotiated & Rdcp::Clipboard) && m_authenticated && isUnattended() && m_desktopAllowsControl && isConnected()) {
         BaseMessage request;
         request.data = QByteArray(1, static_cast<char>(active));
         m_tcpClient->sendMessage(MessageType::CLIPBOARD_SUBSCRIBE, request);
@@ -342,7 +342,7 @@ void ConnectionManager::onTcpDisconnected() {
     m_attemptEnded = true;
     m_connectionTimer->stop();
     m_authenticated = false;
-    m_desktopAllowsClipboard = false;
+    m_desktopAllowsControl = false;
     updateClipboardState();
 
     // ── 分支 1：用户主动断开 ──
@@ -375,7 +375,7 @@ void ConnectionManager::onTcpError(const RdError& error) {
             tr("本机自连核验未完成，请检查服务状态并解锁 Windows。%1").arg(error.message), "ConnectionManager");
     }
     m_authenticated = false;
-    m_desktopAllowsClipboard = false;
+    m_desktopAllowsControl = false;
     updateClipboardState();
     emit errorOccurred(failure);
 
@@ -444,17 +444,6 @@ void ConnectionManager::onTcpMessageReceived(MessageType type, const QByteArray&
         return;
     }
     if (!Rdcp::allows(m_negotiated, type)) return;
-    if (type == MessageType::LOGIN_CANCEL || type == MessageType::LOGIN_REQUEST) return;
-    if (type == MessageType::LOGIN_CHALLENGE || type == MessageType::LOGIN_RESULT
-        || type == MessageType::LOGIN_ENVELOPE) {
-        if (m_self) {
-            failSelfConnection(tr("本机自连不能代为登录 Windows。"));
-            return;
-        }
-        if (m_authenticated && m_unattended && m_manualConnection && type != MessageType::LOGIN_ENVELOPE)
-            emit loginMessage(type, payload);
-        return;
-    }
     if (type == MessageType::VERSION_EXCHANGE_RESPONSE || type == MessageType::AUTHENTICATION_RESPONSE) {
         if (m_authenticated) return;
     } else {
@@ -470,8 +459,9 @@ void ConnectionManager::onTcpMessageReceived(MessageType type, const QByteArray&
             disconnectFromHost();
             return;
         }
-        m_systemSignIn = quint8(payload[0]) != quint8(DesktopState::Ready);
-        m_desktopAllowsClipboard = !m_systemSignIn && payload[1] == 0;
+        // 第二字节是连接权限。预览本身始终只读，桌面就绪也不能解除已授予的只读限制。
+        if (payload[1] != 0) m_serverViewOnly = true;
+        m_desktopAllowsControl = quint8(payload[0]) == quint8(DesktopState::Ready) && !m_serverViewOnly;
         updateClipboardState();
     }
 
@@ -537,7 +527,6 @@ void ConnectionManager::handleVersionExchangeResponse(const QByteArray& data) {
 
     m_versionReceived = true;
     m_unattended = response.unattended;
-    m_systemSignIn = m_unattended;
     if (m_self) {
         if (!m_selfVerified || !response.saltHex.isEmpty() || response.iterations || response.keyLength)
             failSelfConnection(tr("本机服务未确认自连身份，已停止发送凭据。"));
@@ -719,13 +708,7 @@ QByteArray ConnectionManager::peerDigest() const {
 void ConnectionManager::sendMessage(MessageType type, const IMessageCodec& message) {
     if (!m_authenticated || m_userInitiatedDisconnect || !Rdcp::allows(m_negotiated, type)) return;
     if ((type == MessageType::MOUSE_EVENT || type == MessageType::KEYBOARD_EVENT)
-        && (m_systemSignIn || m_viewOnly)) return;
-    if (type == MessageType::LOGIN_ENVELOPE || type == MessageType::LOGIN_CANCEL
-        || type == MessageType::LOGIN_REQUEST) {
-        if (!m_self && m_manualConnection && m_authenticated && isUnattended() && isConnected())
-            m_tcpClient->sendMessage(type, message);
-        return;
-    }
+        && (m_viewOnly || (isUnattended() && !m_desktopAllowsControl))) return;
     if (type == MessageType::CLIPBOARD_SUBSCRIBE) return; // 由 updateClipboardState 统一管理
     if (serviceClipboardRequest(type) || serviceClipboardReply(type)) {
         if (!m_clipboardActive || (isUnattended() && !serviceClipboardRequest(type))) return;

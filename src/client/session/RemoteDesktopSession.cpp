@@ -30,9 +30,6 @@
 #include "common/logging/LoggingCategories.h"
 #include "common/network/Protocol.h"
 #include "core/transfer/FileTransferManager.h"
-#ifdef Q_OS_WIN
-#include "WindowsLogin.h"
-#endif
 
 RemoteDesktopSession::RemoteDesktopSession(const ConnectionParams& params,
                                            const QString& connectionId,
@@ -197,13 +194,6 @@ void RemoteDesktopSession::createWindow() {
 }
 
 void RemoteDesktopSession::wireSignals() {
-#ifdef Q_OS_WIN
-    auto* login = new WindowsLogin(m_connectionManager, m_window, m_params.host, static_cast<quint16>(m_params.port));
-    connect(login, &WindowsLogin::failed, this, &RemoteDesktopSession::onConnectionError);
-    connect(login, &WindowsLogin::cancelled, m_window, [this] {
-        m_window->setLoginNotice(tr("已取消登录，连接已保留。"));
-    });
-#endif
     ConnectionLifecycle* lifecycle = m_window->connectionLifecycle();
     lifecycle->setEndpoint(m_params.host, static_cast<quint16>(m_params.port));
     connect(lifecycle, &ConnectionLifecycle::retryRequested, this, &RemoteDesktopSession::start);
@@ -224,7 +214,6 @@ void RemoteDesktopSession::wireSignals() {
         if (!m_window) return;
         if (viewOnly) m_window->restrictToViewing();
         if (forwarder) forwarder->setDesktopBlocked(state != DesktopState::Ready);
-        if (state != DesktopState::NativeSignIn) m_window->setLoginNotice({});
         if (state != DesktopState::Ready && state != DesktopState::NativeSignIn)
             m_decodePipeline->invalidateFrames();
         QString status;
@@ -232,30 +221,26 @@ void RemoteDesktopSession::wireSignals() {
         case DesktopState::Waiting:
         case DesktopState::SigningIn:
         case DesktopState::Unlocking:
-            status = tr("正在等待 Windows 会话…");
+        case DesktopState::LoginFailed:
+        case DesktopState::Manual:
+            status = tr("正在等待被控端登录或解锁 Windows。");
             break;
         case DesktopState::OtherUser: status = tr("其他用户正在使用此电脑，无法接管桌面。"); break;
-        case DesktopState::LoginFailed: status = tr("Windows 登录未完成，请检查凭据后重新连接。"); break;
-        case DesktopState::Manual: status = tr("正在等待被控机登录。"); break;
-        case DesktopState::SessionUnavailable: status = tr("控制台会话不可用，请检查远程桌面连接。"); break;
-        case DesktopState::RdpActive:
-            status = tr("同一 Windows 用户正在使用 RDP。断开 RDP 后将自动尝试恢复原桌面。");
-            break;
-        case DesktopState::RdpRecovering:
-            status = tr("RDP 已断开，正在等待 Windows 验证以恢复原桌面。恢复后，被控机的显示器可能会显示桌面。");
-            break;
-        case DesktopState::RdpFailed:
-            status = tr("无法恢复原 RDP 会话。请检查 Windows 登录状态后重新连接。");
+        case DesktopState::SessionUnavailable:
+            status = tr("被控端控制台暂不可用。请在该电脑上登录或解锁 Windows。");
             break;
         case DesktopState::CaptureStarting: status = tr("Windows 已登录，正在等待画面…"); break;
         case DesktopState::CaptureUnavailable: status = tr("暂时无法获取桌面画面。请检查显示输出、远程桌面会话或系统安全提示。"); break;
         case DesktopState::NativeUnavailable:
-            status = tr("Windows 登录画面暂不可用，可能受到系统或显示输出限制。可通过登录框或在被控机上登录。");
+            status = tr("无法显示 Windows 登录预览。请在被控端登录或解锁 Windows。");
             break;
         case DesktopState::NativeSignIn:
         case DesktopState::Ready: break;
+        default: return; // 未协商的状态已在 ConnectionManager 拒绝。
         }
         m_window->setDesktopStatus(status);
+        m_window->setLoginNotice(state == DesktopState::NativeSignIn
+            ? tr("登录预览仅供查看，请在被控端登录或解锁 Windows。") : QString{});
     });
 
     // 窗口销毁时置空裸指针：session 存活至 deleteLater 期间若迟到事件，
