@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <bit>
 #include <chrono>
+#include <cstdint>
 #include <cstring>
 #include <memory>
 
@@ -410,29 +411,52 @@ private slots:
             + QUuid::createUuid().toString(QUuid::WithoutBraces).toStdWString();
         Pipe server;
         QVERIFY(server.open(name.c_str(), L"D:P(A;;GA;;;" + sid + L")", 16384));
-        for (int i = 0; i < 4; ++i) {
+        struct PipeCase {
+            Command command;
+            std::uint64_t nonce;
+            DWORD expected;
+        };
+        constexpr std::uint64_t frameToken = 0xa501000000000123ull;
+        constexpr PipeCase cases[] = {
+            {Command::Query, PreviewQuery, ERROR_MORE_DATA},
+            {Command::Query, 0, ERROR_ACCESS_DENIED},
+            {static_cast<Command>(6), PreviewQuery, ERROR_ACCESS_DENIED}, // 已废弃的凭据兑换指令
+            {Command::Inspect, 0, ERROR_SUCCESS}
+        };
+        for (const auto& item : cases) {
             Handle client(CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
                 OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr));
             QVERIFY(client);
             QTRY_VERIFY_WITH_TIMEOUT(server.ready(), 1000);
-            Request a, b;
-            a.command = i == 3 ? Command::Inspect : Command::Query;
-            a.nonce = i == 3 ? 0 : 100 + i;
-            QVERIFY(transfer(client.value, true, &a, sizeof(a), 500));
-            QVERIFY(transfer(server.handle.value, false, &b, sizeof(b), 500));
-            QCOMPARE(a.command, b.command);
-            Reply x, y;
-            if (b.command == Command::Inspect) {
-                QVERIFY(!b.appSecret.password[0] && !b.nonce && !b.port && !b.reserved[0]);
-                x = ServiceStatus::describe(QStringLiteral("5.1.2"), ServiceStatus::Sync::Match, 6123);
-            } else x.nonce = b.nonce;
-            QVERIFY(transfer(server.handle.value, true, &x, sizeof(x), 500));
-            QVERIFY(transfer(client.value, false, &y, sizeof(y), 500));
-            if (i == 3) {
-                const auto result = ServiceStatus::parse(y);
+            Request request, received;
+            request.command = item.command;
+            request.nonce = item.nonce;
+            QVERIFY(transfer(client.value, true, &request, sizeof(request), 500));
+            QVERIFY(transfer(server.handle.value, false, &received, sizeof(received), 500));
+            QCOMPARE(received.version, ProtocolVersion);
+            QCOMPARE(received.command, item.command);
+            QCOMPARE(received.nonce, item.nonce);
+            QVERIFY(!received.appSecret.password[0] && !received.port && !received.reserved[0]);
+            Reply reply, response;
+            if (received.command == Command::Inspect) {
+                reply = ServiceStatus::describe(QStringLiteral("5.1.2"), ServiceStatus::Sync::Match, 6123);
+            } else if (received.command == Command::Query && received.nonce == PreviewQuery) {
+                // 模拟已核准的预览应答。帧标识由服务分配，与请求标识独立。
+                reply.error = ERROR_MORE_DATA;
+                reply.nonce = frameToken;
+            }
+            QVERIFY(transfer(server.handle.value, true, &reply, sizeof(reply), 500));
+            QVERIFY(transfer(client.value, false, &response, sizeof(response), 500));
+            QCOMPARE(response.error, item.expected);
+            QVERIFY(!response.sid[0] && !response.account[0] && !response.secret.password[0]);
+            if (item.command == Command::Inspect) {
+                const auto result = ServiceStatus::parse(response);
                 QCOMPARE(result.sync, ServiceStatus::Sync::Match);
                 QCOMPARE(result.port, quint16(6123));
-            } else QCOMPARE(y.nonce, a.nonce);
+            } else {
+                QCOMPARE(response.nonce, item.expected == ERROR_MORE_DATA ? frameToken : 0ull);
+                QVERIFY(ServiceStatus::parse(response).version.isEmpty());
+            }
             client.reset();
             QVERIFY(DisconnectNamedPipe(server.handle.value));
             QVERIFY(server.accept());
@@ -448,7 +472,7 @@ private slots:
         auto unload = std::bit_cast<CanUnload>(library.resolve("DllCanUnloadNow"));
         QVERIFY(factory && unload);
         CLSID id{};
-        QCOMPARE(CLSIDFromString(L"{E2B0B0F2-B052-47F9-B038-F46FB063A1B9}", &id), S_OK);
+        QCOMPARE(CLSIDFromString(ProviderGuid, &id), S_OK);
         IClassFactory* object{};
         QCOMPARE(factory(id, IID_PPV_ARGS(&object)), S_OK);
         ICredentialProvider* provider{};
@@ -494,7 +518,7 @@ private slots:
             QVERIFY(!signInTarget({session, L"test", Console::Locked, 99}, true));
             QVERIFY(!signInTarget({session, {}, Console::SignedOut, 0}, false));
         }
-        for (const auto state : {Console::Unavailable, Console::OtherUser, Console::Unlocked})
+        for (const auto state : {Console::Unavailable, Console::Unlocked})
             QVERIFY(!signInTarget({3, L"test", state, 99}, true));
     }
 

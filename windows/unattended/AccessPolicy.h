@@ -6,7 +6,7 @@
 namespace Unattended {
 
 enum class Authentication { Refused, CodeVerified, LocalConsole };
-enum class Console { Unavailable, SignedOut, Locked, Unlocked, OtherUser };
+enum class Console { Unavailable, SignedOut, Locked, Unlocked };
 
 struct Access {
     Authentication authentication = Authentication::Refused;

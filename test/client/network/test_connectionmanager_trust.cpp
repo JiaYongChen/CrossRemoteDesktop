@@ -1,3 +1,5 @@
+#include <optional>
+
 #include <QtTest>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QFile>
@@ -16,7 +18,7 @@
 #include "common/network/Protocol.h"
 
 namespace {
-/// 预置空 JSON，使 load() 走解析路径而非迁移路径（迁移会擦除宿主机真实遗留设置）
+/// 预置空 JSON，覆盖已有配置文件的解析路径。
 void seedEmptyConfig(const QString& path) {
     QFile f(path);
     f.open(QIODevice::WriteOnly);
@@ -96,13 +98,13 @@ void ConnectionManagerTrustTest::firstUseProceeds() {
     QCOMPARE(connectedSpy.count(), 1);
     QVERIFY(!cm.isAuthenticated());   // 仅管道就绪，未认证
 
-    // TOFU 记录路径：证书落库后可读回（recordTrust → storedCertificate 往返）
+    // 预置已验证的首连证书，确认写入后可读回。
     ServerTrustStore store(sm);
     QVERIFY(!store.storedCertificate(kEp).has_value());   // 首连前无记录
     QByteArray pem;
     QVERIFY(generateTestCertPem(pem));
     const QSslCertificate cert(pem, QSsl::Pem);
-    store.recordTrust(kEp, cert);
+    QVERIFY(store.replaceVerified(kEp, std::nullopt, cert));
     const auto stored = store.storedCertificate(kEp);
     QVERIFY(stored.has_value());
     QCOMPARE(QString::fromLatin1(stored->toPem()), QString::fromLatin1(cert.toPem()));
@@ -113,7 +115,7 @@ void ConnectionManagerTrustTest::trustedProceeds() {
     ServerTrustStore seed(sm);
     QByteArray pem;
     QVERIFY(generateTestCertPem(pem));
-    seed.recordTrust(kEp, QSslCertificate(pem, QSsl::Pem));
+    QVERIFY(seed.replaceVerified(kEp, std::nullopt, QSslCertificate(pem, QSsl::Pem)));
     ConnectionManager cm(nullptr, &sm);
     QSignalSpy connectedSpy(&cm, &ConnectionManager::connected);
 
@@ -121,6 +123,7 @@ void ConnectionManagerTrustTest::trustedProceeds() {
     QVERIFY(QMetaObject::invokeMethod(&cm, "onTcpConnected"));
 
     QCOMPARE(connectedSpy.count(), 1);
+    QVERIFY(!cm.isAuthenticated());
 }
 
 void ConnectionManagerTrustTest::nullStoreBackwardCompatible() {

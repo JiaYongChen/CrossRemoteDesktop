@@ -289,16 +289,20 @@ private slots:
         QVERIFY(pending.has_value());
         check(dir, 0, pending->toUtf8() + '\n');
         QVERIFY(settings.accessCodePending());
-        const auto custom = QStringLiteral("abcd2345efgh");
-        QVERIFY(settings.saveAccessCode(custom));
+        QVERIFY(settings.confirmAccessCode(*pending));
+        QVERIFY(settings.load());
+        QVERIFY(settings.initializeAccessCode());
+        QVERIFY(!settings.accessCodePending());
         const auto current = RemoteAccessSettings::load(settings);
-        QVERIFY(current.has_value());
+        QVERIFY(current && current == pending);
         check(dir, 0, current->toUtf8() + '\n');
         check(dir, 1, {}, {query, "--connect", "host"});
         check(dir, 1, {}, {"--unknown", query});
         check(dir, 1, {}, {query, query});
         check(dir, 1, {}, {query + "=ignored"});
-        QVERIFY(settings.saveAccessCode(consoleValue));
+        const auto encrypted = PasswordCrypto::seal(LocalAccessCode::Purpose, 'A' + consoleValue).toLatin1();
+        QVERIFY(!encrypted.isEmpty());
+        QVERIFY(put(tmp.filePath("fixture.bin"), encrypted));
         check(dir, 0, {}, {query}, true);
     }
 

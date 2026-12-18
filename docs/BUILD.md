@@ -56,6 +56,7 @@ Linux x64 缓存使用 `x64-linux` triplet 构建，包含 OpenSSL 3.6.2（Debug
 | 测试名称正则 | `--test-regex` | `-test-regex` |
 | 仅配置 | `--configure-only` | `-configure-only` |
 | 跳过配置 | `--skip-configure` | `-skip-configure` |
+| 重建当前配置 | `--rebuild` | `-rebuild` |
 | CMake 生成器 | `-G, --generator` | `-G, -generator` |
 | Qt SDK 根目录 | `--qt-root` | `-qt-root` |
 | 额外 CMake 前缀 | `--prefix-path` | `-prefix-path` |
@@ -75,6 +76,29 @@ build/
 ```
 
 因此默认 Debug 构建使用 `build/debug`，Release 构建使用 `build/release`。直接调用 CMake 时也应使用相同布局，不能让不同配置共用同一个 CMake 缓存。
+
+### 增量构建与完整重建
+
+日常构建直接运行平台脚本即可。脚本会在配置前调用 [PrepareBuildTree.cmake](../cmake/PrepareBuildTree.cmake)，检查 MSBuild 的 `.AdditionalInputs`、Qt 的 moc 源文件依赖和 AUTOGEN 依赖。删除或重命名源码后，脚本清理引用失效路径的记录和对应的失效生成文件，随后由 CMake 和构建工具刷新依赖。这样可以避免旧的 `timestamp_*.rule` 输入引起 `MSB8064`。普通源码编辑和切换 Git 提交都不会触发整树清理。
+
+若选择跳过配置且检测到失效依赖，脚本会在清理前停止。去掉 `-skip-configure` 或 `--skip-configure` 再运行一次即可。直接调用 `cmake --build` 不会运行脚本的检查。
+
+需要从头编译时，以下命令会清空对应的 **Release 构建目录** 并重新配置和构建。示例中的自定义根目录只影响 `out/build/release`。
+
+```powershell
+./build.ps1 -configuration Release -rebuild
+./build.ps1 -B out/build -configuration Release -rebuild -target CrossRemoteDesktop
+```
+
+```bash
+./build.sh --configuration Release --rebuild
+./build.sh -B out/build --configuration Release --rebuild --target CrossRemoteDesktop
+```
+
+- 重建可与指定目标和运行测试合用。即使只指定一个目标，仍会先清空当前配置的整个构建目录，随后只构建所选目标和依赖。请勿在构建目录存放个人文件。需要的自定义 CMake 参数应随重建命令重新传入。
+- 重建与跳过配置、仅配置互斥。脚本核对缓存记录的源码和构建路径，拒绝清理来源不明的非空目录、移动过的缓存、包含链接的待清理目录以及项目根目录下的 `Debug/`、`Release/`。其他配置不会被清空。程序输出目录只按正常构建流程更新二进制和运行时依赖，保留用户配置及数据。
+
+Linux 和 macOS 可运行 `bash test/scripts/test_build_cleanup.sh`。该测试在临时目录创建独立 CMake 工程，无需 Qt，覆盖依赖失效、重建、跳过配置以及符号链接和用户文件保护。
 
 ### Windows
 
@@ -109,6 +133,12 @@ pwsh -NoProfile -File test/scripts/test_buildscript.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File test/scripts/test_buildscript.ps1
 cmake -P test/scripts/test_windows_qt_discovery.cmake
 cmake -P test/scripts/test_nvjpeg_runtime.cmake
+```
+
+安装 Visual Studio 和 Qt 后，可在临时目录运行实际编译回归测试。脚本创建独立 Qt 工程，检查增量复用、删除和重命名源码后的 MSBuild 依赖、重建范围及目录保护。
+
+```powershell
+./test/scripts/test_build_cleanup.ps1 -QtRoot C:\Qt\6.9.3\msvc2022_64
 ```
 
 ### macOS

@@ -1,7 +1,9 @@
 #include <QtTest>
 #include <QtCore/QFile>
 #include <QtCore/QJsonArray>
+#include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
+#include <QtCore/QJsonValue>
 #include <QtCore/QTemporaryDir>
 
 #include <thread>
@@ -9,9 +11,12 @@
 #include "common/config/SettingsManager.h"
 
 namespace {
-/// 预置空 JSON，使 SettingsManager::load() 走解析路径而非迁移路径：
-/// 对不存在的路径 load() 会执行一次性遗留 QSettings 迁移，迁移成功落盘后
-/// clearLegacyQSettings() 将永久擦除宿主机真实的遗留设置——测试绝不可触碰生产状态
+// 配置层只负责按原文保存 PEM。真实证书的解析和验证由 ServerTrustStoreTest 覆盖。
+const QString endpoint = QStringLiteral("host:5921");
+const QJsonValue firstPem(QStringLiteral("-----BEGIN CERTIFICATE-----\nQQ==\n-----END CERTIFICATE-----\n"));
+const QJsonValue secondPem(QStringLiteral("-----BEGIN CERTIFICATE-----\nQg==\n-----END CERTIFICATE-----\n"));
+
+/// 预置空 JSON，覆盖已有配置文件的解析路径。
 void seedEmptyConfig(const QString& path) {
     QFile f(path);
     f.open(QIODevice::WriteOnly);
@@ -22,63 +27,74 @@ void seedEmptyConfig(const QString& path) {
 class SettingsManagerTrustedHostsTest : public QObject {
     Q_OBJECT
 private slots:
-    void defaultEmpty();
-    void roundTrip();
-    void persistsAcrossReload();
+    void certificateRequiresMatchingSnapshot();
+    void staleWriterCannotReplaceNewCertificate();
+    void certificateUpdatesPreserveLegacyHosts();
     void crossThreadSetValueStillSaves();
     void loadOfSeededConfigSkipsLegacyMigration();
     void loadOfAbsentCustomPathSkipsLegacyMigration();
 };
 
-void SettingsManagerTrustedHostsTest::defaultEmpty() {
+void SettingsManagerTrustedHostsTest::certificateRequiresMatchingSnapshot() {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
-    seedEmptyConfig(dir.filePath("config.json"));
-    SettingsManager sm(dir.filePath("config.json"));
-    sm.load();
-    QVERIFY(sm.trustedHosts().isEmpty());
-}
-
-void SettingsManagerTrustedHostsTest::roundTrip() {
-    QTemporaryDir dir;
-    QVERIFY(dir.isValid());
-    seedEmptyConfig(dir.filePath("config.json"));
-    SettingsManager sm(dir.filePath("config.json"));
-    sm.load();
-
-    QJsonArray entries;
-    QJsonObject e;
-    e["endpoint"] = "192.168.1.10:5921";
-    e["fingerprint"] = "ab12";
-    entries.append(e);
-
-    sm.setTrustedHosts(entries);
-    QCOMPARE(sm.trustedHosts(), entries);
-}
-
-void SettingsManagerTrustedHostsTest::persistsAcrossReload() {
-    QTemporaryDir dir;
-    QVERIFY(dir.isValid());
-    const QString path = dir.filePath("config.json");
-
-    QJsonArray entries;
-    QJsonObject e;
-    e["endpoint"] = "host:1";
-    e["fingerprint"] = "ff";
-    entries.append(e);
-
+    const auto path = dir.filePath("config.json");
     seedEmptyConfig(path);
-    {
-        SettingsManager sm(path);
-        sm.load();
-        sm.setTrustedHosts(entries);
-        QVERIFY(sm.save());
-    }
-    {
-        SettingsManager sm(path);
-        sm.load();
-        QCOMPARE(sm.trustedHosts(), entries);
-    }
+    SettingsManager sm(path);
+    QVERIFY(sm.load());
+    QVERIFY(sm.trustedCertificatePem(endpoint).isUndefined());
+    QVERIFY(!sm.replaceTrustedCertificatePem(endpoint, firstPem, secondPem));
+    QVERIFY(sm.replaceTrustedCertificatePem(endpoint, QJsonValue::Undefined, firstPem));
+    QVERIFY(!sm.replaceTrustedCertificatePem(endpoint, QJsonValue::Undefined, secondPem));
+    QCOMPARE(sm.trustedCertificatePem(endpoint), firstPem);
+    QVERIFY(sm.replaceTrustedCertificatePem(endpoint, firstPem, secondPem));
+    QCOMPARE(sm.trustedCertificatePem(endpoint), secondPem);
+    QVERIFY(sm.replaceTrustedCertificatePem(endpoint, secondPem, QJsonValue::Undefined));
+    QVERIFY(sm.trustedCertificatePem(endpoint).isUndefined());
+}
+
+void SettingsManagerTrustedHostsTest::staleWriterCannotReplaceNewCertificate() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto path = dir.filePath("config.json");
+    seedEmptyConfig(path);
+    SettingsManager writer(path);
+    QVERIFY(writer.load());
+    QVERIFY(writer.replaceTrustedCertificatePem(endpoint, QJsonValue::Undefined, firstPem));
+    SettingsManager stale(path);
+    QVERIFY(stale.load());
+    QCOMPARE(stale.trustedCertificatePem(endpoint), firstPem);
+    QVERIFY(writer.replaceTrustedCertificatePem(endpoint, firstPem, secondPem));
+    // 旧快照既不能确认已失效的证书，也不能删除另一实例刚写入的新记录。
+    QVERIFY(!stale.replaceTrustedCertificatePem(endpoint, firstPem, firstPem));
+    QVERIFY(!stale.replaceTrustedCertificatePem(endpoint, firstPem, QJsonValue::Undefined));
+    QVERIFY(stale.load());
+    QCOMPARE(stale.trustedCertificatePem(endpoint), secondPem);
+}
+
+void SettingsManagerTrustedHostsTest::certificateUpdatesPreserveLegacyHosts() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto path = dir.filePath("config.json");
+    const QJsonArray legacy{QJsonObject{{"endpoint", endpoint}, {"fingerprint", "ab12"}}};
+    const auto json = QJsonDocument(QJsonObject{{"TrustedHosts", legacy}}).toJson();
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(json), json.size());
+    file.close();
+
+    SettingsManager sm(path);
+    QVERIFY(sm.load());
+    // 同一端点的旧指纹不能作为 PEM 使用，保存新证书也不能覆盖旧配置。
+    QVERIFY(sm.trustedCertificatePem(endpoint).isUndefined());
+    QVERIFY(sm.replaceTrustedCertificatePem(endpoint, QJsonValue::Undefined, firstPem));
+    QVERIFY(sm.replaceTrustedCertificatePem(endpoint, firstPem, secondPem));
+    SettingsManager reloaded(path);
+    QVERIFY(reloaded.load());
+    QCOMPARE(reloaded.trustedCertificatePem(endpoint), secondPem);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const auto saved = QJsonDocument::fromJson(file.readAll()).object();
+    QCOMPARE(saved.value("TrustedHosts").toArray(), legacy);
 }
 
 void SettingsManagerTrustedHostsTest::crossThreadSetValueStillSaves() {

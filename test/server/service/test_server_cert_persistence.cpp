@@ -13,7 +13,7 @@
 #include "server/service/TcpServer.h"
 
 namespace {
-/// 预置空 JSON，使 load() 走解析路径而非迁移路径（迁移会擦除宿主机真实遗留设置）
+/// 预置空 JSON，覆盖已有配置文件的解析路径。
 void seedEmptyConfig(const QString& path) {
     QFile f(path);
     f.open(QIODevice::WriteOnly);
@@ -143,9 +143,7 @@ void ServerCertPersistenceTest::certificatePersistedWithoutExplicitSave() {
         QVERIFY(server.startServer(0));
         server.stopServer(true);
     }
-    // 不调用 save()，也不自旋事件循环等待去抖定时器：
-    // 证书是关键安全状态，必须在生成时同步写穿——否则应用在任一次主线程保存前被强杀
-    // 即丢失证书 → 下次启动重新生成 → 所有客户端收到虚假"身份变更"警告
+    // 不额外调用 save() 或等待去抖定时器，直接验证新生成的证书和私钥已同步落盘。
 
     SettingsManager probe(cfg);
     probe.load();

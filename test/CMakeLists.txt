@@ -350,9 +350,6 @@ add_rd_test(TARGET test_clientremotewindow  NAME ClientRemoteWindowTest
         ../src/client/window/FloatingRemoteToolbar.cpp
     LIBRARIES Qt6::Core Qt6::Test Qt6::Gui Qt6::Widgets Qt6::Network Qt6::OpenGL Qt6::OpenGLWidgets OpenSSL::SSL OpenSSL::Crypto common_test_core LibJpegTurbo::turbojpeg $<$<BOOL:${WIN32}>:Cuda::cudart> $<$<BOOL:${WIN32}>:Cuda::nvjpeg>
     TIMEOUT 30  LABELS unit client window)
-if(WIN32)
-    target_link_libraries(test_clientremotewindow PRIVATE advapi32)
-endif()
 
 # unit / server worker
 add_rd_test(TARGET test_clienthandlerworker  NAME ClientHandlerWorkerTest

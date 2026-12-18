@@ -205,8 +205,7 @@ bool TcpServer::loadPersistedCertificate() {
         }
     }
 
-    // 旧版生成的证书无 SAN，按主机名连接会触发 Qt 的 HostNameMismatch 校验噪声——
-    // 视为过期并重新生成（指纹变化将使客户端收到一次 TOFU 变更确认，属预期）
+    // 旧证书缺少 SAN 时重新生成。远程客户端通过识别码双向验证后才会更新信任。
     if ( cert.subjectAlternativeNames().isEmpty() ) {
         qCInfo(lcServer) << "Persisted TLS certificate has no SAN, will regenerate";
         return false;
@@ -220,8 +219,7 @@ bool TcpServer::loadPersistedCertificate() {
 void TcpServer::persistCertificate() {
     m_settings->setValue("Server/tlsCertPem", QString::fromUtf8(m_sslCertificate.toPem()));
     m_settings->setValue("Server/tlsKeyPem", QString::fromUtf8(m_sslPrivateKey.toPem()));
-    // 证书是关键安全状态，同步写穿，不依赖去抖定时器：
-    // 丢失证书意味着下次启动重新生成，所有客户端将收到虚假"身份变更"MITM 警告；写失败显性化
+    // 立即持久化，避免应用在去抖定时器触发前退出，导致下次启动时重新生成证书。
     if ( !m_settings->save() ) {
         qCWarning(lcServer) << "TLS certificate write-through failed, kept in memory only"
                                " (debounce/destructor save will retry)";

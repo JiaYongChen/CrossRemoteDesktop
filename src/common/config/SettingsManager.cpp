@@ -113,7 +113,6 @@ SettingsManager::~SettingsManager()
 bool SettingsManager::load()
 {
     QMutexLocker locker(&m_mutex);
-    m_codeGenerated = false;
 
     QFileInfo fi(m_filePath);
     if (!fi.exists()) {
@@ -228,12 +227,6 @@ std::optional<QString> SettingsManager::accessCode() const
     return result.record.mid(1);
 }
 
-bool SettingsManager::accessCodeGenerated() const
-{
-    QMutexLocker locker(&m_mutex);
-    return m_codeGenerated;
-}
-
 bool SettingsManager::accessCodePending() const
 {
     QMutexLocker locker(&m_mutex);
@@ -250,12 +243,7 @@ bool SettingsManager::confirmAccessCode(const QString &expectedCode)
     return commitAccessCode(CodeAction::Confirm, expectedCode);
 }
 
-bool SettingsManager::saveAccessCode(const QString &code)
-{
-    return RemoteAccessSettings::validCode(code) && commitAccessCode(CodeAction::Save, code);
-}
-
-bool SettingsManager::commitAccessCode(CodeAction action, const QString &code)
+bool SettingsManager::commitAccessCode(CodeAction action, const QString &expectedCode)
 {
     QMutexLocker locker(&m_mutex);
     using LocalAccessCode::State;
@@ -290,13 +278,10 @@ bool SettingsManager::commitAccessCode(CodeAction action, const QString &code)
     auto record = before.record;
     QByteArray proof;
     bool recovery = false;
-    bool generated = false;
-    if (action == CodeAction::Save) {
-        record = 'A' + code;
-    } else if (action == CodeAction::Confirm) {
+    if (action == CodeAction::Confirm) {
         if (before.state != State::Available) return false;
-        if (code.isEmpty() ? (before.recovery || !before.migrationProof.isEmpty())
-                           : code != record.mid(1)) return false;
+        if (expectedCode.isEmpty() ? (before.recovery || !before.migrationProof.isEmpty())
+                                   : expectedCode != record.mid(1)) return false;
         record[0] = 'A';
     } else if (before.state == State::Available) {
         // 服务尚未确认时重启，沿用同一待确认记录，避免反复生成。
@@ -315,7 +300,6 @@ bool SettingsManager::commitAccessCode(CodeAction action, const QString &code)
             record = 'A' + previousCode;
         } else {
             const auto replacement = RemoteAccessSettings::generate();
-            generated = true;
             record = 'P' + replacement;
             if (RemoteAccessSettings::validLegacyCode(previousCode))
                 proof = LocalAccessCode::migrationProof(previousCode, replacement);
@@ -352,7 +336,6 @@ bool SettingsManager::commitAccessCode(CodeAction action, const QString &code)
             qCWarning(lcCoreConfig) << "Cannot update legacy access fields in application configuration";
         }
     }
-    if (action != CodeAction::Confirm) m_codeGenerated = generated;
     guard.reset();
     locker.unlock();
     if (record.mid(1) != before.record.mid(1)) emit remoteAccessChanged();
@@ -502,22 +485,8 @@ void SettingsManager::setConnectionHistory(const QJsonArray &entries)
 }
 
 // ============================================================
-// 受信任主机（TOFU 服务端证书指纹）
+// 按端点保存的服务端证书（PEM）
 // ============================================================
-
-QJsonArray SettingsManager::trustedHosts() const
-{
-    QMutexLocker locker(&m_mutex);
-    return m_root.value("TrustedHosts").toArray();
-}
-
-void SettingsManager::setTrustedHosts(const QJsonArray &entries)
-{
-    QMutexLocker locker(&m_mutex);
-    m_root["TrustedHosts"] = entries;
-    m_isModified = true;
-    scheduleSave();
-}
 
 QJsonValue SettingsManager::trustedCertificatePem(const QString &endpoint) const
 {

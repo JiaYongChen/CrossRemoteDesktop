@@ -52,10 +52,8 @@ public:
     QJsonArray connectionHistory() const;
     void setConnectionHistory(const QJsonArray &entries);
 
-    // ---- 受信任主机（TOFU 服务端证书指纹）----
+    // ---- 按端点保存的服务端证书（PEM）----
 
-    QJsonArray trustedHosts() const;
-    void setTrustedHosts(const QJsonArray &entries);
     /// Undefined 表示未记录，读取失败或损坏的值不能视为首次连接。
     [[nodiscard]] QJsonValue trustedCertificatePem(const QString &endpoint) const;
     /// 比对旧值并同步持久化单个端点。replacement 为 Undefined 时删除该条目。
@@ -79,13 +77,10 @@ public:
     [[nodiscard]] bool loadFailed() const;
     /// 读取配置成功后显式调用。保留合规码，首次使用、旧码不合规或记录损坏时生成。
     [[nodiscard]] bool initializeAccessCode();
-    [[nodiscard]] bool accessCodeGenerated() const;
     [[nodiscard]] bool accessCodePending() const;
     /// 迁移或恢复时必须传入服务实际确认的识别码。
     [[nodiscard]] bool confirmAccessCode(const QString &expectedCode = {});
     [[nodiscard]] std::optional<QString> accessCode() const;
-    /// 只写入符合当前规则的识别码。写入失败时保留原有识别码。
-    [[nodiscard]] bool saveAccessCode(const QString &code);
     bool save();
 
     // ---- 基本存取（内部实现，外部通过便捷类型方法访问） ----
@@ -98,8 +93,8 @@ signals:
     void remoteAccessChanged();
 
 private:
-    enum class CodeAction { Initialize, Confirm, Save };
-    bool commitAccessCode(CodeAction action, const QString &code = {});
+    enum class CodeAction { Initialize, Confirm };
+    bool commitAccessCode(CodeAction action, const QString &expectedCode = {});
     [[nodiscard]] LocalAccessCode::Result codeRecordLocked(QString *legacy = nullptr) const;
     [[nodiscard]] static std::optional<QJsonArray> readLegacyConnectionHistoryChecked(QSettings &oldSettings);
     /// 销毁旧 QSettings 存储（仅在迁移数据成功落盘后调用）
@@ -110,7 +105,6 @@ private:
     QJsonObject m_root;
     QString     m_filePath;
     QString     m_codeFile;         ///< Windows 生产环境使用本机当前用户的独立加密存储
-    bool        m_codeGenerated = false;
     bool        m_isModified = false;
     bool        m_loadFailed = false;  ///< 读取失败后禁止将默认值回写原配置
     // 迁移数据尚未落盘时为 true，saveLocked() 成功后执行旧数据清理并复位

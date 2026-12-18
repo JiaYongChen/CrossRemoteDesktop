@@ -1,3 +1,5 @@
+#include <optional>
+
 #include <QtTest>
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QCoreApplication>
@@ -61,7 +63,7 @@ QString Unattended::identityPath() {
 #endif
 
 namespace {
-/// 预置空 JSON，使 load() 走解析路径而非迁移路径（迁移会擦除宿主机真实遗留设置）
+/// 预置空 JSON，覆盖已有配置文件的解析路径。
 void seedEmptyConfig(const QString& path) {
     QFile f(path);
     f.open(QIODevice::WriteOnly);
@@ -170,17 +172,19 @@ void TofuHandshakeTest::tlsAloneCannotEstablishTrust() {
         ServerTrustStore store(clientCfg);
         QVERIFY(!store.storedCertificate(endpoint).has_value());
         QVERIFY(!cm.isAuthenticated());
-        store.recordTrust(endpoint, serverCert);
         cm.disconnectFromHost();
         QTest::qWait(200);
     }
 
     // 有受信记录的重连也需要重新完成双向证明。
     {
+        ServerTrustStore store(clientCfg);
+        QVERIFY(store.replaceVerified(endpoint, std::nullopt, serverCert));
         ConnectionManager cm(nullptr, &clientCfg);
         QSignalSpy connectedSpy(&cm, &ConnectionManager::connected);
         cm.connectToHost("127.0.0.1", port);
         QTRY_VERIFY_WITH_TIMEOUT(connectedSpy.count() > 0, 5000);
+        QVERIFY(!cm.isAuthenticated());
         QCOMPARE(clientCfg.value("trusted_certs").toJsonObject().size(), 1);   // 未新增条目
         cm.disconnectFromHost();
         QTest::qWait(200);
@@ -214,7 +218,7 @@ void TofuHandshakeTest::changedCertificateWithoutCode() {
     clientCfg.load();
     const QString endpoint = ServerTrustStore::endpointFor("127.0.0.1", port);
     ServerTrustStore store(clientCfg);
-    store.recordTrust(endpoint, certA);
+    QVERIFY(store.replaceVerified(endpoint, std::nullopt, certA));
 
     serverA.stopServer(true);
 
@@ -336,8 +340,8 @@ void TofuHandshakeTest::certificateRotation() {
     QVERIFY(oldDigest != digest);
     const bool service = scenario != "desktop" && scenario != "service-to-desktop";
     ServerTrustStore trust(settings);
-    trust.recordTrust("other:1", oldCert);
-    if (scenario != "pin-only") trust.recordTrust(endpoint, oldCert);
+    QVERIFY(trust.replaceVerified("other:1", std::nullopt, oldCert));
+    if (scenario != "pin-only") QVERIFY(trust.replaceVerified(endpoint, std::nullopt, oldCert));
     auto expected = settings.value("trusted_certs").toJsonObject();
 #if defined(Q_OS_WIN) && defined(UD_TEST_IDENTITY)
     const auto pinPath = Unattended::pinFile(host, port);
@@ -948,7 +952,10 @@ void TofuHandshakeTest::localServiceIdentity() {
     TcpServer other;
     if (stale || scenario == "wrong-certificate") QVERIFY(other.generateSelfSignedCertificate());
     // 失败用例故意让 TOFU 信任真实对端，确保本机核验失败不会回退到普通认证。
-    if (!fresh) trust.recordTrust(endpoint, stale ? other.sslCertificate() : server.sslCertificate());
+    if (!fresh) {
+        const auto trusted = stale ? other.sslCertificate() : server.sslCertificate();
+        QVERIFY(trust.replaceVerified(endpoint, std::nullopt, trusted));
+    }
     const auto initialTrust = settings.value("trusted_certs").toJsonObject();
     QCOMPARE(initialTrust.contains(endpoint), !fresh);
     QByteArray initialPin;

@@ -286,12 +286,15 @@ public:
         drain();
         return state() == ConnectedState ? ERROR_SUCCESS : ERROR_ACCESS_DENIED;
     }
+#ifdef UD_TEST_IDENTITY
+    // 仅供回环测试模拟服务端发包，仍受本连接协商能力限制。
     void notify(MessageType type, const QByteArray& data) {
         if (!Rdcp::allows(negotiated, type)) return;
         BaseMessage message;
         message.data = data;
         send(type, message);
     }
+#endif
     explicit Peer(QObject* parent, LoginThrottle* guard = nullptr) : QSslSocket(parent), throttle(guard) {}
 
     bool start(qintptr descriptor, const QSslCertificate& certificate, const QSslKey& key,

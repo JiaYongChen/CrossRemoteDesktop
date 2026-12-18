@@ -252,42 +252,6 @@
         <translation>The connection to remote host %1 has been disconnected.</translation>
     </message>
     <message>
-        <source>取消</source>
-        <translation>Cancel</translation>
-    </message>
-    <message>
-        <source>服务端身份已变更</source>
-        <translation>Server identity has changed</translation>
-    </message>
-    <message>
-        <source>警告：无法确认服务端身份</source>
-        <translation>Warning: cannot verify server identity</translation>
-    </message>
-    <message>
-        <source>主机 %1 的证书指纹与上次记录不一致。
-这可能是中间人攻击，也可能是服务端合法重装或更换证书。
-除非你确认服务端近期重装过，否则不要继续。</source>
-        <translation>The certificate fingerprint for host %1 does not match the previous record.
-This could indicate a man-in-the-middle attack, or the server may have been legitimately reinstalled or had its certificate replaced.
-Do not proceed unless you confirm the server was recently reinstalled.</translation>
-    </message>
-    <message>
-        <source>原指纹：
-%1</source>
-        <translation>Original fingerprint:
-%1</translation>
-    </message>
-    <message>
-        <source>新指纹：
-%1</source>
-        <translation>New fingerprint:
-%1</translation>
-    </message>
-    <message>
-        <source>信任新证书并连接</source>
-        <translation>Trust new certificate and connect</translation>
-    </message>
-    <message>
         <source>远程主机已断开连接。</source>
         <translation>The remote computer disconnected.</translation>
     </message>

@@ -28,6 +28,8 @@ show_help() {
       --test-regex <正则>      仅运行名称匹配正则的测试
       --configure-only         仅执行 CMake 配置
       --skip-configure         跳过配置，直接使用对应配置的已有构建目录
+      --rebuild                清理当前配置的构建树，重新配置并构建
+                               不能与 --skip-configure 或 --configure-only 合用
   -G, --generator <生成器>     指定 CMake 生成器
       --qt-root <目录>         Qt SDK 根目录；相对路径以调用目录为基准
       --prefix-path <目录>     额外 CMAKE_PREFIX_PATH；可重复，相对路径以调用目录为基准
@@ -37,6 +39,7 @@ show_help() {
 示例:
   ./build.sh
   ./build.sh --configuration Release --target CrossRemoteDesktop --jobs 8
+  ./build.sh --rebuild --configuration Release
   ./build.sh --run-tests
   ./build.sh --target test_passwordcrypto --run-tests --test-regex PasswordCryptoTest
   # Linux Qt SDK
@@ -48,6 +51,8 @@ show_help() {
   ./build.sh --cmake-argument '-DENABLE_SANITIZERS=address'
 
 说明:
+  默认增量构建。--rebuild 可与 --target、--run-tests 合用，保留其他配置和项目根下的 Debug、Release 输出目录。
+  源码和构建目录由脚本指定，请勿使用额外 CMake 参数覆盖 -S 或 -B。
   macOS 当前仅支持宿主机原生单架构，并需要先补齐对应架构的 third_party 缓存。
 EOF
 }
@@ -86,6 +91,36 @@ resolve_path() {
     fi
 }
 
+# 逐段检查原始路径，不能先折叠可能经过符号链接的 ..。
+resolve_build_root() {
+    local path=$1 current='' part
+    local -a parts
+    case "$path" in
+        *';'*|*\\*|*$'\r'*|*$'\n'*) die "构建根目录包含不支持的字符：$path" ;;
+    esac
+    [[ "$path" == /* ]] || path="${project_root}/${path}"
+    IFS=/ read -r -a parts <<< "$path"
+    for part in "${parts[@]}"; do
+        case "$part" in
+            ''|.) continue ;;
+            ..) current=${current%/*}; continue ;;
+        esac
+        current="${current}/${part}"
+        if [[ -L "$current" ]]; then
+            # macOS 的临时路径通常通过系统链接进入 /private。
+            if [[ "$platform_name" == macOS && ( "$current" == /tmp || "$current" == /var ) &&
+                  "$(cd -P -- "$current" && pwd -P)" == "/private${current}" ]]; then
+                current="/private${current}"
+            else
+                die "构建路径包含符号链接：$current"
+            fi
+        fi
+    done
+    [[ -n "$current" && "$current" != "$project_root" ]] ||
+        die '构建根目录不能是文件系统根目录或源码根目录。请使用 -B build 或其他独立目录。'
+    printf '%s\n' "$current"
+}
+
 run_command() {
     printf '\n>'
     printf ' %q' "$@"
@@ -99,6 +134,7 @@ jobs='0'
 run_tests=false
 configure_only=false
 skip_configure=false
+rebuild=false
 generator=''
 qt_root=''
 test_label=''
@@ -173,6 +209,10 @@ while (($# > 0)); do
             ;;
         --skip-configure)
             skip_configure=true
+            shift
+            ;;
+        --rebuild)
+            rebuild=true
             shift
             ;;
         -G|--generator)
@@ -259,6 +299,9 @@ fi
 if [[ "$configure_only" == true && "$run_tests" == true ]]; then
     die '--configure-only 与 --run-tests 不能同时使用。'
 fi
+if [[ "$rebuild" == true && ( "$skip_configure" == true || "$configure_only" == true ) ]]; then
+    die '--rebuild 不能与 --skip-configure 或 --configure-only 同时使用。'
+fi
 for target in "${targets[@]}"; do
     if is_blank "$target"; then
         die '目标名不能为空。'
@@ -270,6 +313,10 @@ done
 for cmake_argument in "${cmake_arguments[@]}"; do
     if is_blank "$cmake_argument"; then
         die '--cmake-argument 不能为空。'
+    fi
+    if [[ "$cmake_argument" =~ ^[[:space:]]*-([BSHPE]|-(build|install|preset|fresh)(=|$)) ||
+          "$cmake_argument" =~ ^(-D[[:space:]]*)?CMAKE_(HOME_DIRECTORY|CACHEFILE_DIR|SOURCE_DIR|BINARY_DIR)(:[^=]+)?= ]]; then
+        die "额外 CMake 参数不能覆盖脚本的 -S、-B 或配置模式：$cmake_argument"
     fi
 done
 
@@ -283,8 +330,11 @@ invocation_directory=$(pwd -P)
 script_directory=$(cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 readonly invocation_directory script_directory platform_name
 readonly project_root=$script_directory
-build_root_path=$(resolve_path "$build_directory" "$project_root")
+build_root_path=$(resolve_build_root "$build_directory")
 build_path="${build_root_path}/${configuration_directory}"
+for entry in "$build_path" "$build_path/CMakeCache.txt" "$build_path/CMakeFiles"; do
+    [[ ! -L "$entry" ]] || die "构建路径包含符号链接：$entry"
+done
 
 cmake_command=$(command -v cmake) || die '未找到 cmake，请先安装 CMake 3.21+。'
 ctest_command=''
@@ -316,6 +366,17 @@ printf '  构建配置: %s\n' "$configuration"
 if [[ -n "$prefix_path_value" ]]; then
     printf '  CMake 前缀: %s\n' "$prefix_path_value"
 fi
+
+prepare_arguments=(
+    "-DUD_SOURCE_DIR=$project_root"
+    "-DUD_BUILD_ROOT=$build_root_path"
+    "-DUD_CONFIG=$configuration"
+    "-DUD_REBUILD=$rebuild"
+    "-DUD_SKIP_CONFIGURE=$skip_configure"
+    -DUD_RESET_CACHE=OFF
+    -P "$project_root/cmake/PrepareBuildTree.cmake"
+)
+run_command "$cmake_command" "${prepare_arguments[@]}"
 
 if [[ "$skip_configure" != true ]]; then
     configure_arguments=(

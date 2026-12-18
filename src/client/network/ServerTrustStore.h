@@ -19,8 +19,7 @@ public:
     explicit ServerTrustStore(SettingsManager& settings);
 
     /// 归一化的信任库键：IP 字面量经 QHostAddress 规范化，主机名小写化，拼接 ":port"。
-    /// 同一服务端不因输入拼写差异（大小写/IP 文本形式）裂成多个条目——
-    /// 裂键会让"换个拼写连接"命中首连路径静默信任新证书，绕过变更检测
+    /// 同一端点的不同拼写应共用一份证书记录和对应的 Windows 指纹。
     [[nodiscard]] static QString endpointFor(const QString& host, quint16 port);
 
     /// 纯查询、无副作用：读取 endpoint 对应的 PEM 并解析为证书。
@@ -35,7 +34,6 @@ public:
     [[nodiscard]] bool restoreVerified(const QString& endpoint, const QSslCertificate& verified,
                                        const std::optional<QSslCertificate>& previous);
     void forget(const QString& endpoint);
-    void recordTrust(const QString& endpoint, const QSslCertificate& cert);
 
 private:
     bool commit(const QString& endpoint, const std::optional<QSslCertificate>& expected,

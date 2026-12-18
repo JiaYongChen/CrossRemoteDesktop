@@ -18,6 +18,9 @@
     pwsh -File ./build.ps1 -configuration Release -target CrossRemoteDesktop -jobs 8
 
 .EXAMPLE
+    pwsh -File ./build.ps1 -rebuild -configuration Release
+
+.EXAMPLE
     pwsh -File ./build.ps1 -run-tests
 
 .EXAMPLE
@@ -57,6 +60,8 @@ param(
     [Alias('skip-configure')]
     [switch]$skipConfigure,
 
+    [switch]$rebuild,
+
     [Alias('G')]
     [string]$generator,
 
@@ -95,6 +100,8 @@ function Show-Help {
       -test-regex <正则>      仅运行名称匹配正则的测试
       -configure-only         仅执行 CMake 配置
       -skip-configure         跳过配置，直接使用对应配置的已有构建目录
+      -rebuild                清理当前配置的构建树，重新配置并构建
+                              不能与 -skip-configure 或 -configure-only 合用
   -G, -generator <生成器>     指定 CMake 生成器；默认检测支持 C++20 的 Visual Studio
       -qt-root <目录>         Qt SDK 根目录；相对路径以调用目录为基准
       -prefix-path <目录[]>   额外 CMAKE_PREFIX_PATH；多个值使用逗号分隔
@@ -104,6 +111,7 @@ function Show-Help {
 示例:
   ./build.ps1
   ./build.ps1 -configuration Release -target CrossRemoteDesktop -jobs 8
+  ./build.ps1 -rebuild -configuration Release
   ./build.ps1 -run-tests
   ./build.ps1 -target test_passwordcrypto -run-tests -test-regex PasswordCryptoTest
   ./build.ps1 -qt-root C:\Qt\6.9.3\msvc2022_64
@@ -115,6 +123,8 @@ function Show-Help {
   Qt 自动搜索各盘符的 Qt*、Program Files/Qt* 及用户目录，优先使用 -qt-root 指定的套件。
   缓存与所选工具链不兼容时，先检测可用工具链，再清理当前配置的 CMake 缓存并重新配置。
   -skip-configure 不执行缓存清理；缓存不兼容时请去掉该选项后重试。
+  默认增量构建。-rebuild 可与 -target、-run-tests 合用，保留其他配置和项目根下的 Debug、Release 输出目录。
+  源码和构建目录由脚本指定，请勿使用 -cmake-argument 覆盖 -S 或 -B。
   PowerShell 参数不区分大小写，旧的驼峰参数名继续兼容。
   多值参数的逗号数组写法适用于 PowerShell 会话；从其他 Shell 使用 -File 调用时，
   每个数组参数建议只传一个值。
@@ -261,37 +271,58 @@ function Find-VisualStudio {
     throw "未找到符合条件的 C++20 Visual Studio 工具链（生成器：$requestedGenerator，实例：$requestedInstance）。请安装 VS 2022 或更新版本的 C++ 桌面开发工具，并确认 CMake 支持该版本。"
 }
 
-function Reset-CMakeCache {
-    param(
-        [string]$configurationPath,
-        [string]$sourcePath
-    )
+function Assert-BuildPathEntry {
+    param([string]$path)
 
-    $configurationPath = [System.IO.Path]::GetFullPath($configurationPath).TrimEnd([char[]]'\/')
-    $sourcePath = [System.IO.Path]::GetFullPath($sourcePath).TrimEnd([char[]]'\/')
-    if ($sourcePath -eq $configurationPath -or
-        $sourcePath.StartsWith($configurationPath + [System.IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
-        throw '构建目录不能是源码目录或其父目录，拒绝清理缓存。'
+    # 即使链接的目标已经丢失也要拒绝。仅允许新建路径尚不存在。
+    try {
+        $attributes = [System.IO.File]::GetAttributes($path)
+    } catch [System.IO.FileNotFoundException], [System.IO.DirectoryNotFoundException] {
+        return
     }
+    if ($attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+        throw "构建路径包含目录联接、符号链接或其他重解析点：$path"
+    }
+}
 
-    # 只清理当前配置中的两个 CMake 生成项，先验证所有路径，再执行删除。
-    $cachePaths = @('CMakeCache.txt', 'CMakeFiles') | ForEach-Object {
-        [System.IO.Path]::GetFullPath((Join-Path $configurationPath $_))
+function Resolve-BuildRoot {
+    param([string]$path, [string]$baseDirectory)
+
+    if ($path -match '^(?:[a-z]:(?![\\/])|[\\/]{2}[?.][\\/])|[;\r\n"]') {
+        throw "请使用常规绝对路径或项目相对路径指定构建根目录：$path"
     }
-    foreach ($path in @($configurationPath) + $cachePaths) {
-        if ($path -ne $configurationPath -and [System.IO.Path]::GetDirectoryName($path) -ne $configurationPath) {
-            throw "缓存路径不在当前配置目录内，拒绝清理：$path"
+    # 不先折叠 ..，否则可能跳过输入路径中的目录联接。
+    $absolute = [System.IO.Path]::Combine($baseDirectory, $path)
+    $root = [System.IO.Path]::GetPathRoot($absolute)
+    $current = [System.IO.Path]::GetFullPath($root)
+    Assert-BuildPathEntry $current
+    foreach ($part in $absolute.Substring($root.Length).Split([char[]]'\/', [StringSplitOptions]::RemoveEmptyEntries)) {
+        if ($part -eq '.') { continue }
+        if ($part -ne '..' -and $part -match '[:<>|*?]|[. ]$') {
+            throw "构建目录名含有无效字符或以点、空格结尾：$part"
         }
-        if (Test-Path -LiteralPath $path) {
-            if ((Get-Item -LiteralPath $path -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
-                throw "缓存路径是链接，拒绝自动清理：$path"
+        $current = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($current, $part))
+        Assert-BuildPathEntry $current
+    }
+    return $current
+}
+
+function Assert-BuildTreeWithoutLinks {
+    param([string]$path)
+
+    if (-not [System.IO.Directory]::Exists($path)) { return }
+    # Windows PowerShell 5.1 遍历目录时可能跟随联接，逐层检查后才进入子目录。
+    $pending = [System.Collections.Generic.Stack[string]]::new()
+    $pending.Push($path)
+    while ($pending.Count) {
+        $directory = $pending.Pop()
+        Assert-BuildPathEntry $directory
+        foreach ($child in [System.IO.Directory]::EnumerateFileSystemEntries($directory)) {
+            Assert-BuildPathEntry $child
+            if ([System.IO.Path]::GetFileName($child) -eq '.git') {
+                throw "构建目录中包含 Git 工作区，拒绝清理：$child"
             }
-        }
-    }
-    Write-Host "  清理不兼容的 CMake 缓存: $configurationPath" -ForegroundColor Yellow
-    foreach ($path in $cachePaths) {
-        if (Test-Path -LiteralPath $path) {
-            Remove-Item -LiteralPath $path -Recurse -Force
+            if ([System.IO.Directory]::Exists($child)) { $pending.Push($child) }
         }
     }
 }
@@ -314,6 +345,9 @@ if ($configureOnly -and $skipConfigure) {
 if ($configureOnly -and $runTests) {
     throw '-configure-only 与 -run-tests 不能同时使用。'
 }
+if ($rebuild -and ($skipConfigure -or $configureOnly)) {
+    throw '-rebuild 不能与 -skip-configure 或 -configure-only 同时使用。'
+}
 if ([string]::IsNullOrWhiteSpace($buildDirectory)) {
     throw '-build-directory 不能为空。'
 }
@@ -329,18 +363,29 @@ foreach ($argument in $cMakeArgument) {
     if ([string]::IsNullOrWhiteSpace($argument)) {
         throw '-cmake-argument 不能为空。'
     }
+    $option = $argument.Replace('"', '').TrimStart()
+    if ($option -cmatch '^-(?:[BSHPE]|-(?:build|install|preset|fresh)(?:=|$))' -or
+        $option -cmatch '^(?:-D\s*)?CMAKE_(?:HOME_DIRECTORY|CACHEFILE_DIR|SOURCE_DIR|BINARY_DIR)(?::[^=]+)?=') {
+        throw "-cmake-argument 不能覆盖脚本的 -S、-B 或配置模式：$argument"
+    }
 }
 
 $invocationDirectory = [System.IO.Path]::GetFullPath((Get-Location).Path)
 $projectRoot = [System.IO.Path]::GetFullPath($PSScriptRoot)
 $configurationDirectory = $configuration.ToLowerInvariant()
-$buildRootPath = ConvertTo-AbsolutePath -path $buildDirectory -baseDirectory $projectRoot
+$buildRootPath = Resolve-BuildRoot -path $buildDirectory -baseDirectory $projectRoot
+if ($buildRootPath -eq $projectRoot -or $buildRootPath -eq [System.IO.Path]::GetPathRoot($buildRootPath)) {
+    throw '构建根目录不能是文件系统根目录或源码根目录。请使用 -B build 或其他独立目录。'
+}
 $buildPath = Join-Path $buildRootPath $configurationDirectory
+Assert-BuildPathEntry $buildPath
 
 $cmake = (Get-Command cmake -ErrorAction Stop).Source
 $ctest = if ($runTests) { (Get-Command ctest -ErrorAction Stop).Source } else { $null }
 
 $cachePath = Join-Path $buildPath 'CMakeCache.txt'
+Assert-BuildPathEntry $cachePath
+Assert-BuildPathEntry (Join-Path $buildPath 'CMakeFiles')
 $cache = @{}
 if (Test-Path -LiteralPath $cachePath) {
     foreach ($line in Get-Content -LiteralPath $cachePath) {
@@ -348,8 +393,6 @@ if (Test-Path -LiteralPath $cachePath) {
             $cache[$Matches[1]] = $Matches[2]
         }
     }
-} elseif ($skipConfigure) {
-    throw "指定了 -skip-configure，但配置构建目录中不存在 CMakeCache.txt：$buildPath"
 }
 
 $argumentGenerator = Get-CMakeSelectionArgument -arguments $cMakeArgument -option '-G'
@@ -437,6 +480,22 @@ if (-not [string]::IsNullOrWhiteSpace($prefixPathValue)) {
     Write-Host "  CMake 前缀: $prefixPathValue"
 }
 
+if ($rebuild) {
+    Assert-BuildTreeWithoutLinks $buildPath
+} elseif ($resetCache) {
+    Assert-BuildTreeWithoutLinks (Join-Path $buildPath 'CMakeFiles')
+}
+$prepareArguments = @(
+    "-DUD_SOURCE_DIR=$projectRoot"
+    "-DUD_BUILD_ROOT=$buildRootPath"
+    "-DUD_CONFIG=$configuration"
+    "-DUD_REBUILD=$(if ($rebuild) { 'ON' } else { 'OFF' })"
+    "-DUD_SKIP_CONFIGURE=$(if ($skipConfigure) { 'ON' } else { 'OFF' })"
+    "-DUD_RESET_CACHE=$(if ($resetCache) { 'ON' } else { 'OFF' })"
+    '-P', (Join-Path $projectRoot 'cmake/PrepareBuildTree.cmake')
+)
+Invoke-CheckedCommand -command $cmake -argumentList $prepareArguments
+
 if (-not $skipConfigure) {
     $configureArguments = @(
         '-S', $projectRoot,
@@ -462,10 +521,9 @@ if (-not $skipConfigure) {
         $configureArguments += $cMakeArgument
     }
 
-    if ($resetCache) {
-        Reset-CMakeCache -configurationPath $buildPath -sourcePath $projectRoot
-    }
     Invoke-CheckedCommand -command $cmake -argumentList $configureArguments
+} elseif (-not (Test-Path -LiteralPath $cachePath -PathType Leaf)) {
+    throw "指定了 -skip-configure，但配置构建目录中不存在 CMakeCache.txt：$buildPath"
 }
 
 if ($configureOnly) {

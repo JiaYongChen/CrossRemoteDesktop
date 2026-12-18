@@ -6,7 +6,6 @@
 #include <QtCore/QPointer>
 #include <QtCore/QString>
 #include <QtCore/QTimer>
-#include <QtWidgets/QDialog>
 #include <QtWidgets/QMessageBox>
 #include <QtWidgets/QWidget>
 
@@ -41,16 +40,8 @@ public:
     /// 设置仅查看模式（影响窗口标题后缀）
     void setViewOnly(bool viewOnly) { m_viewOnly = viewOnly; updateWindowTitle(); }
 
-    /// 弹出服务端身份变更警告（TOFU Changed）；用户选择后经 trustDecision 回传
-    void showTrustWarning(const QString& endpoint, const QString& oldFingerprint,
-                          const QString& newFingerprint);
-
 signals:
     void retryRequested();
-
-    /// 用户对信任警告的决策：accept=true 信任新证书并继续，false 取消。
-    /// 决策上下文（endpoint/最新指纹）由 ConnectionManager 持有，此处仅回传接受与否
-    void trustDecision(bool accept);
 
 private:
     /// 传输层展示状态（仅驱动窗口标题与终端处理，非协议状态机）
@@ -61,16 +52,13 @@ private:
     void cancelTerminalHandling();
     void showDisconnectionDialog();
 
-    /// 收起信任对话框（状态离开挂起态/对话框替换时）：先断决策回环再销毁
-    void dismissTrustDialog();
-
     QPointer<QWidget> m_window;
     DisplayState m_displayState = DisplayState::Disconnected;
     QString m_hostName;
     QString m_endpoint;
     bool m_viewOnly = false;
 
-    /// TLS 连接成功后仍可能在配对或认证阶段失败。
+    /// TLS 连接建立后仍可能在识别码认证阶段失败。
     bool m_wasAuthenticated = false;
     bool m_userDisconnect = false;
 
@@ -79,8 +67,6 @@ private:
 
     std::optional<RdError> m_lastError;
     QPointer<QMessageBox> m_errorDialog;
-
-    QPointer<QDialog> m_trustDialog;
 
     /// 合并同一次连接的错误和断开事件，重连时取消。
     QTimer* m_terminalTimer = nullptr;

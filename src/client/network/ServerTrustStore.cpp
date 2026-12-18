@@ -65,8 +65,3 @@ void ServerTrustStore::forget(const QString& endpoint) {
     if (!m_settings.replaceTrustedCertificatePem(endpoint, entry, QJsonValue::Undefined))
         qCWarning(lcClient) << "Unable to persist peer removal";
 }
-
-void ServerTrustStore::recordTrust(const QString& endpoint, const QSslCertificate& cert) {
-    if (!replaceVerified(endpoint, storedCertificate(endpoint), cert))
-        qCWarning(lcClient) << "Unable to persist peer certificate";
-}

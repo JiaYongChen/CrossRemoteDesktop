@@ -6,9 +6,20 @@ $fixtureRoot = Join-Path $projectRoot ('build/script-validation/' + [guid]::NewG
 $null = New-Item -ItemType Directory -Path $fixtureRoot -Force
 $global:FixtureCmake = Join-Path $fixtureRoot 'cmake.ps1'
 $global:FixtureVswhere = Join-Path $fixtureRoot 'vswhere.ps1'
+$global:FixtureRealCmake = (Microsoft.PowerShell.Core\Get-Command cmake -CommandType Application | Select-Object -First 1).Source
 Set-Content -LiteralPath $global:FixtureCmake -Encoding UTF8 -Value @'
 if ($args[0] -eq '-E') {
     ConvertTo-Json -InputObject @{ version = @{ string = $global:FixtureCmakeVersion }; generators = @($global:FixtureGenerators | ForEach-Object { @{ name = $_ } }) } -Depth 5
+} elseif ($args -contains '-P') {
+    # 仅构建树准备步骤使用真实 CMake，限制到当前隔离用例。
+    if ($args[-1] -notlike '*PrepareBuildTree.cmake' -or
+        $args -notcontains "-DUD_BUILD_ROOT=$global:FixtureCaseDirectory" -or
+        $args -notcontains '-DUD_CONFIG=Release') {
+        throw "Unexpected CMake script arguments $args"
+    }
+    $global:FixturePrepareCount++
+    & $global:FixtureRealCmake @args
+    exit $LASTEXITCODE
 } else {
     $global:FixtureConfigureArguments = @($args)
     $directoryIndex = [array]::IndexOf($args, '-B')
@@ -64,6 +75,8 @@ function Invoke-Case {
     )
     $global:FixtureConfigureArguments = $null
     $caseDirectory = Join-Path $fixtureRoot $name
+    $global:FixtureCaseDirectory = [IO.Path]::GetFullPath($caseDirectory)
+    $global:FixturePrepareCount = 0
     $cacheDirectory = Join-Path $caseDirectory 'release'
     $null = New-Item -ItemType Directory -Path $cacheDirectory,(Join-Path $caseDirectory 'debug') -Force
     $keepPath = Join-Path $cacheDirectory 'keep.txt'
@@ -74,6 +87,10 @@ function Invoke-Case {
         $null = New-Item -ItemType Directory -Path (Join-Path $cacheDirectory 'CMakeFiles') -Force
         Set-Content -LiteralPath (Join-Path $cacheDirectory 'CMakeFiles/stale.txt') -Value 'old generator state'
         Set-Content -LiteralPath (Join-Path $cacheDirectory 'CMakeCache.txt') -Encoding UTF8 -Value @(
+            "CMAKE_HOME_DIRECTORY:INTERNAL=$($projectRoot.Replace('\','/'))",
+            "CMAKE_CACHEFILE_DIR:INTERNAL=$($cacheDirectory.Replace('\','/'))",
+            'CMAKE_PROJECT_NAME:STATIC=CrossRemoteDesktop',
+            'CMAKE_BUILD_TYPE:STRING=Release',
             "CMAKE_GENERATOR:INTERNAL=$cacheGenerator",
             "CMAKE_GENERATOR_PLATFORM:INTERNAL=$cachePlatform",
             "CMAKE_GENERATOR_INSTANCE:INTERNAL=$cacheInstance"
@@ -94,6 +111,7 @@ function Invoke-Case {
         }
     } else {
         if ($caught) { throw "$name failed: $caught" }
+        if ($global:FixturePrepareCount -ne 1) { throw "$name did not prepare the build tree exactly once" }
         $callArguments = $global:FixtureConfigureArguments
         $generatorIndex = [array]::IndexOf($callArguments, '-G')
         if ($generatorIndex -lt 0 -or $callArguments[$generatorIndex + 1] -ne $expectedGenerator) { throw "$name incorrect generator" }

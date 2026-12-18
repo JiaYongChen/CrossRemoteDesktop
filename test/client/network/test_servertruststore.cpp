@@ -1,3 +1,5 @@
+#include <optional>
+
 #include <QtTest>
 #include <QtCore/QFile>
 #include <QtCore/QJsonObject>
@@ -13,7 +15,7 @@
 #include "common/config/SettingsManager.h"
 
 namespace {
-/// 预置空 JSON，使 load() 走解析路径而非迁移路径（迁移会擦除宿主机真实遗留设置，见可信测试规范）
+/// 预置空 JSON，覆盖已有配置文件的解析路径。
 void seedEmptyConfig(const QString& path) {
     QFile f(path);
     f.open(QIODevice::WriteOnly);
@@ -68,24 +70,21 @@ private slots:
     void init();
     void storedCertificateNullWhenNoRecord();
     void storedCertificateReturnsRecorded();
-    void recordOverwritesCertificate();
+    void replacesExpectedCertificate();
     void storedCertificateHasNoSideEffects();
     void malformedEntriesSkipped();
     void persistsAcrossReload();
     void endpointNormalization();
-    void recordTrustPersistsWithoutExplicitSave();
+    void verifiedCertificatePersistsWithoutExplicitSave();
     void verifiedRotationAndRollback();
     void failedRotationDoesNotLeavePendingWrites();
     void corruptRecordsCannotBeReplaced();
 private:
     QTemporaryDir m_dir;
-    SettingsManager* m_sm = nullptr;
-    ServerTrustStore* m_store = nullptr;
 };
 
 void ServerTrustStoreTest::init() {
-    // 每个用例重建干净存储：m_dir 为成员仅构造一次，需删除上一用例残留的配置文件；
-    // 随后预置空 JSON，避免 load() 进入遗留迁移分支触碰宿主机生产状态
+    // m_dir 在所有用例间共享，每次重置为独立的空配置。
     QFile::remove(m_dir.filePath("c.json"));
     seedEmptyConfig(m_dir.filePath("c.json"));
 }
@@ -103,14 +102,14 @@ void ServerTrustStoreTest::storedCertificateReturnsRecorded() {
     QVERIFY(generateTestCertPem(pem));
     const QSslCertificate cert(pem, QSsl::Pem);
 
-    store.recordTrust("h:1", cert);
+    QVERIFY(store.replaceVerified("h:1", std::nullopt, cert));
     const auto stored = store.storedCertificate("h:1");
     QVERIFY(stored.has_value());
     QCOMPARE(QString::fromLatin1(stored->toPem()), QString::fromLatin1(cert.toPem()));
     QVERIFY(!store.storedCertificate("absent:9").has_value());
 }
 
-void ServerTrustStoreTest::recordOverwritesCertificate() {
+void ServerTrustStoreTest::replacesExpectedCertificate() {
     SettingsManager sm(m_dir.filePath("c.json")); sm.load();
     ServerTrustStore store(sm);
     QByteArray pemA;
@@ -120,8 +119,8 @@ void ServerTrustStoreTest::recordOverwritesCertificate() {
     const QSslCertificate certA(pemA, QSsl::Pem);
     const QSslCertificate certB(pemB, QSsl::Pem);
 
-    store.recordTrust("h:1", certA);
-    store.recordTrust("h:1", certB);
+    QVERIFY(store.replaceVerified("h:1", std::nullopt, certA));
+    QVERIFY(store.replaceVerified("h:1", certA, certB));
 
     const auto stored = store.storedCertificate("h:1");
     QVERIFY(stored.has_value());
@@ -133,8 +132,7 @@ void ServerTrustStoreTest::storedCertificateHasNoSideEffects() {
     SettingsManager sm(m_dir.filePath("c.json")); sm.load();
     ServerTrustStore store(sm);
     static_cast<void>(store.storedCertificate("h:1"));   // 纯查询
-    QVERIFY(sm.trustedHosts().isEmpty());
-    QVERIFY(sm.value("trusted_certs").toJsonObject().isEmpty());
+    QVERIFY(!sm.value("trusted_certs").isValid());
 }
 
 void ServerTrustStoreTest::malformedEntriesSkipped() {
@@ -162,7 +160,7 @@ void ServerTrustStoreTest::persistsAcrossReload() {
     {
         SettingsManager sm(path); sm.load();
         ServerTrustStore store(sm);
-        store.recordTrust("h:1", cert);
+        QVERIFY(store.replaceVerified("h:1", std::nullopt, cert));
         QVERIFY(sm.save());
     }
     SettingsManager sm2(path); sm2.load();
@@ -173,14 +171,12 @@ void ServerTrustStoreTest::persistsAcrossReload() {
 }
 
 void ServerTrustStoreTest::endpointNormalization() {
-    // IP 字面量规范化、主机名小写化——同一服务端不因拼写差异裂成多个信任条目
-    // （裂键会让"换拼写连接"命中首连路径静默信任新证书，绕过变更检测）
+    // 主机名和 IP 字面量的大小写差异不应产生多份信任记录。
     QCOMPARE(ServerTrustStore::endpointFor("FILESERVER", 5921),
              ServerTrustStore::endpointFor("fileserver", 5921));
     QCOMPARE(ServerTrustStore::endpointFor("2001:DB8::1", 5921),
              ServerTrustStore::endpointFor("2001:db8::1", 5921));
-    // IP 形式规范化（不止大小写）：同一 IP 的不同文本形式必须归一为同一键，
-    // 否则裂键命中首连路径静默信任新证书，绕过变更检测
+    // 同一 IPv6 地址的不同文本形式也必须归一为同一键。
     QCOMPARE(ServerTrustStore::endpointFor("2001:0db8::0001", 5921),
              ServerTrustStore::endpointFor("2001:db8::1", 5921));
     // 不同端口仍是不同键
@@ -191,8 +187,8 @@ void ServerTrustStoreTest::endpointNormalization() {
             != ServerTrustStore::endpointFor("localhost", 5921));
 }
 
-void ServerTrustStoreTest::recordTrustPersistsWithoutExplicitSave() {
-    // 信任记录是安全攸关状态（丢失 = 静默失去 MITM 变更检测），必须写穿而非仅去抖：
+void ServerTrustStoreTest::verifiedCertificatePersistsWithoutExplicitSave() {
+    // 双向验证通过后必须立即持久化证书，供后续连接比对。
     // 不调用 save()、不自旋事件循环等待去抖定时器，重新加载后条目必须在盘上。
     // 注意 sm 必须在重载期间保持存活——析构函数有 if(m_isModified) save() 兜底，
     // 若先析构会掩盖"非写穿"缺陷
@@ -202,7 +198,7 @@ void ServerTrustStoreTest::recordTrustPersistsWithoutExplicitSave() {
     const QSslCertificate cert(pem, QSsl::Pem);
     SettingsManager sm(path); sm.load();
     ServerTrustStore store(sm);
-    store.recordTrust("h:1", cert);
+    QVERIFY(store.replaceVerified("h:1", std::nullopt, cert));
 
     SettingsManager sm2(path); sm2.load();
     ServerTrustStore store2(sm2);

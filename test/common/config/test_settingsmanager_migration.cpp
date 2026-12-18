@@ -338,7 +338,6 @@ void SettingsManagerMigrationTest::testLegacyRemotePasswordAndExplicitSwitch()
         QVERIFY(settings.save());
         QVERIFY(settings.load());
         QVERIFY(settings.initializeAccessCode());
-        QCOMPARE(settings.accessCodeGenerated(), variant == 2);
         QCOMPARE(settings.accessCodePending(), variant == 2);
         const auto code = RemoteAccessSettings::load(settings);
         QVERIFY(code && RemoteAccessSettings::validCode(*code));
@@ -358,6 +357,7 @@ void SettingsManagerMigrationTest::testMalformedLegacySettingsRejected()
 {
     SettingsManager settings(m_iniPath);
     QVERIFY(settings.load());
+    QSignalSpy changes(&settings, &SettingsManager::remoteAccessChanged);
     settings.setBool("Server/passwordEnabled", true);
     QVERIFY(!settings.initializeAccessCode());
     settings.remove("Server/passwordEnabled");
@@ -379,7 +379,8 @@ void SettingsManagerMigrationTest::testMalformedLegacySettingsRejected()
     settings.remove("Server/password");
     settings.setBool("Server/username", false);
     QVERIFY(!settings.initializeAccessCode());
-    QVERIFY(!settings.accessCodeGenerated());
+    QCOMPARE(changes.count(), 0);
+    QVERIFY(!settings.value("Server/accessCode").isValid());
     QVERIFY(!RemoteAccessSettings::load(settings));
 }
 
@@ -398,7 +399,7 @@ void SettingsManagerMigrationTest::testObsoleteLegacyPasswordReplaced()
         settings.setBool("Server/passwordEnabled", true);
         if (!password.isEmpty()) settings.setString("Server/password", password);
         QVERIFY(settings.initializeAccessCode());
-        QVERIFY(settings.accessCodeGenerated());
+        QVERIFY(settings.accessCodePending());
         const auto code = settings.accessCode();
         QVERIFY(code && RemoteAccessSettings::validCode(*code));
         QVERIFY(*code != ValidCode); // 不截断、也不将旧码转为小写。
@@ -415,8 +416,9 @@ void SettingsManagerMigrationTest::testAccessCodeGenerationAndRestart()
     SettingsManager settings(m_iniPath);
     QVERIFY(settings.load());
     QVERIFY(!settings.accessCode());
+    QSignalSpy changes(&settings, &SettingsManager::remoteAccessChanged);
     QVERIFY(settings.initializeAccessCode());
-    QVERIFY(settings.accessCodeGenerated());
+    QCOMPARE(changes.count(), 1);
     QVERIFY(settings.accessCodePending());
     const auto first = settings.accessCode();
     QVERIFY(first.has_value());
@@ -435,8 +437,9 @@ void SettingsManagerMigrationTest::testAccessCodeGenerationAndRestart()
     disk.close();
     SettingsManager after(m_iniPath);
     QVERIFY(after.load());
+    QSignalSpy resumed(&after, &SettingsManager::remoteAccessChanged);
     QVERIFY(after.initializeAccessCode());
-    QVERIFY(!after.accessCodeGenerated());
+    QCOMPARE(resumed.count(), 0);
     QVERIFY(after.accessCodePending());
     QVERIFY(after.accessCode() == first);
     const auto stale = *first == ValidCode ? OtherCode : ValidCode;
@@ -449,10 +452,10 @@ void SettingsManagerMigrationTest::testAccessCodeGenerationAndRestart()
     QVERIFY(after.load());
     QVERIFY(!after.accessCodePending());
     QVERIFY(after.accessCode() == first);
-    QVERIFY(after.saveAccessCode(ValidCode));
-    QVERIFY(after.load());
-    QVERIFY(after.accessCode() == ValidCode);
-    QVERIFY(!after.accessCodePending());
+    QVERIFY(after.initializeAccessCode());
+    QVERIFY(after.getString("Server/accessCode") == confirmed);
+    QVERIFY(after.accessCode() == first);
+    QCOMPARE(resumed.count(), 0);
 }
 
 void SettingsManagerMigrationTest::testAccessCodeLimits()
@@ -462,8 +465,14 @@ void SettingsManagerMigrationTest::testAccessCodeLimits()
     QVERIFY(validCode(QStringLiteral("99999999999z")));
     SettingsManager settings(m_iniPath);
     QVERIFY(settings.load());
-    QVERIFY(settings.saveAccessCode(ValidCode));
-    const auto cipher = settings.getString("Server/accessCode");
+    // 恢复记录只接受服务确认的完整原码，包括空值在内的无效输入都不能生效。
+    const auto cipher = PasswordCrypto::seal(LocalAccessCode::Purpose, 'R' + ValidCode);
+    QVERIFY(!cipher.isEmpty());
+    settings.setString("Server/accessCode", cipher);
+    settings.setBool("Server/accessCodeInitialized", true);
+    QVERIFY(settings.save());
+    QVERIFY(settings.load());
+    QVERIFY(settings.accessCodePending());
     QSignalSpy changes(&settings, &SettingsManager::remoteAccessChanged);
     QStringList invalid{QString{}, ValidCode.chopped(1), ValidCode + 'x', ValidCode.toUpper(),
                         QString(12, '2'), QString(12, 'a'), QString(12, ' '), QString(257, 'a')};
@@ -474,20 +483,24 @@ void SettingsManagerMigrationTest::testAccessCodeLimits()
     invalid.append(prefix + QChar(0xd800));
     for (const auto& code : invalid) {
         QVERIFY(!validCode(code));
-        QVERIFY(!settings.saveAccessCode(code));
+        QVERIFY(!settings.confirmAccessCode(code));
     }
     QCOMPARE(changes.count(), 0);
     QVERIFY(settings.load());
     QVERIFY(settings.accessCode() == ValidCode);
     QVERIFY(settings.getString("Server/accessCode") == cipher);
+    QVERIFY(settings.accessCodePending());
+    QVERIFY(settings.confirmAccessCode(ValidCode));
+    QVERIFY(!settings.accessCodePending());
+    QCOMPARE(changes.count(), 0);
 }
 
 void SettingsManagerMigrationTest::testUnusableLocalRecordReplaced()
 {
     SettingsManager settings(m_iniPath);
     QVERIFY(settings.load());
-    QVERIFY(settings.saveAccessCode(ValidCode));
-    const auto cipher = settings.getString("Server/accessCode");
+    settings.setBool("Server/accessCodeInitialized", true);
+    const auto cipher = PasswordCrypto::seal(LocalAccessCode::Purpose, 'A' + ValidCode);
     QVERIFY(!cipher.isEmpty());
     auto altered = cipher;
     const int middle = altered.size() / 2;
@@ -510,13 +523,13 @@ void SettingsManagerMigrationTest::testUnusableLocalRecordReplaced()
         QSignalSpy changes(&settings, &SettingsManager::remoteAccessChanged);
         QVERIFY(settings.initializeAccessCode());
         QCOMPARE(changes.count(), 1);
-        QVERIFY(settings.accessCodeGenerated());
         const auto code = settings.accessCode();
         QVERIFY(code && RemoteAccessSettings::validCode(*code));
         QVERIFY(*code != ValidCode);
+        const auto pendingCipher = settings.getString("Server/accessCode");
         QVERIFY(settings.load());
         QVERIFY(settings.initializeAccessCode());
-        QVERIFY(!settings.accessCodeGenerated());
+        QVERIFY(settings.getString("Server/accessCode") == pendingCipher);
         QVERIFY(settings.accessCodePending());
         QVERIFY(settings.accessCode() == code);
         QCOMPARE(changes.count(), 1);
@@ -537,6 +550,7 @@ void SettingsManagerMigrationTest::testUnusableLocalRecordReplaced()
         QVERIFY(settings.confirmAccessCode(*code));
         QVERIFY(!settings.accessCodePending());
         QVERIFY(settings.accessCode() == code);
+        QCOMPARE(changes.count(), 1);
         const auto confirmed = LocalAccessCode::query(m_iniPath, {});
         QVERIFY(confirmed.record == 'A' + *code);
         QVERIFY(confirmed.migrationProof.isEmpty() && !confirmed.recovery);
@@ -553,6 +567,7 @@ void SettingsManagerMigrationTest::testConfirmationWhileRecordIsBusy()
     const auto pending = settings.accessCode();
     QVERIFY(pending && settings.accessCodePending());
     const auto original = settings.getString("Server/accessCode");
+    QSignalSpy changes(&settings, &SettingsManager::remoteAccessChanged);
     // 允许读写，暂时禁止替换目标。即使提交始终失败，也不能丢失待确认的新码。
     const auto path = QDir::toNativeSeparators(m_iniPath).toStdWString();
     const auto handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -563,11 +578,12 @@ void SettingsManagerMigrationTest::testConfirmationWhileRecordIsBusy()
     QVERIFY(!confirmed);
     QVERIFY(settings.load());
     QVERIFY(settings.initializeAccessCode());
-    QVERIFY(!settings.accessCodeGenerated() && settings.accessCodePending());
+    QVERIFY(settings.accessCodePending());
     QCOMPARE(settings.getString("Server/accessCode"), original);
     QVERIFY(settings.accessCode() == pending);
     QVERIFY(settings.confirmAccessCode(*pending));
     QVERIFY(!settings.accessCodePending());
+    QCOMPARE(changes.count(), 0);
 }
 #endif
 
@@ -775,7 +791,7 @@ void SettingsManagerMigrationTest::testDamagedSettingsAreNotOverwritten()
         QVERIFY(!settings.load());
         QVERIFY(settings.loadFailed());
         QVERIFY(!settings.initializeAccessCode());
-        QVERIFY(!settings.saveAccessCode(ValidCode));
+        QVERIFY(!settings.confirmAccessCode(ValidCode));
         QVERIFY(!load(settings));
         settings.setString("UI/theme", QStringLiteral("dark"));
         QVERIFY(!settings.save());
@@ -857,24 +873,39 @@ void SettingsManagerMigrationTest::testRemoteAccessChangedOnlyAfterCommit()
     connect(&settings, &SettingsManager::remoteAccessChanged, this, [&] {
         const auto active = RemoteAccessSettings::load(settings);
         QVERIFY(active.has_value());
+        const auto persisted = LocalAccessCode::query(m_iniPath, {});
+        QVERIFY(persisted.state == LocalAccessCode::State::Available);
+        QVERIFY(persisted.record.mid(1) == *active);
         observed = *active;
     }, Qt::DirectConnection);
-    QVERIFY(!settings.saveAccessCode({}));
+    QVERIFY(!settings.confirmAccessCode(ValidCode));
     QCOMPARE(changes.count(), 0);
-    QVERIFY(settings.saveAccessCode(ValidCode));
+    QVERIFY(settings.initializeAccessCode());
     QCOMPARE(changes.count(), 1);
-    QVERIFY(observed == ValidCode);
-    QVERIFY(settings.saveAccessCode(ValidCode));
+    QVERIFY(RemoteAccessSettings::validCode(observed));
+    const auto first = observed;
+    QVERIFY(settings.confirmAccessCode(first));
+    QVERIFY(settings.initializeAccessCode());
     QCOMPARE(changes.count(), 1);
-    QVERIFY(settings.saveAccessCode(OtherCode));
+    settings.setString("Server/accessCode", "damaged");
+    QVERIFY(settings.save());
+    QVERIFY(settings.load());
+    QVERIFY(!settings.accessCode());
+    QCOMPARE(changes.count(), 1);
+    QVERIFY(settings.initializeAccessCode());
     QCOMPARE(changes.count(), 2);
-    QVERIFY(observed == OtherCode);
-    SettingsManager blocked(m_dir.path());
+    QVERIFY(RemoteAccessSettings::validCode(observed) && observed != first);
+
+    // 目标为临时目录中的子目录，原子写入失败时不能发布新的识别码。
+    const auto blockedPath = m_dir.filePath("blocked.json");
+    QVERIFY(QDir().mkdir(blockedPath));
+    SettingsManager blocked(blockedPath);
+    blocked.setInt("Server/listenPort", 5921);
     QSignalSpy failed(&blocked, &SettingsManager::remoteAccessChanged);
-    QVERIFY(!blocked.saveAccessCode(ValidCode));
     QVERIFY(!blocked.initializeAccessCode());
     QCOMPARE(failed.count(), 0);
     QVERIFY(!blocked.accessCode());
+    QVERIFY(!blocked.value("Server/accessCodeInitialized").isValid());
 }
 
 void SettingsManagerMigrationTest::testInitializationIsIdempotent()
@@ -883,20 +914,27 @@ void SettingsManagerMigrationTest::testInitializationIsIdempotent()
     QVERIFY(settings.load());
     SettingsManager second(m_iniPath);
     QVERIFY(second.load());
-    QVERIFY(settings.initializeAccessCode());
-    QVERIFY(settings.accessCodeGenerated());
-    QVERIFY(second.initializeAccessCode());
-    QVERIFY(!second.accessCodeGenerated());
-    QVERIFY(second.accessCode() == settings.accessCode());
-    QVERIFY(settings.saveAccessCode(ValidCode));
-    const auto cipher = settings.getString("Server/accessCode");
-    settings.setString("Server/username", "alice");
-    settings.setString("Server/password", PasswordCrypto::encrypt("alice", OtherCode));
     QSignalSpy changes(&settings, &SettingsManager::remoteAccessChanged);
+    QSignalSpy secondChanges(&second, &SettingsManager::remoteAccessChanged);
     QVERIFY(settings.initializeAccessCode());
-    QCOMPARE(changes.count(), 0);
+    QCOMPARE(changes.count(), 1);
+    const auto first = settings.accessCode();
+    QVERIFY(first && RemoteAccessSettings::validCode(*first));
+    QVERIFY(second.initializeAccessCode());
+    QCOMPARE(secondChanges.count(), 0);
+    QVERIFY(second.accessCode() == first);
+    QVERIFY(second.getString("Server/accessCode") == settings.getString("Server/accessCode"));
+    QVERIFY(settings.confirmAccessCode(*first));
+    const auto cipher = settings.getString("Server/accessCode");
+    const auto legacy = *first == ValidCode ? OtherCode : ValidCode;
+    settings.setString("Server/username", "alice");
+    settings.setString("Server/password", PasswordCrypto::encrypt("alice", legacy));
+    QVERIFY(settings.initializeAccessCode());
+    QCOMPARE(changes.count(), 1);
+    QVERIFY(settings.load());
     QCOMPARE(settings.getString("Server/accessCode"), cipher);
-    QVERIFY(settings.accessCode() == ValidCode);
+    QVERIFY(settings.accessCode() == first);
+    QVERIFY(!settings.accessCodePending());
     QVERIFY(!settings.value("Server/username").isValid());
     QVERIFY(!settings.value("Server/password").isValid());
 }
