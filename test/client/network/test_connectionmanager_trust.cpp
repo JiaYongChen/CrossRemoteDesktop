@@ -66,9 +66,8 @@ bool generateTestCertPem(QByteArray& certPem) {
 } // namespace
 
 /// ConnectionManager TOFU 信任门（PKI 证书版）：
-/// 管道就绪（onTcpConnected）即放行并发射 connected——验证由 TcpClient 层
-/// VerifyPeer 完成（真实 TLS 场景见 test_tofu_handshake）；此处验证信任库
-/// 记录/读回与空库兼容性。
+/// 管道就绪（onTcpConnected）时仅发射 connected，认证完成后才核对远端身份。
+/// 真实 TLS 场景见 test_tofu_handshake，此处验证信任库记录与空库兼容性。
 class ConnectionManagerTrustTest : public QObject {
     Q_OBJECT
 private slots:
@@ -91,7 +90,7 @@ void ConnectionManagerTrustTest::firstUseProceeds() {
     ConnectionManager cm(nullptr, &sm);
     QSignalSpy connectedSpy(&cm, &ConnectionManager::connected);
 
-    // 首连（无信任记录）：VerifyNone 放行 → 管道就绪发射 connected
+    // 首连时仅报告管道就绪。
     QVERIFY(QMetaObject::invokeMethod(&cm, "onTcpConnected"));
 
     QCOMPARE(connectedSpy.count(), 1);
@@ -118,7 +117,7 @@ void ConnectionManagerTrustTest::trustedProceeds() {
     ConnectionManager cm(nullptr, &sm);
     QSignalSpy connectedSpy(&cm, &ConnectionManager::connected);
 
-    // 已信任：连接放行（VerifyPeer 证书匹配验证本身由 TcpClient 集成测试覆盖）
+    // 已有信任记录也不能跳过认证。
     QVERIFY(QMetaObject::invokeMethod(&cm, "onTcpConnected"));
 
     QCOMPARE(connectedSpy.count(), 1);

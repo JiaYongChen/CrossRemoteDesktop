@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 
 #include <QtCore/QByteArray>
 #include <QtCore/QObject>
@@ -85,7 +86,7 @@ public:
 signals:
     // 管道事件（TCP/TLS 生命周期）
     void connecting();      ///< 连接已发起（含自动重连）
-    void connected();       ///< PKI 验证通过，管道就绪
+    void connected();       ///< TLS 管道就绪，远程设备身份须等待 authenticated
     void disconnected();    ///< 管道断开（用户主动或意外）
     void reconnecting();    ///< 自动重连定时器已武装
 
@@ -122,6 +123,7 @@ private:
     void rejectHandshake(Rdcp::Status status, const VersionExchangeResponse* response = nullptr);
     void handleVersionExchangeResponse(const QByteArray& data);
     void handleAuthenticationResponse(const QByteArray& data);
+    [[nodiscard]] bool saveVerifiedPeer();
 
     /// 管道就绪判定：TCP+TLS 已建立即可处理服务端消息
     [[nodiscard]] bool mayProcessServerMessages() const;
@@ -150,6 +152,11 @@ private:
     // 认证信息
     QString m_accessCode;
     QByteArray m_expectedProof;
+    QByteArray m_proofDigest;   ///< 本次双向证明绑定的服务端证书 SHA-256
+    std::optional<QSslCertificate> m_initialCertificate;  ///< 连接前快照，仅在认证后与远端证书比对
+#ifdef Q_OS_WIN
+    QByteArray m_initialPin;
+#endif
 
     // 显示参数（由握手携带到服务端）
     int m_colorDepth = 32;

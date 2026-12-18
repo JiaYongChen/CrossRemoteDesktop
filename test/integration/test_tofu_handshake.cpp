@@ -1,13 +1,20 @@
 #include <QtTest>
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QCoreApplication>
+#include <QtCore/QDateTime>
+#include <QtCore/QDir>
 #include <QtCore/QFile>
+#include <QtCore/QLockFile>
+#include <QtCore/QScopeGuard>
 #include <QtCore/QTemporaryDir>
 #include <QtCore/QTimer>
 #include <QtNetwork/QSslCertificate>
 #include <QtNetwork/QSslSocket>
 #include <QtNetwork/QTcpServer>
 #include <QSignalSpy>
+
+#include <openssl/evp.h>
+#include <openssl/x509.h>
 
 #include "client/network/ConnectionManager.h"
 #include "client/network/ServerTrustStore.h"
@@ -62,15 +69,15 @@ void seedEmptyConfig(const QString& path) {
 }
 } // namespace
 
-// 真实 TLS：服务端仅完成握手（不处理 RDCP 业务），验证客户端
-// PKI 证书信任（VerifyNone 首连 / 证书记录后 VerifyPeer / 证书变更拒绝）
-// 与协议事件信号（版本不匹配 / 认证被拒）
+// 真实环回 TLS 与 RDCP 消息，验证首连、已保存证书、换证时的双向证明与失败处理。
 class TofuHandshakeTest : public QObject {
     Q_OBJECT
 private slots:
     void initTestCase();
     void tlsAloneCannotEstablishTrust();
-    void changedCertificateRejected();
+    void changedCertificateWithoutCode();
+    void certificateRotation_data();
+    void certificateRotation();
     void versionMismatchResponseEmitsSignal_data();
     void versionMismatchResponseEmitsSignal();
     void compatibleVersion_data();
@@ -127,7 +134,7 @@ void TofuHandshakeTest::startTlsServer(TcpServer& server, quint16 port, const QB
         }
         sock->startServerEncryption();
     });
-    QVERIFY(server.startServer(port));
+    QVERIFY(server.startServer(port, QHostAddress::LocalHost));
 }
 
 void TofuHandshakeTest::tlsAloneCannotEstablishTrust() {
@@ -150,7 +157,7 @@ void TofuHandshakeTest::tlsAloneCannotEstablishTrust() {
     clientCfg.load();
     const QString endpoint = ServerTrustStore::endpointFor("127.0.0.1", port);
 
-    // 首连：无信任记录 → VerifyNone 放行 → connected
+    // 首连：TLS 管道就绪并不代表认证成功。
     {
         ConnectionManager cm(nullptr, &clientCfg);
         QSignalSpy connectedSpy(&cm, &ConnectionManager::connected);
@@ -166,7 +173,7 @@ void TofuHandshakeTest::tlsAloneCannotEstablishTrust() {
         QTest::qWait(200);
     }
 
-    // 模拟已有受信记录 → 重连走 VerifyPeer：证书匹配 → 直接放行
+    // 有受信记录的重连也需要重新完成双向证明。
     {
         ConnectionManager cm(nullptr, &clientCfg);
         QSignalSpy connectedSpy(&cm, &ConnectionManager::connected);
@@ -182,7 +189,7 @@ void TofuHandshakeTest::tlsAloneCannotEstablishTrust() {
     m_serverSockets.clear();
 }
 
-void TofuHandshakeTest::changedCertificateRejected() {
+void TofuHandshakeTest::changedCertificateWithoutCode() {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
 
@@ -214,24 +221,27 @@ void TofuHandshakeTest::changedCertificateRejected() {
     SettingsManager serverBCfg(dir.filePath("serverB.json"));
     serverBCfg.load();
     TcpServer serverB(nullptr, &serverBCfg);
-    startTlsServer(serverB, port);   // 同一端口重绑
+    VersionExchangeResponse version;
+    version.appVersion = QCoreApplication::applicationVersion();
+    version.saltHex = QString(64, 'a');
+    version.iterations = AccessProof::Iterations;
+    version.keyLength = AccessProof::Bytes;
+    startTlsServer(serverB, port, Protocol::createMessage(MessageType::VERSION_EXCHANGE_RESPONSE, version));
     QVERIFY(serverB.sslCertificate().digest(QCryptographicHash::Sha256)
             != certA.digest(QCryptographicHash::Sha256));
 
-    // 客户端仍信任旧证书连接新服务端 → VerifyPeer 失败 → TLS 错误
+    // 新证书本身合法，先建立加密通道。缺少识别码时在应用认证阶段停止。
     ConnectionManager cm(nullptr, &clientCfg);
     QSignalSpy errors(&cm, &ConnectionManager::errorOccurred);
+    QSignalSpy connected(&cm, &ConnectionManager::connected);
+    QSignalSpy rejected(&cm, &ConnectionManager::authenticationFailed);
     cm.connectToHost("127.0.0.1", port);
-    QTRY_VERIFY_WITH_TIMEOUT(errors.count() > 0, 5000);
-
-    bool sawTlsError = false;
-    for ( const QVariantList& call : errors ) {
-        if ( call.at(0).value<RdError>().code == ErrorCode::NetworkTlsError ) {
-            sawTlsError = true;
-        }
-    }
-    QVERIFY(sawTlsError);   // 变更检测生效（证书验证失败为致命错误）
-    QVERIFY(!cm.isConnected());
+    QTRY_COMPARE_WITH_TIMEOUT(rejected.size(), 1, 5000);
+    QCOMPARE(connected.size(), 1);
+    QVERIFY(errors.isEmpty());
+    QCOMPARE(rejected.first().first().value<AuthResult>(), AuthResult::INVALID_CREDENTIALS);
+    QVERIFY(!cm.isAuthenticated());
+    QTRY_VERIFY_WITH_TIMEOUT(!cm.isConnected(), 3000);
 
     // 拒绝不得覆盖信任：信任库仍保留旧证书
     const auto stored = store.storedCertificate(endpoint);
@@ -243,6 +253,253 @@ void TofuHandshakeTest::changedCertificateRejected() {
     serverB.stopServer(true);
     qDeleteAll(m_serverSockets);
     m_serverSockets.clear();
+}
+
+void TofuHandshakeTest::certificateRotation_data() {
+    QTest::addColumn<QString>("scenario");
+    QTest::addColumn<bool>("success");
+    QTest::addColumn<QSslCertificate>("oldCert");
+    TcpServer previous;
+    QVERIFY(previous.generateSelfSignedCertificate());
+    const auto add = [&](const char* scenario, bool success) {
+        QTest::newRow(scenario) << QString::fromLatin1(scenario) << success << previous.sslCertificate();
+    };
+    add("desktop", true);
+    add("desktop-to-service", true);
+    add("service", true);
+    add("wrong-code", false);
+    add("missing-proof", false);
+    add("wrong-proof", false);
+    add("old-certificate-proof", false);
+    add("trust-removed", false);
+    add("settings-write-failure", false);
+    add("expired", false);
+    add("not-yet-valid", false);
+#if defined(Q_OS_WIN) && defined(UD_TEST_IDENTITY)
+    add("pin-only", true);
+    add("service-to-desktop", true);
+    add("pin-removed", false);
+    add("pin-conflict", false);
+    add("pin-damaged", false);
+    add("pin-write-failure", false);
+#endif
+}
+
+void TofuHandshakeTest::certificateRotation() {
+    QFETCH(QString, scenario);
+    QFETCH(bool, success);
+    QFETCH(QSslCertificate, oldCert);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto path = dir.filePath("client.json");
+    seedEmptyConfig(path);
+    SettingsManager settings(path);
+    QVERIFY(settings.load());
+    TcpServer server;
+    const bool expired = scenario == "expired";
+    const bool invalidDates = expired || scenario == "not-yet-valid";
+    if (invalidDates) {
+        // 保留测试证书的密钥和 SAN，仅修改有效期并重新签名，不依赖系统时间设置。
+        QVERIFY(server.generateSelfSignedCertificate());
+        const auto certDer = server.sslCertificate().toDer();
+        const auto keyDer = server.sslPrivateKey().toDer();
+        const auto* certBytes = reinterpret_cast<const unsigned char*>(certDer.constData());
+        const auto* keyBytes = reinterpret_cast<const unsigned char*>(keyDer.constData());
+        auto* cert = d2i_X509(nullptr, &certBytes, static_cast<long>(certDer.size()));
+        auto* key = d2i_AutoPrivateKey(nullptr, &keyBytes, static_cast<long>(keyDer.size()));
+        unsigned char* der = nullptr;
+        const auto freeObjects = qScopeGuard([&] {
+            OPENSSL_free(der);
+            EVP_PKEY_free(key);
+            X509_free(cert);
+        });
+        QVERIFY(cert && key);
+        QVERIFY(X509_gmtime_adj(X509_getm_notBefore(cert), expired ? -7200 : 3600));
+        QVERIFY(X509_gmtime_adj(X509_getm_notAfter(cert), expired ? -3600 : 7200));
+        QVERIFY(X509_sign(cert, key, EVP_sha256()) > 0);
+        const int size = i2d_X509(cert, &der);
+        QVERIFY(size > 0);
+        const QSslCertificate invalid(QByteArray(reinterpret_cast<const char*>(der), size), QSsl::Der);
+        QVERIFY(!invalid.isNull());
+        const auto now = QDateTime::currentDateTimeUtc();
+        QVERIFY(expired ? invalid.expiryDate() < now : invalid.effectiveDate() > now);
+        server.setIdentity(invalid, server.sslPrivateKey());
+    }
+    startTlsServer(server, 0);
+    const auto host = QStringLiteral("127.0.0.1");
+    const auto port = server.serverPort();
+    const auto endpoint = ServerTrustStore::endpointFor(host, port);
+    const auto oldDigest = oldCert.digest(QCryptographicHash::Sha256);
+    const auto digest = server.sslCertificate().digest(QCryptographicHash::Sha256);
+    QVERIFY(oldDigest != digest);
+    const bool service = scenario != "desktop" && scenario != "service-to-desktop";
+    ServerTrustStore trust(settings);
+    trust.recordTrust("other:1", oldCert);
+    if (scenario != "pin-only") trust.recordTrust(endpoint, oldCert);
+    auto expected = settings.value("trusted_certs").toJsonObject();
+#if defined(Q_OS_WIN) && defined(UD_TEST_IDENTITY)
+    const auto pinPath = Unattended::pinFile(host, port);
+    const auto clearPin = qScopeGuard([&] { QFile::remove(pinPath); });
+    QByteArray expectedPin;
+    if (scenario != "desktop" && scenario != "desktop-to-service" && scenario != "trust-removed") {
+        expectedPin = oldDigest;
+        if (scenario == "pin-conflict") expectedPin = digest;
+        if (scenario == "pin-damaged") expectedPin.chop(1);
+        QFile file(pinPath);
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+        QCOMPARE(file.write(expectedPin), expectedPin.size());
+    }
+#endif
+    const auto verifyRecords = [&] {
+        QCOMPARE(settings.value("trusted_certs").toJsonObject(), expected);
+        SettingsManager disk(path);
+        QVERIFY(disk.load());
+        QCOMPARE(disk.value("trusted_certs").toJsonObject(), expected);
+#if defined(Q_OS_WIN) && defined(UD_TEST_IDENTITY)
+        QFile pin(pinPath);
+        QCOMPARE(pin.exists(), !expectedPin.isEmpty());
+        if (pin.exists()) {
+            QVERIFY(pin.open(QIODevice::ReadOnly));
+            QCOMPARE(pin.readAll(), expectedPin);
+        }
+#endif
+    };
+    const auto cleanup = qScopeGuard([&] {
+        server.stopServer(true);
+        qDeleteAll(m_serverSockets);
+        m_serverSockets.clear();
+    });
+    ConnectionManager client(nullptr, &settings);
+    const auto code = QStringLiteral("testcode2345");
+    // 保持格式合法，让错误码走完双向证明流程，而非在 TLS 握手前被拒绝。
+    client.setAccessCode(scenario == "wrong-code" ? QStringLiteral("testcode2346") : code);
+    client.setAutoReconnect(true);
+    QSignalSpy authenticated(&client, &ConnectionManager::authenticated);
+    QSignalSpy failed(&client, &ConnectionManager::authenticationFailed);
+    QSignalSpy errors(&client, &ConnectionManager::errorOccurred);
+    QSignalSpy retry(&client, &ConnectionManager::reconnecting);
+    const auto exchange = [&](ConnectionManager& connection, const QSignalSpy& verified, qsizetype attempt) {
+        // 未设置本机监听器身份，环回测试连接走普通远程认证路径。
+        QTRY_COMPARE_WITH_TIMEOUT(m_serverSockets.size(), attempt, 3000);
+        auto* socket = m_serverSockets.last();
+        MessageHeader header{};
+        QByteArray payload;
+        const auto next = [&] {
+            return Protocol::parseMessage(socket->peek(socket->bytesAvailable()), header, payload);
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(next() > 0, 5000);
+        socket->read(next());
+        QCOMPARE(header.type, MessageType::VERSION_EXCHANGE);
+        QVERIFY(socket->isEncrypted());
+        const QByteArray salt(AccessProof::Bytes, attempt == 1 ? 'x' : 'y');
+        VersionExchangeResponse version;
+        version.appVersion = QCoreApplication::applicationVersion();
+        version.unattended = service;
+        version.rdcp = service ? Rdcp::serviceOffer() : Rdcp::serverOffer();
+        version.saltHex = QString::fromLatin1(salt.toHex());
+        version.iterations = AccessProof::Iterations;
+        version.keyLength = AccessProof::Bytes;
+        socket->write(Protocol::createMessage(MessageType::VERSION_EXCHANGE_RESPONSE, version));
+        QTRY_VERIFY_WITH_TIMEOUT(next() > 0, 5000);
+        QCOMPARE(next(), socket->bytesAvailable());
+        QCOMPARE(header.type, MessageType::AUTHENTICATION_REQUEST);
+        AuthenticationRequest request;
+        QVERIFY(request.decode(payload));
+        const auto key = AccessKey::derive(code, salt);
+        const bool codeMatches = request.passwordHash == QString::fromLatin1(AccessProof::client(key, digest).toHex());
+        QCOMPARE(codeMatches, scenario != "wrong-code");
+        QVERIFY(!connection.isAuthenticated());
+        QVERIFY(verified.isEmpty());
+        verifyRecords(); // TLS 与客户端证明均不能单独授权更新。
+
+        if (scenario == "trust-removed") {
+            trust.forget(endpoint);
+            expected.remove(endpoint);
+        }
+#if defined(Q_OS_WIN) && defined(UD_TEST_IDENTITY)
+        if (scenario == "pin-removed") {
+            QVERIFY(QFile::remove(pinPath));
+            expectedPin.clear();
+        }
+        // 允许读取原记录，阻止原子替换，覆盖两份记录中任一提交失败时的回滚。
+        HANDLE locked = INVALID_HANDLE_VALUE;
+        if (scenario == "settings-write-failure" || scenario == "pin-write-failure" || attempt == 2) {
+            const auto target = scenario == "settings-write-failure" ? path : pinPath;
+            locked = CreateFileW(QDir::toNativeSeparators(target).toStdWString().c_str(), GENERIC_READ,
+                                 FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            QVERIFY(locked != INVALID_HANDLE_VALUE);
+        }
+        const auto unlock = qScopeGuard([&] { if (locked != INVALID_HANDLE_VALUE) CloseHandle(locked); });
+#else
+        if (scenario == "settings-write-failure") {
+            QVERIFY(QFile::rename(path, path + ".saved"));
+            QVERIFY(QDir().mkdir(path));
+        }
+#endif
+        AuthenticationResponse answer;
+        answer.result = codeMatches ? AuthResult::SUCCESS : AuthResult::INVALID_CREDENTIALS;
+        if (answer.result == AuthResult::SUCCESS && scenario != "missing-proof") {
+            answer.serverProof = AccessProof::server(key, scenario == "old-certificate-proof" ? oldDigest : digest);
+            if (scenario == "wrong-proof") answer.serverProof[0] ^= 1;
+        }
+        socket->write(Protocol::createMessage(MessageType::AUTHENTICATION_RESPONSE, answer));
+        QTRY_VERIFY_WITH_TIMEOUT(!verified.isEmpty() || !connection.isConnected(), 5000);
+#if !defined(Q_OS_WIN) || !defined(UD_TEST_IDENTITY)
+        if (scenario == "settings-write-failure") {
+            QVERIFY(QDir().rmdir(path));
+            QVERIFY(QFile::rename(path + ".saved", path));
+        }
+#endif
+    };
+    client.connectToHost(host, port);
+    if (scenario == "pin-conflict" || scenario == "pin-damaged") {
+        QTRY_COMPARE_WITH_TIMEOUT(errors.size(), 1, 3000);
+        QVERIFY(m_serverSockets.isEmpty());
+    } else if (invalidDates) {
+        QTRY_COMPARE_WITH_TIMEOUT(errors.size(), 1, 5000);
+        QCOMPARE(m_serverSockets.size(), 1);
+        auto* socket = m_serverSockets.first();
+        QTRY_COMPARE_WITH_TIMEOUT(socket->state(), QAbstractSocket::UnconnectedState, 3000);
+        QCOMPARE(socket->bytesAvailable(), 0); // 即使有合法识别码，也不能进入版本交换或发送证明。
+    } else {
+        exchange(client, authenticated, 1);
+    }
+    QCOMPARE(client.isAuthenticated(), success);
+    QCOMPARE(authenticated.size(), success ? 1 : 0);
+    QVERIFY(retry.isEmpty());
+    if (success) {
+        QVERIFY(failed.isEmpty() && errors.isEmpty());
+        expected.insert(endpoint, QString::fromLatin1(server.sslCertificate().toPem()));
+#if defined(Q_OS_WIN) && defined(UD_TEST_IDENTITY)
+        if (service || !expectedPin.isEmpty()) expectedPin = digest;
+#endif
+    } else if (scenario == "wrong-code") {
+        QCOMPARE(failed.size(), 1);
+        QCOMPARE(failed.first().first().value<AuthResult>(), AuthResult::INVALID_CREDENTIALS);
+    } else {
+        QCOMPARE(errors.size(), 1);
+        QCOMPARE(errors.first().first().value<RdError>().code, ErrorCode::NetworkTlsError);
+    }
+    verifyRecords();
+    if (scenario == "service") {
+        client.disconnectFromHost();
+        QTRY_COMPARE_WITH_TIMEOUT(m_serverSockets.first()->state(), QAbstractSocket::UnconnectedState, 3000);
+        SettingsManager reloaded(path);
+        QVERIFY(reloaded.load());
+        QCOMPARE(reloaded.value("trusted_certs").toJsonObject(), expected);
+        // 新客户端使用不同的盐重新验证。持有配置写锁和指纹只读句柄，确保相同身份不需要重复落盘。
+        QLockFile lock(path + ".lock");
+        QVERIFY(lock.tryLock());
+        ConnectionManager again(nullptr, &reloaded);
+        again.setAccessCode(code);
+        QSignalSpy connectedAgain(&again, &ConnectionManager::authenticated);
+        again.connectToHost(host, port);
+        exchange(again, connectedAgain, 2);
+        QVERIFY(again.isAuthenticated());
+        QCOMPARE(connectedAgain.size(), 1);
+        QCOMPARE(again.peerDigest(), digest);
+        verifyRecords();
+    }
 }
 
 void TofuHandshakeTest::versionMismatchResponseEmitsSignal_data() {

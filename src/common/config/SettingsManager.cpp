@@ -11,6 +11,7 @@
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
+#include <QtCore/QJsonValue>
 #include <QtCore/QLockFile>
 #include <QtCore/QMetaType>
 #include <QtCore/QMutexLocker>
@@ -28,6 +29,8 @@
 #include "common/logging/LoggingCategories.h"
 
 namespace {
+
+constexpr char TrustedCertsKey[] = "trusted_certs";
 
 // Windows 上短暂占用目标文件会阻止原子替换。只重试提交阶段的重命名错误，
 // 始终使用同一份密文，不回退到截断写入，也不在失败后重新生成识别码。
@@ -514,6 +517,45 @@ void SettingsManager::setTrustedHosts(const QJsonArray &entries)
     m_root["TrustedHosts"] = entries;
     m_isModified = true;
     scheduleSave();
+}
+
+QJsonValue SettingsManager::trustedCertificatePem(const QString &endpoint) const
+{
+    QMutexLocker locker(&m_mutex);
+    const auto entries = m_root.value(TrustedCertsKey);
+    if (m_loadFailed || (!entries.isUndefined() && !entries.isObject())) return QJsonValue::Null;
+    return entries.toObject().value(endpoint);
+}
+
+bool SettingsManager::replaceTrustedCertificatePem(const QString &endpoint, const QJsonValue &expected,
+                                                   const QJsonValue &replacement)
+{
+    QMutexLocker locker(&m_mutex);
+    const auto group = m_root.value(TrustedCertsKey);
+    const auto matches = [&](const QJsonValue &certs) {
+        return (certs.isUndefined() || certs.isObject()) && certs.toObject().value(endpoint) == expected;
+    };
+    if (m_loadFailed || !matches(group)) return false;
+
+    // 其他实例可能也在换证。锁内核对磁盘快照，只更新证书，保留其他设置及待保存的修改。
+    QLockFile guard(m_filePath + QStringLiteral(".lock"));
+    if (expected != replacement && !guard.tryLock()) return false;
+    QFile file(m_filePath);
+    if (!file.open(QIODevice::ReadOnly)) return false;
+    const auto current = QJsonDocument::fromJson(file.readAll());
+    if (file.error() != QFileDevice::NoError || !current.isObject()) return false;
+    file.close();
+    auto latest = current.object();
+    const auto saved = latest.value(TrustedCertsKey);
+    if (!matches(saved)) return false;
+    if (expected == replacement) return true;
+    auto entries = saved.toObject();
+    entries.insert(endpoint, replacement);
+    latest.insert(TrustedCertsKey, entries);
+    if (!writeAtomically(m_filePath, QJsonDocument(latest).toJson(QJsonDocument::Indented))) return false;
+    // 写盘成功前不触碰内存快照，避免失败的新证书被定时器或析构函数补写。
+    m_root.insert(TrustedCertsKey, entries);
+    return true;
 }
 
 // ============================================================

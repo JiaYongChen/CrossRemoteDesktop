@@ -1127,19 +1127,11 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>服务端证书与上次保存的证书不一致。请先核实设备身份。%1</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>无法核验已保存的服务端身份。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>本机服务证书不可用或与已保存的身份不符。</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>服务端证书与已保存的设备不符。</source>
+        <source>服务端证书无效、已过期或尚未生效。</source>
         <translation type="unfinished"></translation>
     </message>
 </context>

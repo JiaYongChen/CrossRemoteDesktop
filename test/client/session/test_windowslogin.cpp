@@ -34,6 +34,7 @@ struct Simulation {
     QByteArray peer = QByteArray(32, 'p');
     LoginFields saved;
     std::wstring target;
+    std::wstring lookup;
     int reads = 0;
     int writes = 0;
     int removals = 0;
@@ -55,6 +56,7 @@ QString Unattended::identityPath() { return sim.identity; }
 namespace TestLoginStore {
 bool readSaved(const std::wstring& name, LoginFields& fields) {
     ++sim.reads;
+    sim.lookup = name;
     if (name.empty() || !sim.saved.valid() || (!sim.target.empty() && name != sim.target)) return false;
     fields = sim.saved;
     return true;
@@ -338,6 +340,38 @@ private slots:
         s.connection.disconnectFromHost();
         s.result(LoginOutcome::Success);
         QCOMPARE(sim.writes + sim.removals, 0);
+    }
+    void rotatedCertificateKeepsWindowsCredentialsSeparate() {
+        Session s;
+        s.challenge();
+        s.enter({}, true);
+        s.result(LoginOutcome::Success);
+        QCOMPARE(sim.writes, 1);
+        const auto oldTarget = sim.target;
+        QVERIFY(!oldTarget.empty());
+        s.connection.disconnectFromHost();
+
+        // 模拟同一地址用识别码重新认证成功，磁盘指纹与新证书已同步。
+        sim.peer.fill('z');
+        QFile pin(pinFile(Host, Port));
+        QVERIFY(pin.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QCOMPARE(pin.write(sim.peer), 32);
+        pin.close();
+        const int reads = sim.reads;
+        s.connection.connectToHost(Host, Port);
+        s.challenge();
+
+        QCOMPARE(sim.reads, reads + 1);
+        QVERIFY(sim.lookup != oldTarget);
+        QVERIFY(sim.lookup.ends_with(QString::fromLatin1(sim.peer.toHex()).toStdWString()));
+        QVERIFY(s.dialog() && !s.notice());
+        const auto fields = s.dialog()->findChildren<QLineEdit*>();
+        QCOMPARE(fields.size(), 2);
+        for (auto* field : fields) QVERIFY(field->text().isEmpty());
+        QCOMPARE(sim.envelopes, 1); // 仅旧证书下的首次手工登录
+        QCOMPARE(sim.writes, 1);
+        QCOMPARE(sim.removals, 0);
+        QVERIFY(sim.target == oldTarget);
     }
     void changedIdentityPreventsSubmission() {
         Session s;

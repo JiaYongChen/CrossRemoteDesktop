@@ -1132,20 +1132,12 @@ Remote app %1, RDCP %2</translation>
         <translation>Heartbeat timed out</translation>
     </message>
     <message>
-        <source>服务端证书与上次保存的证书不一致。请先核实设备身份。%1</source>
-        <translation>The server certificate differs from the one saved previously. Verify the identity of the device before proceeding. %1</translation>
-    </message>
-    <message>
-        <source>无法核验已保存的服务端身份。</source>
-        <translation>Could not verify the saved server identity.</translation>
+        <source>服务端证书无效、已过期或尚未生效。</source>
+        <translation>The server certificate is invalid, expired, or not yet valid.</translation>
     </message>
     <message>
         <source>本机服务证书不可用或与已保存的身份不符。</source>
         <translation>The local service certificate is unavailable or does not match the saved identity.</translation>
-    </message>
-    <message>
-        <source>服务端证书与已保存的设备不符。</source>
-        <translation>The server certificate does not match the saved device identity.</translation>
     </message>
 </context>
 <context>

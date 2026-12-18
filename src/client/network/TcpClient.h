@@ -1,7 +1,6 @@
 #pragma once
 
 #include <atomic>
-#include <optional>
 
 #include <QtCore/QDateTime>
 #include <QtCore/QObject>
@@ -36,22 +35,17 @@ public:
     void disconnectFromHost();
     void abort();
 
-    // 注入受信服务端证书：后续连接以其为 CA 执行 VerifyPeer 验证
-    void setTrustedCertificate(const QSslCertificate& cert);
-    /// 清除受信证书——切换 endpoint 时调用，防止旧证书残留到新连接
-    void clearTrustedCertificate();
-
     // 连接状态
     bool isConnected() const;
 
     /// 获取对端证书（TLS 握手完成后有效；未加密或握手失败返回 null）
     QSslCertificate peerCertificate() const;
+    [[nodiscard]] bool matchesProofCertificate(const QByteArray& digest) const;
 #ifdef Q_OS_WIN
     // 仅用于经验证的本机服务管道提供的证书。
     void connectToLocalHost(const QString& host, quint16 port, const QSslCertificate& certificate);
     [[nodiscard]] quint16 localPort() const { return m_socket->localPort(); }
     [[nodiscard]] QByteArray deviceDigest() const;
-    [[nodiscard]] bool pinPeer(const QString& host, quint16 port, const QByteArray& digest);
 #endif
 
     // 消息发送 - 底层接口
@@ -77,16 +71,14 @@ private:
     void handleHeartbeat();
 
     void checkHeartbeat();
-    void configureSsl();
+    [[nodiscard]] bool checkHandshakePeer(const QSslCertificate& peer);
 
     // 网络
     QSslSocket* m_socket;
     QByteArray m_receiveBuffer;
-    QByteArray m_serverPin;
 #ifdef Q_OS_WIN
     QSslCertificate m_localPeer;
 #endif
-    std::optional<QSslCertificate> m_savedCert;   ///< 受信服务端证书（注入后以 VerifyPeer 验证）
 
     // 连接状态（原子变量，跨线程安全读取）
     std::atomic<bool> m_isConnected{false};

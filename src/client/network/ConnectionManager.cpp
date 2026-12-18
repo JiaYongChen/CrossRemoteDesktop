@@ -4,6 +4,11 @@
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QCryptographicHash>
+#ifdef Q_OS_WIN
+#include <QtCore/QDir>
+#include <QtCore/QFileInfo>
+#include <QtCore/QSaveFile>
+#endif
 #include <QtCore/QTimer>
 
 #include "client/network/ServerTrustStore.h"
@@ -19,6 +24,7 @@
 #include "common/network/Rdcp.h"
 #ifdef Q_OS_WIN
 #include <QtConcurrent/QtConcurrentRun>
+#include "common/platform/DeviceIdentity.h"
 #include "common/platform/LoopbackIdentity.h"
 #include "LocalServiceClient.h"
 #endif
@@ -128,28 +134,38 @@ void ConnectionManager::startConnection(const QString& host, int port) {
     m_unattended = false;
     m_systemSignIn = false;
     m_expectedProof.clear();
+    m_proofDigest.clear();
+    m_initialCertificate.reset();
     m_currentHost = host;
     m_currentPort = port;
 
     m_connectionTimer->start(m_connectionTimeout);
 #ifdef Q_OS_WIN
+    m_initialPin.clear();
     if (m_self) {
         startSelfConnection();
         return;
     }
 #endif
+    // 只检查本地记录能否读取且内部一致。快照不交给 TLS，防止旧证书参与新握手。
+    const auto targetPort = static_cast<quint16>(port);
     if (m_trustStore) {
-        const auto endpoint = ServerTrustStore::endpointFor(host, static_cast<quint16>(port));
+        const auto endpoint = ServerTrustStore::endpointFor(host, targetPort);
         if (m_trustStore->unreadable(endpoint)) {
             onTcpError(RdError(ErrorCode::NetworkTlsError, tr("无法核验或保存服务端身份。"), "ConnectionManager"));
             return;
         }
-        if (const auto cert = m_trustStore->storedCertificate(endpoint))
-            m_tcpClient->setTrustedCertificate(*cert);
-        else
-            m_tcpClient->clearTrustedCertificate();
+        m_initialCertificate = m_trustStore->storedCertificate(endpoint);
     }
-    m_tcpClient->connectToHost(host, port);
+#ifdef Q_OS_WIN
+    m_initialPin = Unattended::serverPin(host, targetPort);
+    if (!m_initialPin.isEmpty() && (m_initialPin.size() != QCryptographicHash::hashLength(QCryptographicHash::Sha256)
+        || (m_initialCertificate && m_initialCertificate->digest(QCryptographicHash::Sha256) != m_initialPin))) {
+        onTcpError(RdError(ErrorCode::NetworkTlsError, tr("无法核验或保存服务端身份。"), "ConnectionManager"));
+        return;
+    }
+#endif
+    m_tcpClient->connectToHost(host, targetPort);
 }
 
 void ConnectionManager::setLocalServiceIdentity(quint16 port, const QByteArray& identity) {
@@ -549,6 +565,35 @@ void ConnectionManager::handleVersionExchangeResponse(const QByteArray& data) {
     sendAuthenticationRequest(salt);
 }
 
+// 仅在服务端证明通过后调用。握手期间被删除或替换的记录不能被旧连接覆盖。
+bool ConnectionManager::saveVerifiedPeer() {
+    if (!m_tcpClient->matchesProofCertificate(m_proofDigest)) return false;
+    const auto peer = m_tcpClient->peerCertificate();
+    const auto& saved = m_initialCertificate;
+    const auto port = static_cast<quint16>(m_currentPort);
+    const auto endpoint = ServerTrustStore::endpointFor(m_currentHost, port);
+#ifdef Q_OS_WIN
+    // 无人值守端始终保存指纹。其他端只同步已有指纹，避免切换服务模式后留下旧值。
+    if (Unattended::serverPin(m_currentHost, port) != m_initialPin) return false;
+    const bool writePin = (m_unattended || !m_initialPin.isEmpty()) && m_initialPin != m_proofDigest;
+    QSaveFile stagedPin(Unattended::pinFile(m_currentHost, port));
+    if (writePin && (!QDir().mkpath(QFileInfo(stagedPin.fileName()).absolutePath())
+        || !stagedPin.open(QIODevice::WriteOnly) || stagedPin.write(m_proofDigest) != m_proofDigest.size()))
+        return false;
+#endif
+    if (m_trustStore && !m_trustStore->replaceVerified(endpoint, saved, peer)) return false;
+#ifdef Q_OS_WIN
+    if (writePin && (Unattended::serverPin(m_currentHost, port) != m_initialPin || !stagedPin.commit())) {
+        if (m_trustStore && !m_trustStore->restoreVerified(endpoint, peer, saved))
+            qCCritical(lcClient) << "Could not restore the previous server certificate after pin update failure";
+        return false;
+    }
+#endif
+    if (saved && *saved != peer)
+        qCInfo(lcClient) << "Updated server certificate after mutual access code verification" << endpoint;
+    return true;
+}
+
 void ConnectionManager::handleAuthenticationResponse(const QByteArray& data) {
     AuthenticationResponse response;
     if ( !response.decode(data) ) {
@@ -569,22 +614,11 @@ void ConnectionManager::handleAuthenticationResponse(const QByteArray& data) {
             onTcpError(RdError(ErrorCode::NetworkTlsError, tr("服务端身份验证失败，已停止连接。"), "ConnectionManager"));
             return;
         }
-        if (!m_self) {
-            const auto port = static_cast<quint16>(m_currentPort);
-            const auto peer = m_tcpClient->peerCertificate();
-            const auto endpoint = ServerTrustStore::endpointFor(m_currentHost, port);
-            const auto saved = m_trustStore ? m_trustStore->storedCertificate(endpoint) : std::nullopt;
-            if (peer.isNull() || (saved && *saved != peer) || (m_trustStore && m_trustStore->unreadable(endpoint))
-#ifdef Q_OS_WIN
-                || (m_unattended && !m_tcpClient->pinPeer(m_currentHost, port, peerDigest()))
-#endif
-                ) {
-                onTcpError(RdError(ErrorCode::NetworkTlsError, tr("无法核验或保存服务端身份。"), "ConnectionManager"));
-                return;
-            }
-            if (m_trustStore && !saved) m_trustStore->recordTrust(endpoint, peer);
-            m_tcpClient->setTrustedCertificate(peer);
+        if (!m_self && !saveVerifiedPeer()) {
+            onTcpError(RdError(ErrorCode::NetworkTlsError, tr("无法核验或保存服务端身份。"), "ConnectionManager"));
+            return;
         }
+        m_proofDigest.clear();
         qCInfo(lcClient) << "Authentication successful";
         m_connectionTimer->stop();
         stopAutoReconnect();
@@ -620,9 +654,9 @@ void ConnectionManager::handleAuthenticationResponse(const QByteArray& data) {
 
 void ConnectionManager::sendAuthenticationRequest(const QByteArray& salt) {
     auto derived = AccessKey::derive(m_accessCode, salt);
-    const auto digest = peerDigest();
-    m_expectedProof = AccessProof::server(derived, digest);
-    const auto proof = AccessProof::client(derived, digest);
+    m_proofDigest = peerDigest();
+    m_expectedProof = AccessProof::server(derived, m_proofDigest);
+    const auto proof = AccessProof::client(derived, m_proofDigest);
     derived.fill(0);
     if (m_expectedProof.isEmpty() || proof.isEmpty()) {
         onTcpError(RdError(ErrorCode::NetworkTlsError, tr("无法核验服务端证书。"), "ConnectionManager"));

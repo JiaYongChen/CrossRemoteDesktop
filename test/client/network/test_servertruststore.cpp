@@ -1,6 +1,7 @@
 #include <QtTest>
 #include <QtCore/QFile>
 #include <QtCore/QJsonObject>
+#include <QtCore/QLockFile>
 #include <QtCore/QTemporaryDir>
 #include <QtNetwork/QSslCertificate>
 
@@ -73,7 +74,9 @@ private slots:
     void persistsAcrossReload();
     void endpointNormalization();
     void recordTrustPersistsWithoutExplicitSave();
-    void emptyStoredPemTreatedAsFirstUse();
+    void verifiedRotationAndRollback();
+    void failedRotationDoesNotLeavePendingWrites();
+    void corruptRecordsCannotBeReplaced();
 private:
     QTemporaryDir m_dir;
     SettingsManager* m_sm = nullptr;
@@ -118,7 +121,7 @@ void ServerTrustStoreTest::recordOverwritesCertificate() {
     const QSslCertificate certB(pemB, QSsl::Pem);
 
     store.recordTrust("h:1", certA);
-    store.recordTrust("h:1", certB);   // 覆盖信任（用户确认变更后更新）
+    store.recordTrust("h:1", certB);
 
     const auto stored = store.storedCertificate("h:1");
     QVERIFY(stored.has_value());
@@ -208,16 +211,91 @@ void ServerTrustStoreTest::recordTrustPersistsWithoutExplicitSave() {
     QCOMPARE(QString::fromLatin1(stored->toPem()), QString::fromLatin1(cert.toPem()));
 }
 
-void ServerTrustStoreTest::emptyStoredPemTreatedAsFirstUse() {
-    // 损坏条目（endpoint 存在但 PEM 为空）应按首连自愈重录，
-    // 而非触发"原证书为空"的 Changed MITM 告警
-    SettingsManager sm(m_dir.filePath("c.json")); sm.load();
-    QJsonObject broken;
-    broken.insert("h:1", QString());   // 无 PEM 键值（空串）
-    sm.setValue("trusted_certs", broken);
-
+void ServerTrustStoreTest::verifiedRotationAndRollback() {
+    QByteArray pemA, pemB;
+    QVERIFY(generateTestCertPem(pemA));
+    QVERIFY(generateTestCertPem(pemB));
+    const QSslCertificate a(pemA), b(pemB);
+    const auto path = m_dir.filePath("c.json");
+    SettingsManager sm(path);
+    QVERIFY(sm.load());
     ServerTrustStore store(sm);
-    QVERIFY(!store.storedCertificate("h:1").has_value());
+    QVERIFY(store.replaceVerified("h:1", std::nullopt, a));
+    QVERIFY(store.replaceVerified("h:2", std::nullopt, a));
+
+    SettingsManager stale(path);
+    QVERIFY(stale.load());
+    QVERIFY(store.replaceVerified("h:1", a, b));
+    QVERIFY(!store.replaceVerified("h:1", a, b));
+    QVERIFY(!store.replaceVerified("h:1", std::nullopt, a));
+    QVERIFY(!store.restoreVerified("h:1", a, std::nullopt));
+    QVERIFY(!ServerTrustStore(stale).restoreVerified("h:1", a, std::nullopt));
+    QVERIFY(!ServerTrustStore(stale).replaceVerified("h:1", a, a));
+    QVERIFY(ServerTrustStore(stale).replaceVerified("h:3", std::nullopt, b));
+    SettingsManager disk(path);
+    QVERIFY(disk.load());
+    QVERIFY(ServerTrustStore(disk).storedCertificate("h:1") == b);
+    QVERIFY(ServerTrustStore(disk).storedCertificate("h:2") == a);
+
+    // 模拟指纹文件提交失败，覆盖和首次记录都必须能还原。
+    QVERIFY(store.restoreVerified("h:1", b, a));
+    QVERIFY(store.restoreVerified("h:2", a, std::nullopt));
+    QVERIFY(disk.load());
+    QVERIFY(ServerTrustStore(disk).storedCertificate("h:1") == a);
+    QVERIFY(!ServerTrustStore(disk).storedCertificate("h:2"));
+    QVERIFY(!ServerTrustStore(disk).unreadable("h:2"));
+    QVERIFY(ServerTrustStore(disk).storedCertificate("h:3") == b);
+}
+
+void ServerTrustStoreTest::failedRotationDoesNotLeavePendingWrites() {
+    QByteArray pemA, pemB;
+    QVERIFY(generateTestCertPem(pemA));
+    QVERIFY(generateTestCertPem(pemB));
+    const QSslCertificate a(pemA), b(pemB);
+    const auto path = m_dir.filePath("c.json");
+    SettingsManager sm(path);
+    QVERIFY(sm.load());
+    ServerTrustStore store(sm);
+    QVERIFY(store.replaceVerified("h:1", std::nullopt, a));
+    sm.setString("General/theme", "dark");
+    QLockFile lock(path + ".lock");
+    QVERIFY(lock.tryLock());
+    QVERIFY(!store.replaceVerified("h:1", a, b));
+    QVERIFY(store.storedCertificate("h:1") == a);
+    lock.unlock();
+    QVERIFY(sm.save());
+    SettingsManager disk(path);
+    QVERIFY(disk.load());
+    QVERIFY(ServerTrustStore(disk).storedCertificate("h:1") == a);
+    QCOMPARE(disk.getString("General/theme"), QStringLiteral("dark"));
+}
+
+void ServerTrustStoreTest::corruptRecordsCannotBeReplaced() {
+    QByteArray pem;
+    QVERIFY(generateTestCertPem(pem));
+    const QSslCertificate cert(pem);
+    const auto path = m_dir.filePath("c.json");
+    SettingsManager sm(path);
+    QVERIFY(sm.load());
+    ServerTrustStore store(sm);
+    sm.setValue("trusted_certs", QJsonObject{{"h:1", QString()}});
+    QVERIFY(sm.save());
+    QVERIFY(store.unreadable("h:1"));
+    QVERIFY(!store.replaceVerified("h:1", std::nullopt, cert));
+    QVERIFY(store.unreadable("h:1"));
+    sm.setString("trusted_certs", "invalid");
+    QVERIFY(sm.save());
+    QVERIFY(store.unreadable("h:1"));
+    QVERIFY(!store.replaceVerified("h:1", std::nullopt, cert));
+    QCOMPARE(sm.getString("trusted_certs"), QStringLiteral("invalid"));
+
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write("{"), qint64{1});
+    file.close();
+    QVERIFY(!sm.load());
+    QVERIFY(store.unreadable("h:1"));
+    QVERIFY(!store.replaceVerified("h:1", std::nullopt, cert));
 }
 
 QTEST_MAIN(ServerTrustStoreTest)

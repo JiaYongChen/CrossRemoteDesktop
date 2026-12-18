@@ -28,9 +28,17 @@ public:
     [[nodiscard]] std::optional<QSslCertificate> storedCertificate(const QString& endpoint) const;
     /// 有记录但无法读取时不能将端点当作首连。
     [[nodiscard]] bool unreadable(const QString& endpoint) const;
+    /// 仅在双向验证成功、且认证开始时的信任记录仍然有效时提交新证书。
+    [[nodiscard]] bool replaceVerified(const QString& endpoint, const std::optional<QSslCertificate>& expected,
+                                       const QSslCertificate& verified);
+    /// 指纹提交失败时仅回滚本次更新，不覆盖其他连接新保存的证书。
+    [[nodiscard]] bool restoreVerified(const QString& endpoint, const QSslCertificate& verified,
+                                       const std::optional<QSslCertificate>& previous);
     void forget(const QString& endpoint);
     void recordTrust(const QString& endpoint, const QSslCertificate& cert);
 
 private:
+    bool commit(const QString& endpoint, const std::optional<QSslCertificate>& expected,
+                const std::optional<QSslCertificate>& replacement);
     SettingsManager& m_settings;
 };

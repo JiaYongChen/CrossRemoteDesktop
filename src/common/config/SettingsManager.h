@@ -4,6 +4,7 @@
 
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonObject>
+#include <QtCore/QJsonValue>
 #include <QtCore/QMutex>
 #include <QtCore/QObject>
 #include <QtCore/QSettings>
@@ -55,6 +56,11 @@ public:
 
     QJsonArray trustedHosts() const;
     void setTrustedHosts(const QJsonArray &entries);
+    /// Undefined 表示未记录，读取失败或损坏的值不能视为首次连接。
+    [[nodiscard]] QJsonValue trustedCertificatePem(const QString &endpoint) const;
+    /// 比对旧值并同步持久化单个端点。replacement 为 Undefined 时删除该条目。
+    [[nodiscard]] bool replaceTrustedCertificatePem(const QString &endpoint, const QJsonValue &expected,
+                                                   const QJsonValue &replacement);
 
     /**
      * @brief 从旧 QSettings 读取连接历史并转换为规范化 JSON 数组

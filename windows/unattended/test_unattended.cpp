@@ -1120,13 +1120,16 @@ private slots:
     void desktopClient_data() {
         QTest::addColumn<bool>("readOnly");
         QTest::addColumn<bool>("badPin");
-        QTest::newRow("full") << false << false;
-        QTest::newRow("view") << true << false;
-        QTest::newRow("bad-server-pin") << false << true;
+        QTest::addColumn<bool>("stalePin");
+        QTest::newRow("full") << false << false << false;
+        QTest::newRow("view") << true << false << false;
+        QTest::newRow("bad-server-pin") << false << true << false;
+        QTest::newRow("rotate-server-pin") << false << false << true;
     }
     void desktopClient() {
         QFETCH(bool, readOnly);
         QFETCH(bool, badPin);
+        QFETCH(bool, stalePin);
         QVERIFY(!identityPath().isEmpty());
         QVERIFY(saveIdentity(clientIdentity.sslCertificate(), clientIdentity.sslPrivateKey()));
         const auto device = clientIdentity.sslCertificate().digest(QCryptographicHash::Sha256);
@@ -1138,7 +1141,9 @@ private slots:
         const auto host = QStringLiteral("127.0.0.1");
         QFile pin(pinFile(host, server.serverPort()));
         QVERIFY(pin.open(QIODevice::WriteOnly));
-        QCOMPARE(pin.write(badPin ? device : server.sslCertificate().digest(QCryptographicHash::Sha256)), 32);
+        const auto expectedPin = server.sslCertificate().digest(QCryptographicHash::Sha256);
+        const auto savedPin = badPin ? device.first(31) : (stalePin ? device : expectedPin);
+        QCOMPARE(pin.write(savedPin), savedPin.size());
         pin.close();
         bool received = false, granted = false, failed = false;
         int clipboardEvents = 0;
@@ -1200,6 +1205,9 @@ private slots:
         QCOMPARE(received, !badPin);
         QCOMPARE(granted, !badPin);
         QCOMPARE(client.isAuthenticated(), !badPin);
+        QVERIFY(pin.open(QIODevice::ReadOnly));
+        QCOMPARE(pin.readAll(), badPin ? savedPin : expectedPin);
+        pin.close();
         if (!badPin) QVERIFY(client.isUnattended());
         QCOMPARE(peer.access.mayControl(), !badPin && !readOnly);
         if (!badPin) {

@@ -1,8 +1,7 @@
 #include "TcpClient.h"
 
+#include <QtCore/QCryptographicHash>
 #include <QtCore/QDataStream>
-#include <QtCore/QDir>
-#include <QtCore/QFileInfo>
 #include <QtCore/QStringList>
 #include <QtCore/QTimer>
 #include <QtNetwork/QHostAddress>
@@ -19,6 +18,14 @@
 #include "LocalServiceClient.h"
 #endif
 
+namespace {
+bool validPeerCertificate(const QSslCertificate& peer) {
+    const auto now = QDateTime::currentDateTimeUtc();
+    return !peer.isNull() && !peer.isBlacklisted() && peer.effectiveDate().isValid()
+        && peer.expiryDate().isValid() && peer.effectiveDate() <= now && now < peer.expiryDate();
+}
+} // namespace
+
 TcpClient::TcpClient(QObject* parent)
     : QObject(parent)
     , m_socket(new QSslSocket(this))
@@ -26,9 +33,6 @@ TcpClient::TcpClient(QObject* parent)
     , m_disconnectTimeoutTimer(new QTimer(this)) {
 
     m_socket->setProxy(QNetworkProxy::NoProxy);
-
-    // 配置TLS
-    configureSsl();
 
     // 连接 socket 信号到本类槽函数
     connect(m_socket, &QSslSocket::disconnected, this, &TcpClient::onDisconnected);
@@ -85,21 +89,12 @@ void TcpClient::connectToHost(const QString& hostName, quint16 port) {
 
 #ifdef Q_OS_WIN
     m_localPeer.clear();
-    m_serverPin = Unattended::serverPin(hostName, port);
-    if (!m_serverPin.isEmpty() && (m_serverPin.size() != 32
-        || (m_savedCert && m_savedCert->digest(QCryptographicHash::Sha256) != m_serverPin))) {
-        emit errorOccurred(RdError(ErrorCode::NetworkTlsError,
-            tr("无法核验已保存的服务端身份。"), "TcpClient"));
-        return;
-    }
 #endif
-    // 远程连接不携带本机设备私钥。首连在识别码双向证明成功后才记录证书。
+    // 远程 TLS 不加载历史证书或本机私钥。由 ConnectionManager 在双向证明通过后核对历史身份。
     auto config = QSslConfiguration::defaultConfiguration();
     config.setProtocol(QSsl::TlsV1_2OrLater);
     config.setSslOption(QSsl::SslOptionDisableSessionSharing, true);
-    if (m_savedCert) config.addCaCertificate(*m_savedCert);
-    config.setPeerVerifyMode(m_savedCert || !m_serverPin.isEmpty()
-                             ? QSslSocket::VerifyPeer : QSslSocket::VerifyNone);
+    config.setPeerVerifyMode(QSslSocket::VerifyPeer);
     m_socket->setSslConfiguration(config);
 
     // 使用TLS加密连接
@@ -131,8 +126,6 @@ void TcpClient::connectToLocalHost(const QString& host, quint16 port, const QSsl
     }
     config.setLocalCertificate(device);
     config.setPrivateKey(key);
-    m_serverPin.clear();
-    m_savedCert.reset();
     m_localPeer = certificate;
     m_socket->setSslConfiguration(config);
     // 不依赖 localhost 的名字解析结果，TLS 仍按用户输入的名称校验 SAN。
@@ -140,14 +133,6 @@ void TcpClient::connectToLocalHost(const QString& host, quint16 port, const QSsl
                                      port, host);
 }
 #endif
-
-void TcpClient::setTrustedCertificate(const QSslCertificate& cert) {
-    m_savedCert = cert;
-}
-
-void TcpClient::clearTrustedCertificate() {
-    m_savedCert.reset();
-}
 
 void TcpClient::disconnectFromHost() {
     if ( m_socket->state() == QAbstractSocket::UnconnectedState ) {
@@ -189,6 +174,21 @@ QSslCertificate TcpClient::peerCertificate() const {
     return m_socket->peerCertificate();
 }
 
+bool TcpClient::checkHandshakePeer(const QSslCertificate& peer) {
+    if (!validPeerCertificate(peer)) {
+        emit errorOccurred(RdError(ErrorCode::NetworkTlsError,
+            tr("服务端证书无效、已过期或尚未生效。"), "TcpClient"));
+        return false;
+    }
+    return true;
+}
+
+bool TcpClient::matchesProofCertificate(const QByteArray& digest) const {
+    const auto peer = peerCertificate();
+    return isConnected() && m_socket->isEncrypted() && validPeerCertificate(peer)
+        && peer.digest(QCryptographicHash::Sha256) == digest;
+}
+
 void TcpClient::sendMessage(MessageType type, const IMessageCodec& message) {
     if ( !isConnected() ) {
         qCWarning(lcClient) << "Not connected to server";
@@ -215,12 +215,7 @@ void TcpClient::onEncrypted() {
         }
     }
 #endif
-    if (peer.isNull() || (m_savedCert && peer != *m_savedCert)
-        || (!m_serverPin.isEmpty() && peer.digest(QCryptographicHash::Sha256) != m_serverPin)
-        || peer.expiryDate() < QDateTime::currentDateTimeUtc()
-        || peer.effectiveDate() > QDateTime::currentDateTimeUtc()) {
-        emit errorOccurred(RdError(ErrorCode::NetworkTlsError,
-            tr("服务端证书与已保存的设备不符。"), "TcpClient"));
+    if (!checkHandshakePeer(peer)) {
         m_socket->abort();
         return;
     }
@@ -242,27 +237,20 @@ void TcpClient::onEncrypted() {
     emit connected();
 }
 
-void TcpClient::configureSsl() {
-    QSslConfiguration sslConfig = QSslConfiguration::defaultConfiguration();
-    sslConfig.setProtocol(QSsl::TlsV1_2OrLater);
-    // 对端验证模式在 connectToHost() 中按是否已注入受信证书动态设置
-    m_socket->setSslConfiguration(sslConfig);
-}
-
 void TcpClient::onSslErrors(const QList<QSslError>& errors) {
-    if (!m_serverPin.isEmpty() || m_savedCert) {
-        const auto cert = m_socket->peerCertificate();
-        if ((m_savedCert && cert != *m_savedCert)
-            || (!m_serverPin.isEmpty() && cert.digest(QCryptographicHash::Sha256) != m_serverPin)) {
-            emit errorOccurred(RdError(ErrorCode::NetworkTlsError,
-                tr("服务端证书与已保存的设备不符。"), "TcpClient"));
-            return;
-        }
-        for (const auto& error : errors)
-            if (error.error() != QSslError::HostNameMismatch
-                && error.error() != QSslError::CertificateUntrusted
-                && error.error() != QSslError::SelfSignedCertificate
-                && error.error() != QSslError::SelfSignedCertificateInChain) return;
+    if (!checkHandshakePeer(m_socket->peerCertificate())) return;
+    // 远程端使用证书绑定的双向证明。本机自连不得放宽系统管道指定的证书校验。
+    bool allow = !errors.isEmpty();
+#ifdef Q_OS_WIN
+    allow = allow && m_localPeer.isNull();
+#endif
+    for (const auto& error : errors) {
+        if (error.error() != QSslError::HostNameMismatch
+            && error.error() != QSslError::CertificateUntrusted
+            && error.error() != QSslError::SelfSignedCertificate
+            && error.error() != QSslError::SelfSignedCertificateInChain) allow = false;
+    }
+    if (allow) {
         m_socket->ignoreSslErrors(errors);
         return;
     }
@@ -271,11 +259,7 @@ void TcpClient::onSslErrors(const QList<QSslError>& errors) {
     for ( const QSslError& error : errors ) {
         errorStrings.append(error.errorString());
     }
-    const auto peer = m_socket->peerCertificate();
-    const bool changed = m_savedCert && !peer.isNull() && peer != *m_savedCert;
-    const QString errorMsg = changed
-        ? tr("服务端证书与上次保存的证书不一致。请先核实设备身份。%1").arg(errorStrings.join("; "))
-        : tr("SSL 证书验证失败: %1").arg(errorStrings.join("; "));
+    const QString errorMsg = tr("SSL 证书验证失败: %1").arg(errorStrings.join("; "));
     qCWarning(lcClient) << "TcpClient::onSslErrors - 致命 SSL 错误:" << errorStrings.join("; ");
     emit errorOccurred(RdError(ErrorCode::NetworkTlsError, errorMsg, "TcpClient"));
 }
@@ -423,22 +407,6 @@ void TcpClient::handleHeartbeat() {
 QByteArray TcpClient::deviceDigest() const {
     const auto cert = m_socket->localCertificate();
     return cert.isNull() ? QByteArray{} : cert.digest(QCryptographicHash::Sha256);
-}
-
-bool TcpClient::pinPeer(const QString& host, quint16 port, const QByteArray& digest) {
-    const auto cert = peerCertificate();
-    const auto now = QDateTime::currentDateTimeUtc();
-    if (!m_socket->isEncrypted() || digest.size() != 32 || cert.isNull()
-        || cert.digest(QCryptographicHash::Sha256) != digest || cert.effectiveDate() > now
-        || cert.expiryDate() < now) return false;
-    const auto saved = Unattended::serverPin(host, port);
-    if (saved.isEmpty()) {
-        QSaveFile file(Unattended::pinFile(host, port));
-        if (!QDir().mkpath(QFileInfo(file.fileName()).absolutePath())) return false;
-        if (!file.open(QIODevice::WriteOnly) || file.write(digest) != 32 || !file.commit()) return false;
-    } else if (saved != digest) return false;
-    m_serverPin = digest;
-    return true;
 }
 #endif
 
