@@ -238,6 +238,15 @@ void RemoteDesktopSession::wireSignals() {
         case DesktopState::LoginFailed: status = tr("Windows 登录未完成，请检查凭据后重新连接。"); break;
         case DesktopState::Manual: status = tr("正在等待被控机登录。"); break;
         case DesktopState::SessionUnavailable: status = tr("控制台会话不可用，请检查远程桌面连接。"); break;
+        case DesktopState::RdpActive:
+            status = tr("同一 Windows 用户正在使用 RDP。断开 RDP 后将自动尝试恢复原桌面。");
+            break;
+        case DesktopState::RdpRecovering:
+            status = tr("RDP 已断开，正在等待 Windows 验证以恢复原桌面。恢复后，被控机的显示器可能会显示桌面。");
+            break;
+        case DesktopState::RdpFailed:
+            status = tr("无法恢复原 RDP 会话。请检查 Windows 登录状态后重新连接。");
+            break;
         case DesktopState::CaptureStarting: status = tr("Windows 已登录，正在等待画面…"); break;
         case DesktopState::CaptureUnavailable: status = tr("暂时无法获取桌面画面。请检查显示输出、远程桌面会话或系统安全提示。"); break;
         case DesktopState::NativeUnavailable:

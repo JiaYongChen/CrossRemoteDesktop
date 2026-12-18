@@ -13,6 +13,7 @@
 #include <QtWidgets/QStyleFactory>
 #include <QtWidgets/QSystemTrayIcon>
 
+#include "BuildVersion.h"
 #include "app/ConnectionDialog.h"
 #include "app/MainWindow.h"
 #include "app/TerminalCommand.h"
@@ -26,7 +27,7 @@
 #include "common/network/Protocol.h"
 
 // 应用程序信息
-const QString APP_VERSION(QString::fromLatin1(APP_VERSION_STR));  // 应用版本（由 CMake project() 传入，唯一版本源）
+const QString APP_VERSION(QString::fromLatin1(APP_VERSION_STR));  // 协议和服务校验继续使用三段技术版本。
 const QString APP_NAME = "UltraDesktop";
 const QString APP_ORGANIZATION = "UltraDesktop";
 const QString APP_DOMAIN = "ultradesktop.com";
@@ -193,7 +194,7 @@ void initializeLogging(SettingsManager &settings) {
     // QLoggingCategory自动处理消息;
 
     qCInfo(lcApp) << "Application started";
-    qCInfo(lcApp) << "Version:" << APP_VERSION;
+    qCInfo(lcApp) << "Application version" << "release=" UD_RELEASE_VERSION_STR << "internal=" UD_FULL_VERSION_STR;
     qCInfo(lcApp) << "Qt Version:" << qVersion();
 
     // 测试日志输出

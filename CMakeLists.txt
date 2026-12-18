@@ -8,7 +8,23 @@ if((CMAKE_HOST_APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         "Minimum macOS deployment target")
 endif()
 
-project(CrossRemoteDesktop VERSION 5.0.0 LANGUAGES CXX C)
+include(Version.cmake)
+project(CrossRemoteDesktop VERSION "${ULTRADESKTOP_INTERNAL_VERSION}" LANGUAGES CXX C)
+
+# 每次构建读取当前 HEAD，兼容分支切换、packed-refs 和 Git worktree。
+# 只有实际使用版本的目标依赖此头，内容不变时不会触发重新编译。
+find_package(Git 2.15 REQUIRED)
+set(UD_VERSION_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+add_custom_target(ud_build_version
+    COMMAND "${CMAKE_COMMAND}" "-Dsource_root=${CMAKE_CURRENT_SOURCE_DIR}"
+        "-Doutput_header=${UD_VERSION_DIR}/BuildVersion.h" "-Dgit=${GIT_EXECUTABLE}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenerateBuildVersion.cmake"
+    BYPRODUCTS "${UD_VERSION_DIR}/BuildVersion.h"
+    VERBATIM)
+function(ud_use_build_version target)
+    add_dependencies(${target} ud_build_version)
+    target_include_directories(${target} PRIVATE "${UD_VERSION_DIR}")
+endfunction()
 
 # Objective-C++ 仅供 macOS 平台实现使用，Linux/Windows 不要求该编译器。
 if(APPLE)
@@ -139,13 +155,14 @@ qt_add_executable(CrossRemoteDesktop
     resources/resources.qrc
 )
 set_target_properties(CrossRemoteDesktop PROPERTIES OUTPUT_NAME "UltraDesktop")
+ud_use_build_version(CrossRemoteDesktop)
 if(APPLE)
     set_target_properties(CrossRemoteDesktop PROPERTIES
         MACOSX_BUNDLE TRUE
         MACOSX_BUNDLE_BUNDLE_NAME "UltraDesktop"
         MACOSX_BUNDLE_GUI_IDENTIFIER "com.crossremotedesktop.ultradesktop"
         MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
-        MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "${ULTRADESKTOP_RELEASE_VERSION}"
         MACOSX_BUNDLE_INFO_PLIST
             "${CMAKE_CURRENT_SOURCE_DIR}/cmake/MacOSInfo.plist.in"
     )

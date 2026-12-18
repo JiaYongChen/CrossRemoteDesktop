@@ -1,6 +1,7 @@
 #include <windows.h>
 #include <sddl.h>
 
+#include <QtCore/QByteArrayList>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QDateTime>
@@ -15,6 +16,7 @@
 #include <QtCore/QTemporaryDir>
 #include <QtTest/QTest>
 
+#include "BuildVersion.h"
 #include "common/config/LocalAccessCode.h"
 #include "common/config/RemoteAccessSettings.h"
 #include "common/config/SettingsManager.h"
@@ -75,7 +77,8 @@ int runInConsole(const QString& option)
             if (!ReadConsoleOutputCharacterW(output, row, length, start, &count)) return 95;
             report += QString::fromWCharArray(row, count).trimmed();
         }
-        return report.contains(APP_VERSION_STR) && report.contains("5.1.2") && report.contains("5.0.1")
+        return report.contains(UD_RELEASE_VERSION_STR) && report.contains(UD_FULL_VERSION_STR)
+            && report.contains("5.1.2.304") && report.contains("5.0.1")
             && report.endsWith("6157") && !report.contains("识别码同步状态") && !report.contains("Access code sync status")
             && !report.contains(consoleValue) ? 0 : 96;
     }
@@ -167,7 +170,9 @@ private slots:
         QVERIFY(put(tmp.filePath("fixture.json"), "{broken"));
         const QDir dir(tmp.path());
         check(dir, 0, {}, {"--help"});
-        check(dir, 0, QByteArrayLiteral("UltraDesktop " APP_VERSION_STR "\n"), {"--version"});
+        const auto expected = QByteArrayLiteral("UltraDesktop " UD_RELEASE_VERSION_STR " (internal " UD_FULL_VERSION_STR ")\n");
+        check(dir, 0, expected, {"--version"});
+        check(dir, 0, expected, {"-v"});
     }
 
     void serviceStatus_data()
@@ -232,20 +237,25 @@ private slots:
         QVERIFY(process.readAllStandardError().isEmpty());
         QVERIFY(before == snapshot(dir));
         QVERIFY(!out.contains(consoleValue.toUtf8()) && !out.contains(encrypted) && !out.contains("NeverDisplayHistory"));
-        QVERIFY(!out.contains("5921"));
-        QCOMPARE(out.count(APP_VERSION_STR), 1);
-        for (const auto* value : {"4.3.2", "5.0.1"})
-            QCOMPARE(out.contains(value), version == value);
         const bool installed = name != "missing" && name != "denied" && name != "unavailable";
         const bool fileKnown = installed && name != "old" && name != "file-denied";
-        QCOMPARE(out.contains("5.1.2"), fileKnown);
         const bool listening = version == "5.0.1" && name != "not-listening" && name != "forbidden"
             && name != "busy" && name != "not-configured";
-        QCOMPARE(out.contains("6157"), listening);
-        // 仅保留应用版本、服务、安装文件版本、运行版本及可核实的监听状态。
         const bool running = installed && name != "stopped" && name != "paused" && name != "starting" && name != "no-pid";
         const bool hasPortLine = listening || name == "not-listening";
-        QCOMPARE(out.count('\n'), 2 + installed + running + hasPortLine);
+        const auto lines = out.trimmed().split('\n');
+        QCOMPARE(lines.size(), 3 + installed + running + hasPortLine);
+        QVERIFY(lines.at(0).endsWith(UD_RELEASE_VERSION_STR));
+        QVERIFY(lines.at(1).endsWith(UD_FULL_VERSION_STR));
+        // 构建序号可能与端口相同。只在服务报告中核对文件、IPC 和监听状态。
+        const auto service = lines.sliced(2).join('\n');
+        QVERIFY(!service.contains("5921"));
+        QCOMPARE(service.contains("6157"), listening);
+        QCOMPARE(service.contains("5.1.2"), fileKnown);
+        if (fileKnown) QVERIFY(lines.at(3).endsWith(name == "match" ? "5.1.2.304" : "5.1.2"));
+        for (const auto* value : {"4.3.2", "5.0.1"})
+            QCOMPARE(service.contains(value), version == value);
+        if (!version.isEmpty()) QVERIFY(lines.at(4).endsWith(version));
         QVERIFY(!out.contains("识别码同步状态") && !out.contains("Access code sync status"));
         QVERIFY(!out.contains("已同步") && !out.contains("In sync") && !out.contains("不一致") && !out.contains("Mismatch"));
         QVERIFY(!out.contains("无法核验") && !out.contains("Unable to verify"));

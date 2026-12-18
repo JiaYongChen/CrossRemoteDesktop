@@ -12,6 +12,7 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile($managementScri
 if ($parseErrors.Count) { throw ($parseErrors -join [Environment]::NewLine) }
 foreach ($name in 'Initialize-UpdateDiagnostics', 'Get-UpdateFileHolders', 'Get-UpdateErrorCode', 'Write-UpdateEvent',
          'Test-ProviderCompatibility', 'Get-ProviderDisposition', 'Assert-ProviderQueueClear', 'Set-UpdateStage', 'Get-ProbeFailure',
+         'Get-ServiceTechnicalVersion', 'Assert-ServiceUpgrade',
          'Get-PackageFiles', 'Assert-LocalItem', 'Test-ReleaseFiles', 'Get-FileDigest',
          'Get-VerifiedFrontend', 'Get-VerifiedDigests', 'Copy-NewPackage', 'New-UpdateLock', 'Invoke-ServiceUpdate') {
     $definitions = @($ast.EndBlock.Statements | Where-Object {
@@ -186,6 +187,54 @@ function Test-Diagnostics {
         if ((Get-ProbeFailure $code) -notmatch $reasons[$code - 1]) { throw "Missing probe reason: $code" }
     }
     Write-Output 'PASS diagnostic stream and probe reasons'
+}
+
+function Test-ServiceVersions {
+    function New-VersionRecord([string]$File, [string]$Product = '1.0.0') {
+        $fixed = [version]$File
+        return [pscustomobject]@{
+            FileVersion = $File
+            ProductVersion = $Product
+            FileMajorPart = $fixed.Major
+            FileMinorPart = $fixed.Minor
+            FileBuildPart = $fixed.Build
+            FilePrivatePart = [Math]::Max(0, $fixed.Revision)
+        }
+    }
+    function Assert-VersionFailure([scriptblock]$Check, [string]$Reason) {
+        try { $null = & $Check } catch {
+            if ($_.Exception.Message -cne $Reason) { throw }
+            return
+        }
+        throw "Expected rejection: $Reason"
+    }
+
+    $old = New-VersionRecord '5.0.0' '5.0.0'
+    $new = New-VersionRecord '5.0.0.42'
+    $candidate = Get-ServiceTechnicalVersion $new '5.0.0'
+    if ($candidate -cne '5.0.0' -or (Get-ServiceTechnicalVersion $old) -cne $candidate -or
+        (Get-ServiceTechnicalVersion (New-VersionRecord '5.0.0.0')) -cne $candidate) {
+        throw 'The probe must receive the three-part technical version.'
+    }
+    Assert-ServiceUpgrade $old $candidate
+    Assert-ServiceUpgrade (New-VersionRecord '5.0.0.65535') $candidate
+    Assert-ServiceUpgrade (New-VersionRecord '5.9.999.77') '5.10.0'
+    $noVersion = New-VersionRecord '0.0.0' ''
+    $noVersion.FileVersion = ''
+    Assert-ServiceUpgrade $noVersion $candidate
+    $downgrade = 'Attempted service downgrade.'
+    Assert-VersionFailure { Assert-ServiceUpgrade (New-VersionRecord '5.0.1.1') $candidate } $downgrade
+    Assert-VersionFailure { Assert-ServiceUpgrade (New-VersionRecord '5.10.0' '5.10.0') '5.9.999' } $downgrade
+    $invalid = 'Invalid service package version.'
+    Assert-VersionFailure { Get-ServiceTechnicalVersion $new '1.0.0' } $invalid
+    Assert-VersionFailure { Get-ServiceTechnicalVersion $new '5.0.0.42' } $invalid
+    Assert-VersionFailure { Get-ServiceTechnicalVersion $noVersion } $invalid
+    foreach ($text in '', '5.0.0', '5.0.0.43', '5.0.0.42.1', '5.0.0.42-beta', '1.0.0.42') {
+        $new.FileVersion = $text
+        Assert-VersionFailure { Get-ServiceTechnicalVersion $new } $invalid
+        Assert-VersionFailure { Assert-ServiceUpgrade $new $candidate } $invalid
+    }
+    Write-Output 'PASS technical versions, legacy upgrades and downgrade protection'
 }
 
 function Test-LegacyProviderCompatibility {
@@ -493,6 +542,7 @@ function Test-InstallPackage([string]$Build, [switch]$RejectDigest) {
 }
 
 try {
+    Test-ServiceVersions
     Test-LegacyProviderCompatibility
     Test-InstallPackage 'Debug'
     Test-InstallPackage 'Release'

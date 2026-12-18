@@ -17,6 +17,7 @@
 #include <QtWidgets/QPlainTextEdit>
 #include <QtWidgets/QPushButton>
 
+#include "BuildVersion.h"
 #include "app/ServiceUpdateDiagnostics.h"
 
 namespace {
@@ -68,6 +69,7 @@ private slots:
             QFile log(diagnostics.logPath());
             QVERIFY2(log.open(QIODevice::ReadOnly), qPrintable(log.errorString()));
             const auto text = QString::fromUtf8(log.readAll());
+            QVERIFY(text.contains("begin update release=" UD_RELEASE_VERSION_STR " internal=" UD_FULL_VERSION_STR));
             QVERIFY(text.contains(Component));
             QVERIFY(text.contains("holders=" + Holder));
             QVERIFY(text.contains(Failure));

@@ -254,6 +254,8 @@ class Peer final : public QSslSocket {
 
 public:
     Access access;
+    // 恢复期间若原会话身份发生变化，本连接不能随后看到同账户的新桌面。
+    bool recoveryFailed = false;
     const quint64 id = QRandomGenerator::system()->generate64();
     std::function<void()> onAuthorized;
     std::function<void(const QByteArray&)> onInput;
@@ -269,6 +271,10 @@ public:
     [[nodiscard]] bool nativeSignIn() const {
         return access.maySignIn() && !isLocal() && (negotiated & Rdcp::NativeSignIn);
     }
+    [[nodiscard]] bool mayRecover() const {
+        return nativeSignIn() && access.mayControl() && (negotiated & Rdcp::RdpRecovery)
+            && !recoveryFailed && state() == ConnectedState && isEncrypted();
+    }
     std::function<Target()> onLocalConnection;
     [[nodiscard]] bool isLocal() const { return localTarget.has_value(); }
     [[nodiscard]] bool matchesDesktop(const Target& current) const {
@@ -276,7 +282,7 @@ public:
     }
     [[nodiscard]] bool desktopAllowed(const LocalFrontend& frontend, const Target& current,
                                       bool remoteGrant) const {
-        if (state() != ConnectedState || !access.mayView()) return false;
+        if (state() != ConnectedState || !access.mayView() || recoveryFailed) return false;
         if (!isLocal()) return remoteGrant;
         return matchesDesktop(current) && frontend.matches(localProcess, localDevice, current);
     }

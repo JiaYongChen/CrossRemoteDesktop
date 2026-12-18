@@ -423,14 +423,14 @@ Do not proceed unless you confirm the server was recently reinstalled.</translat
         <translation>Unrecognized handshake. Check the destination port and update any outdated application or service.</translation>
     </message>
     <message>
-        <source>本机应用 %1，RDCP %2</source>
-        <translation>Local app %1, RDCP %2</translation>
+        <source>本机技术版本 %1，RDCP %2</source>
+        <translation>Local technical version %1, RDCP %2</translation>
     </message>
     <message>
         <source>
-远程应用 %1，RDCP %2</source>
+远程技术版本 %1，RDCP %2</source>
         <translation>
-Remote app %1, RDCP %2</translation>
+Remote technical version %1, RDCP %2</translation>
     </message>
 </context>
 <context>
@@ -534,8 +534,8 @@ Remote app %1, RDCP %2</translation>
         <translation>About UltraDesktop</translation>
     </message>
     <message>
-        <source>&lt;h2&gt;%1 %2&lt;/h2&gt;&lt;p&gt;基于 Qt %3 构建的跨平台远程桌面应用程序。&lt;/p&gt;&lt;p&gt;支持 Windows、macOS 和 Linux 系统之间的远程连接与控制。&lt;/p&gt;&lt;hr&gt;&lt;p&gt;本软件遵循 &lt;b&gt;MIT License&lt;/b&gt; 开源发布。&lt;/p&gt;&lt;p&gt;详情请见程序目录下的 LICENSE 文件。&lt;/p&gt;</source>
-        <translation>&lt;h2&gt;%1 %2&lt;/h2&gt;&lt;p&gt;A cross-platform remote desktop application built on Qt %3.&lt;/p&gt;&lt;p&gt;Supports remote connection and control between Windows, macOS, and Linux systems.&lt;/p&gt;&lt;hr&gt;&lt;p&gt;This software is released under the &lt;b&gt;MIT License&lt;/b&gt;.&lt;/p&gt;&lt;p&gt;See the LICENSE file in the program directory for details.&lt;/p&gt;</translation>
+        <source>&lt;h2&gt;%1&lt;/h2&gt;&lt;p&gt;发布版本 %2 · 内部版本 %3&lt;/p&gt;&lt;p&gt;基于 Qt %4 构建的跨平台远程桌面应用程序。&lt;/p&gt;&lt;p&gt;支持 Windows、macOS 和 Linux 系统之间的远程连接与控制。&lt;/p&gt;&lt;hr&gt;&lt;p&gt;本软件遵循 &lt;b&gt;MIT License&lt;/b&gt; 开源发布。&lt;/p&gt;&lt;p&gt;详情请见程序目录下的 LICENSE 文件。&lt;/p&gt;</source>
+        <translation>&lt;h2&gt;%1&lt;/h2&gt;&lt;p&gt;Release %2 · Internal version %3&lt;/p&gt;&lt;p&gt;A cross-platform remote desktop application built on Qt %4.&lt;/p&gt;&lt;p&gt;Supports remote connection and control between Windows, macOS, and Linux systems.&lt;/p&gt;&lt;hr&gt;&lt;p&gt;This software is released under the &lt;b&gt;MIT License&lt;/b&gt;.&lt;/p&gt;&lt;p&gt;See the LICENSE file in the program directory for details.&lt;/p&gt;</translation>
     </message>
     <message>
         <source>关于</source>
@@ -658,6 +658,18 @@ Remote app %1, RDCP %2</translation>
 </context>
 <context>
     <name>RemoteDesktopSession</name>
+    <message>
+        <source>同一 Windows 用户正在使用 RDP。断开 RDP 后将自动尝试恢复原桌面。</source>
+        <translation>This Windows account is using RDP. UltraDesktop will try to restore the desktop when RDP disconnects.</translation>
+    </message>
+    <message>
+        <source>RDP 已断开，正在等待 Windows 验证以恢复原桌面。恢复后，被控机的显示器可能会显示桌面。</source>
+        <translation>RDP has disconnected. Waiting for Windows authentication to restore the desktop. The desktop may become visible on the remote computer&apos;s monitor.</translation>
+    </message>
+    <message>
+        <source>无法恢复原 RDP 会话。请检查 Windows 登录状态后重新连接。</source>
+        <translation>Could not restore the original RDP session. Check the Windows sign-in status and reconnect.</translation>
+    </message>
     <message>
         <source>其他用户正在使用此电脑，无法接管桌面。</source>
         <translation>Another user is using this computer. Their desktop is unavailable.</translation>
@@ -1250,8 +1262,12 @@ Remote app %1, RDCP %2</translation>
         <translation>Cannot read or verify the service file</translation>
     </message>
     <message>
-        <source>当前应用版本：%1</source>
-        <translation>Current application version: %1</translation>
+        <source>应用发布版本：%1</source>
+        <translation>Application release version: %1</translation>
+    </message>
+    <message>
+        <source>应用内部版本：%1</source>
+        <translation>Internal application version: %1</translation>
     </message>
     <message>
         <source>未安装</source>
@@ -1274,8 +1290,8 @@ Remote app %1, RDCP %2</translation>
         <translation>Installed service file version: %1</translation>
     </message>
     <message>
-        <source>运行中的服务版本：%1</source>
-        <translation>Running service version: %1</translation>
+        <source>运行中的服务技术版本：%1</source>
+        <translation>Running service version (technical): %1</translation>
     </message>
     <message>
         <source>服务未提供可核验的版本信息</source>
@@ -1407,6 +1423,22 @@ Remote app %1, RDCP %2</translation>
 </context>
 <context>
     <name>WindowsLogin</name>
+    <message>
+        <source>%1 秒后恢复 RDP 原桌面</source>
+        <translation>Restoring your RDP desktop in %1 seconds</translation>
+    </message>
+    <message>
+        <source>恢复后，被控电脑的实体屏幕可能显示该桌面。</source>
+        <translation>The restored desktop may be visible on the remote computer&apos;s monitor.</translation>
+    </message>
+    <message>
+        <source>恢复 RDP 原桌面</source>
+        <translation>Restore original RDP desktop</translation>
+    </message>
+    <message>
+        <source>手动恢复 RDP 原桌面</source>
+        <translation>Restore original RDP desktop manually</translation>
+    </message>
     <message>
         <source>登录远程 Windows</source>
         <translation>Sign in to remote Windows</translation>

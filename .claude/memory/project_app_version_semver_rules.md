@@ -1,11 +1,11 @@
 ---
 name: 应用与 RDCP 版本管理
-description: 应用按发布批次递增，升级 Major 前必须单独取得用户手动确认。RDCP 版本、Windows 本地 IPC 和更新校验独立管理。
+description: 发布版本由用户指定，内部技术版本按批次评估，编译序号取 Git 提交计数。Major 升级需单独确认。
 metadata:
   node_type: memory
   type: project
   originSessionId: ae67bb09-0bd1-4511-b115-c10f077d6e44
-  modified: 2026-12-16
+  modified: 2026-12-18
 ---
 
 # 应用版本与通信协议版本
@@ -14,7 +14,11 @@ metadata:
 
 ## 应用版本
 
-根目录 `CMakeLists.txt` 的 `project(CrossRemoteDesktop VERSION x.y.z ...)` 是唯一来源。构建时通过 `PROJECT_VERSION` 和 `APP_VERSION_STR` 传入应用与服务。界面、日志和握手读取同一个应用版本。
+根目录 [Version.cmake](../../Version.cmake) 是两种版本的唯一配置来源。`ULTRADESKTOP_RELEASE_VERSION` 为发布版本（本批 `1.0.0`），仅按用户明确指定修改。`ULTRADESKTOP_INTERNAL_VERSION` 为内部技术版本（本批 `5.0.0`），由 `project(VERSION ...)`、`PROJECT_VERSION` 和 `APP_VERSION_STR` 传入应用与服务。Qt 应用版本保留三段技术版本，供握手和服务健康检查使用。
+
+构建时通过 `git rev-list --count HEAD` 计算编译序号，生成构建目录下的 `generated/BuildVersion.h`。相同提交使用同一序号，切换 HEAD 后增量构建自动重新计算。缺少完整历史或序号超出版本字段范围时明确报错。关于窗口、命令行和日志分别展示发布版本和含编译序号的完整内部版本。Windows 可执行文件的 `ProductVersion` 使用发布版本，`FileVersion` 使用四段内部版本。登录组件 DLL 独立维护，无需随序号变更。
+
+AI 按以下规则自动评估内部技术版本的变更，执行前仍遵守仓库确认要求。纯文档、纯测试或只调整发布版本都不触发技术版本递增。
 
 | 分段 | 适用范围 | 递增方式 |
 |------|----------|----------|
@@ -33,4 +37,4 @@ metadata:
 
 ## Windows 本地服务
 
-`windows/unattended/LocalProtocol.h` 中的 `Unattended::ProtocolVersion` 只管理本机 IPC。安装和更新另行核对本机构建版本、组件摘要及服务健康状态。不要用 RDCP 的远程互通规则放宽本机更新校验。
+`windows/unattended/LocalProtocol.h` 中的 `Unattended::ProtocolVersion` 只管理本机 IPC。安装和更新读取服务文件版本的前三段来判断技术版本升降，兼容旧三段文件版本。组件摘要、登录组件兼容性、前端授权及服务健康状态继续单独核验。

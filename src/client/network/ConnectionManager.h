@@ -52,6 +52,10 @@ public:
     [[nodiscard]] bool nativeSignIn() const {
         return m_authenticated && m_manualConnection && m_unattended && !m_self && (m_negotiated & Rdcp::NativeSignIn);
     }
+    [[nodiscard]] bool rdpRecovery() const {
+        return !m_viewOnly && nativeSignIn() && (m_negotiated & Rdcp::RdpRecovery);
+    }
+    [[nodiscard]] bool acceptsDesktopState(const QByteArray& payload) const;
     [[nodiscard]] bool isUnattended() const { return m_unattended; }
 #ifdef Q_OS_WIN
     [[nodiscard]] QByteArray deviceDigest() const;

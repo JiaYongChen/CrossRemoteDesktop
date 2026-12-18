@@ -193,6 +193,29 @@ function Set-UpdateStage([string]$Name, [string]$Component = '') {
     Write-UpdateEvent stage
 }
 
+# ProductVersion is for display. Only the first three FileVersion fields are
+# negotiated with the frontend and the health probe. The revision identifies a build.
+function Get-ServiceTechnicalVersion($Info, [string]$Expected = '') {
+    $technical = '{0}.{1}.{2}' -f $Info.FileMajorPart, $Info.FileMinorPart, $Info.FileBuildPart
+    $revision = $Info.FilePrivatePart
+    # Older packages omitted the zero revision in StringFileInfo.
+    $legacy = $revision -eq 0 -and $Info.FileVersion -ceq $technical
+    if ($technical -notmatch '\A[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\z' -or
+        (!$legacy -and $Info.FileVersion -cne "$technical.$revision") -or
+        ($Expected -and $technical -cne $Expected)) {
+        throw 'Invalid service package version.'
+    }
+    return $technical
+}
+
+function Assert-ServiceUpgrade($Installed, [string]$Candidate) {
+    # Pre-version-resource installations have no version fields at all.
+    if (!$Installed.FileVersion -and !$Installed.ProductVersion -and !$Installed.FileMajorPart -and
+        !$Installed.FileMinorPart -and !$Installed.FileBuildPart -and !$Installed.FilePrivatePart) { return }
+    $current = Get-ServiceTechnicalVersion $Installed
+    if ([version]$current -gt [version]$Candidate) { throw 'Attempted service downgrade.' }
+}
+
 function Get-PackageFiles([string]$Build) {
     $suffix = if ($Build -eq 'Debug') { 'd' } else { '' }
     return @(
@@ -807,10 +830,8 @@ try {
 
     if ($Action -eq 'Update' -or $Action -eq 'Install') {
         Set-UpdateStage version $files[0]
-        $candidate = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $Source $files[0])).ProductVersion
-        if ($candidate -notmatch '^\d{1,3}\.\d{1,3}\.\d{1,3}$' -or
-            ($ExpectedVersion -and $candidate -ne $ExpectedVersion)) { throw 'Invalid service package version.' }
-        $ExpectedVersion = $candidate
+        $packageInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $Source $files[0]))
+        $ExpectedVersion = Get-ServiceTechnicalVersion $packageInfo $ExpectedVersion
     }
 
     if ($Action -eq 'Update') {
@@ -833,8 +854,8 @@ try {
         $restoreStartup = $null
         try {
             Set-UpdateStage version $files[0]
-            $current = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $destination $files[0])).ProductVersion
-            if ($current -and [version]$current -gt [version]$candidate) { throw 'Attempted service downgrade.' }
+            $installedInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $destination $files[0]))
+            Assert-ServiceUpgrade $installedInfo $ExpectedVersion
             # Do not change service startup policy until the package has been verified.
             Set-UpdateStage package
             $null = Get-VerifiedDigests $Source

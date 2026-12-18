@@ -12,6 +12,7 @@
 #include <windows.h>
 #endif
 
+#include "BuildVersion.h"
 #include "common/config/LocalAccessCode.h"
 #ifdef Q_OS_WIN
 #include "TerminalServiceStatus.h"
@@ -172,7 +173,10 @@ int run(int argc, char* argv[], const QString& configPath, const QString& codePa
         if (help.endsWith('\n')) help.chop(1);
         return writeLine(help) ? 0 : 7;
     }
-    if (versionOption(arg)) return writeLine(app.applicationName() + ' ' + app.applicationVersion()) ? 0 : 7;
+    if (versionOption(arg)) {
+        const auto version = QStringLiteral(" " UD_RELEASE_VERSION_STR " (internal " UD_FULL_VERSION_STR ")");
+        return writeLine(app.applicationName() + version) ? 0 : 7;
+    }
 #ifdef Q_OS_WIN
     if (arg == ServiceStatus) {
         QString output;

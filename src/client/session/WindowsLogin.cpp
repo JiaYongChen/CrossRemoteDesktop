@@ -122,6 +122,8 @@ protected:
 // 一次主动连接可有多次锁屏，只有首次连接的第一个挑战可读取已记住的凭据。
 // 弹窗、自动登录倒计时和回执始终绑定当前挑战，不在嵌套事件循环中等待。
 struct WindowsLogin::Attempt {
+    enum class SavedUse { None, FirstChallenge, RdpOnly };
+
     ConnectionManager* connection{};
     QPointer<QWidget> window;
     QString host;
@@ -135,7 +137,8 @@ struct WindowsLogin::Attempt {
     LoginReceipt receipt;
     DesktopState state = DesktopState::Waiting;
     bool accepting = false;
-    bool mayUseSaved = false;
+    SavedUse savedUse = SavedUse::None;
+    bool recovering = false;
     bool retry = false;
     bool fromStore = false;
     bool save = true;
@@ -154,7 +157,8 @@ struct WindowsLogin::Attempt {
 
     void discard() {
         accepting = false;
-        mayUseSaved = false;
+        savedUse = SavedUse::None;
+        recovering = false;
         pending = {};
         lastUser.clear();
         target.clear();
@@ -171,8 +175,9 @@ struct WindowsLogin::Attempt {
         }
     }
 
-    void startRound() {
+    void startRound(bool restoreRdp = false) {
         clearNotice();
+        recovering = restoreRdp;
         retry = false;
         save = true;
         lastUser.clear();
@@ -202,7 +207,7 @@ WindowsLogin::WindowsLogin(ConnectionManager* connection, QWidget* window, const
         attempt.server.clear();
         attempt.previous.clear();
         attempt.state = DesktopState::Waiting;
-        attempt.mayUseSaved = true;
+        attempt.savedUse = Attempt::SavedUse::FirstChallenge;
         attempt.startRound();
     });
     connect(connection, &ConnectionManager::disconnected, this, reset);
@@ -217,20 +222,42 @@ WindowsLogin::WindowsLogin(ConnectionManager* connection, QWidget* window, const
         switch (attempt.state) {
         case DesktopState::Waiting:
             // 新版服务在下一次锁屏或注销时先发 Waiting，再发新挑战。
+            if (attempt.recovering) attempt.discard();
             if (connection->nativeSignIn() && !attempt.accepting && previous != DesktopState::Waiting)
                 attempt.startRound();
             break;
+        case DesktopState::RdpActive:
+        case DesktopState::SessionUnavailable: {
+            // 断开 RDP 时控制台可能短暂不可用。只保留首次恢复的资格，
+            // 已签发挑战、取消、解锁或切换账户之后均不得再次自动提交。
+            const bool first = connection->rdpRecovery() && attempt.challenge.isEmpty()
+                && attempt.savedUse != Attempt::SavedUse::None;
+            attempt.discard();
+            if (first) attempt.savedUse = Attempt::SavedUse::RdpOnly;
+            break;
+        }
+        case DesktopState::RdpRecovering:
+            if (!connection->rdpRecovery()) {
+                attempt.discard();
+            } else if (!attempt.recovering && previous != DesktopState::RdpRecovering) {
+                // 恢复直接跟随新挑战。切换前的普通登录挑战不能用于恢复。
+                if (!attempt.challenge.isEmpty() || attempt.retry) attempt.discard();
+                attempt.startRound(true);
+            }
+            updateHint();
+            break;
+        case DesktopState::RdpFailed:
         case DesktopState::Manual:
         case DesktopState::Ready:
         case DesktopState::OtherUser:
-        case DesktopState::SessionUnavailable:
         case DesktopState::CaptureStarting:
         case DesktopState::CaptureUnavailable:
             attempt.discard();
             break;
         case DesktopState::NativeSignIn:
         case DesktopState::NativeUnavailable:
-            updateHint();
+            if (attempt.recovering) attempt.discard();
+            else updateHint();
             break;
         default: break;
         }
@@ -286,9 +313,12 @@ void WindowsLogin::updateHint() {
     auto& a = *m_attempt;
     // 会话状态层可能本轮稍后才被置顶，等其更新完成再抬升提示。
     if (a.notice) QTimer::singleShot(0, a.notice.data(), &LoginNotice::reposition);
-    if (a.hint)
-        a.hint->setText(a.state == DesktopState::NativeSignIn
-            ? tr("原生画面只读，取消后保持连接。") : tr("取消后保持连接。"));
+    if (a.hint) {
+        const auto hint = a.state == DesktopState::NativeSignIn
+            ? tr("原生画面只读，取消后保持连接。") : tr("取消后保持连接。");
+        a.hint->setText(a.recovering
+            ? tr("恢复后，被控电脑的实体屏幕可能显示该桌面。") + '\n' + hint : hint);
+    }
 }
 
 void WindowsLogin::showNotice() {
@@ -297,7 +327,10 @@ void WindowsLogin::showNotice() {
     auto* row = new QHBoxLayout(notice);
     row->setContentsMargins(12, 6, 6, 6);
     row->setSpacing(12);
-    auto* text = new QLabel(tr("%1 秒后自动登录 Windows").arg(3), notice);
+    const auto countdown = m_attempt->recovering
+        ? tr("%1 秒后恢复 RDP 原桌面") + '\n' + tr("恢复后，被控电脑的实体屏幕可能显示该桌面。")
+        : tr("%1 秒后自动登录 Windows");
+    auto* text = new QLabel(countdown.arg(3), notice);
     auto* stop = new QPushButton(tr("取消"), notice);
     stop->setFocusPolicy(Qt::NoFocus);
     row->addWidget(text);
@@ -307,10 +340,10 @@ void WindowsLogin::showNotice() {
     });
     auto* timer = new QTimer(notice);
     timer->setTimerType(Qt::PreciseTimer);
-    connect(timer, &QTimer::timeout, this, [this, notice, text, remaining = 3]() mutable {
+    connect(timer, &QTimer::timeout, this, [this, notice, text, countdown, remaining = 3]() mutable {
         if (m_attempt->notice != notice) return;
         if (--remaining > 0) {
-            text->setText(tr("%1 秒后自动登录 Windows").arg(remaining));
+            text->setText(countdown.arg(remaining));
             return;
         }
         m_attempt->clearNotice();
@@ -331,14 +364,15 @@ void WindowsLogin::offerManualLogin(bool interrupted) {
     auto* row = new QHBoxLayout(notice);
     row->setContentsMargins(6, 6, 6, 6);
     if (interrupted) row->addWidget(new QLabel(tr("Windows 登录未完成。"), notice));
-    auto* manual = new QPushButton(tr("手动登录 Windows"), notice);
+    auto* manual = new QPushButton(a.state == DesktopState::RdpRecovering
+        ? tr("手动恢复 RDP 原桌面") : tr("手动登录 Windows"), notice);
     manual->setObjectName(QStringLiteral("resumeWindowsLogin"));
     manual->setFocusPolicy(Qt::NoFocus);
     row->addWidget(manual);
     connect(manual, &QPushButton::clicked, this, [this, notice] {
         auto& attempt = *m_attempt;
         if (attempt.notice != notice || !attempt.connection->nativeSignIn()) return;
-        attempt.startRound();
+        attempt.startRound(attempt.state == DesktopState::RdpRecovering);
         if (!verifyPeer()) return;
         BaseMessage request;
         request.data = attempt.previous;
@@ -355,8 +389,10 @@ void WindowsLogin::showPrompt() {
     if (!verifyPeer()) return;
     auto& a = *m_attempt;
     a.target = credentialName(a.host, a.port, a.server);
-    a.fromStore = a.mayUseSaved && !a.retry && readSaved(a.target, a.pending);
-    a.mayUseSaved = false;
+    const bool mayUseSaved = a.savedUse == Attempt::SavedUse::FirstChallenge
+        || (a.savedUse == Attempt::SavedUse::RdpOnly && a.recovering);
+    a.savedUse = Attempt::SavedUse::None;
+    a.fromStore = mayUseSaved && !a.retry && readSaved(a.target, a.pending);
     if (a.fromStore) {
         showNotice();
         return;
@@ -365,7 +401,8 @@ void WindowsLogin::showPrompt() {
     auto* dialog = new QDialog(a.window);
     a.prompt = dialog;
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->setWindowTitle(tr("登录远程 Windows") + QStringLiteral(" - ") + a.endpoint);
+    const auto title = a.recovering ? tr("恢复 RDP 原桌面") : tr("登录远程 Windows");
+    dialog->setWindowTitle(title + QStringLiteral(" - ") + a.endpoint);
     auto* form = new QFormLayout(dialog);
     if (a.retry) form->addRow(new QLabel(tr("用户名或密码错误，请重试。")));
     auto* user = new QLineEdit(a.lastUser);

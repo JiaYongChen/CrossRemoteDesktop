@@ -55,6 +55,9 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${_TEST_OUTPUT_DIR}")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${_TEST_OUTPUT_DIR}")
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${_TEST_OUTPUT_DIR}")
 enable_testing()
+add_test(NAME BuildVersionTest COMMAND "${CMAKE_COMMAND}"
+    "-Dgit=${GIT_EXECUTABLE}" -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_build_version.cmake")
+set_tests_properties(BuildVersionTest PROPERTIES TIMEOUT 60 LABELS "unit;app;version")
 
 # ── Windows 运行时 PATH 配置 ──
 if(WIN32 AND QT6_ROOT_DIR)
@@ -419,6 +422,9 @@ if(WIN32)
         UD_SERVICE_PATH="$<TARGET_FILE:UltraDesktopService>"
         UD_PROVIDER_PATH="$<TARGET_FILE:UltraDesktopCredentialProvider>")
     target_link_libraries(test_unattended PRIVATE ole32 uuid credui netapi32 wtsapi32 shell32 version)
+    foreach(target IN ITEMS access_code_cli_fixture test_access_code_cli test_service_update_diagnostics test_unattended)
+        ud_use_build_version(${target})
+    endforeach()
 endif()
 
 add_rd_test(TARGET test_authhandler  NAME AuthHandlerTest

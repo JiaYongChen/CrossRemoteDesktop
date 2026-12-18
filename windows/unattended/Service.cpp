@@ -1,7 +1,11 @@
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstring>
 #include <functional>
+#include <mutex>
+#include <optional>
+#include <utility>
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
@@ -22,8 +26,9 @@
 #include "AgentChannel.h"
 #include "ConsoleRecord.h"
 #include "ControlPipe.h"
-#include "Peer.h"
 #include "LoginEnvelope.h"
+#include "Peer.h"
+#include "RdpRecovery.h"
 #include "ServiceHealth.h"
 #include "SignInFrame.h"
 #include "UpdatePolicy.h"
@@ -34,6 +39,16 @@ std::atomic<bool> stopping{};
 std::atomic<bool> changed{};
 std::atomic<DWORD> confirmedSession{MAXDWORD};
 SERVICE_STATUS_HANDLE statusHandle{};
+
+// SCM 回调只排队，WTS 查询由服务线程执行。不能合并为一个 changed 位，
+// 否则在没有 UltraDesktop 连接时会丢失 RDP 断开前的会话身份。
+struct SessionEvents {
+    std::array<std::pair<DWORD, DWORD>, 32> entries{};
+    size_t count{};
+    bool overflow{};
+};
+std::mutex eventMutex;
+SessionEvents events;
 
 void reportStatus(DWORD state, DWORD code = NO_ERROR) {
     SERVICE_STATUS status{};
@@ -51,8 +66,11 @@ DWORD WINAPI control(DWORD command, DWORD event, void* data, void*) {
         stopping = true;
         reportStatus(SERVICE_STOP_PENDING);
     } else if (command == SERVICE_CONTROL_SESSIONCHANGE) {
-        if (data && (event == WTS_SESSION_LOGON || event == WTS_SESSION_UNLOCK))
-            confirmedSession = static_cast<WTSSESSION_NOTIFICATION*>(data)->dwSessionId;
+        const auto session = data ? static_cast<WTSSESSION_NOTIFICATION*>(data)->dwSessionId : MAXDWORD;
+        std::lock_guard lock(eventMutex);
+        if (event == WTS_SESSION_LOGON || event == WTS_SESSION_UNLOCK) confirmedSession = session;
+        if (!data || events.count == events.entries.size()) events.overflow = true;
+        else events.entries[events.count++] = {event, session};
         changed = true;
     } else if (command != SERVICE_CONTROL_INTERROGATE) return ERROR_CALL_NOT_IMPLEMENTED;
     return NO_ERROR;
@@ -76,6 +94,14 @@ class Service final : public QObject {
     QElapsedTimer firstFrame;
     AccessSettings config;
     LegacyDesktopGrant legacyGrant;
+    Rdp::Tracker tracker;
+    struct Recovery {
+        Peer* peer;
+        Rdp::Candidate source;
+        QByteArray cancelled;
+    };
+    std::optional<Recovery> recovery;
+    DWORD attachedSession = MAXDWORD;
     Peer* owner{};
     Peer* preview{};
     QElapsedTimer previewAge;
@@ -113,6 +139,35 @@ class Service final : public QObject {
     bool permitted(const Target& current) const {
         return !current.sid.empty() && current.state == Console::Unlocked
             && desktopGrantFor(current.sid) == bytes(config.desktopGrant);
+    }
+    void observeSessions() {
+        SessionEvents batch;
+        {
+            std::lock_guard lock(eventMutex);
+            batch = std::exchange(events, SessionEvents{});
+        }
+        if (batch.overflow) {
+            tracker = {};
+            attachedSession = MAXDWORD;
+            if (recovery) failRecovery();
+            return;
+        }
+        for (size_t i = 0; i < batch.count; ++i) {
+            const auto [event, session] = batch.entries[i];
+            tracker.observe(event, session);
+            if (recovery && recovery->source.invalidatedBy(event, session)) failRecovery();
+            if (event == WTS_CONSOLE_CONNECT) attachedSession = session;
+            if ((event == WTS_CONSOLE_DISCONNECT || event == WTS_SESSION_LOGOFF)
+                && attachedSession == session) attachedSession = MAXDWORD;
+        }
+    }
+    // 只有本轮 Windows 登录可以使用空控制台。管理、预览、采集和输入仍只认 consoleTarget()。
+    Target loginTarget() {
+        if (!recovery) return consoleTarget();
+        const auto& source = recovery->source;
+        if (!recovery->peer->mayRecover() || !source.authorized(config, legacyGrant.pending) || source.active
+            || tracker.query() != source || changed || stopping) return {};
+        return source.console;
     }
     bool previewAllowed(const Target& current) const {
         return preview && preview->nativeSignIn() && preview->state() == QAbstractSocket::ConnectedState
@@ -176,9 +231,10 @@ class Service final : public QObject {
         if (preview->presentSignIn(packet)) previewAge.start();
     }
     void requestLogin(Peer* peer, const Target& current, bool retry = false) {
-        if (!peer || !peer->access.maySignIn() || peer->state() != QAbstractSocket::ConnectedState
+        if (!peer || peer->recoveryFailed || !peer->access.maySignIn() || peer->state() != QAbstractSocket::ConnectedState
             || owner || changed || stopping
             || (current.state != Console::Locked && current.state != Console::SignedOut)) return;
+        if (recovery && (recovery->peer != peer || current != loginTarget())) return;
         if (current.state == Console::Locked && !legacyGrant.pending
             && !signInTarget(current, !current.sid.empty() && desktopGrantFor(current.sid) == bytes(config.desktopGrant))) return;
         if (retry && (retried || current != requested)) return;
@@ -188,7 +244,10 @@ class Service final : public QObject {
         }
         challenge = envelope.issue();
         if (challenge.isEmpty()) { failed = true; return; }
-        if (!retry) {
+        if (recovery) {
+            recovery->cancelled.clear();
+            peer->report(DesktopState::RdpRecovering);
+        } else if (!retry) {
             if (preview && preview != peer) preview->report(DesktopState::Manual);
             clearPreview();
             if (peer->nativeSignIn()) {
@@ -202,6 +261,14 @@ class Service final : public QObject {
         failed = false;
         timeout.start();
         peer->notify(MessageType::LOGIN_CHALLENGE, challenge);
+    }
+    void failRecovery() {
+        if (!recovery) return;
+        recovery->peer->recoveryFailed = true;
+        recovery.reset();
+        if (owner) finish();
+        lastQuery.invalidate();
+        qCWarning(lcServer) << "Could not confirm the original disconnected RDP session";
     }
     void finish(LoginOutcome outcome = LoginOutcome::Interrupted) {
         auto* recipient = std::exchange(owner, nullptr);
@@ -219,10 +286,15 @@ class Service final : public QObject {
         lastQuery.invalidate();
         if (recipient) recipient->notify(MessageType::LOGIN_RESULT, result);
         // 明确凭据错误仅提示一次，使用新密钥，等待用户手动重输。
-        if (outcome == LoginOutcome::Rejected && recipient) requestLogin(recipient, consoleTarget(), true);
+        if (outcome == LoginOutcome::Rejected && recipient) requestLogin(recipient, loginTarget(), true);
+        if (recovery && !owner && recovery->cancelled.isEmpty()) {
+            if (outcome == LoginOutcome::Success) recovery.reset();
+            else failRecovery();
+        }
     }
     void disconnectAll() {
         owner = nullptr;
+        recovery.reset();
         clearPreview();
         finish();
         failed = false;
@@ -422,17 +494,19 @@ class Service final : public QObject {
         if (changed || coordinator.phase() != Phase::Pending
             || (lastSubmit.isValid() && !lastSubmit.hasExpired(30000))) return;
         const auto now = Clock::now();
-        const auto current = consoleTarget();
-        if (!coordinator.available(current, now) || localSid(fields.user) != requestedSid) return;
+        const auto current = loginTarget();
+        if (!coordinator.available(current, now) || localSid(fields.user) != requestedSid
+            || (recovery && !recovery->source.accepts(requestedSid))) return;
         wcscpy_s(reply.sid, requestedSid.c_str());
         reply.nonce = nonce;
         if (request.command == Command::Query) {
             reply.error = ERROR_SUCCESS;
             return;
         }
-        if (request.command != Command::Redeem || changed || stopping
+        if (request.command != Command::Redeem || (recovery && loginTarget() != current) || changed || stopping
             || !coordinator.consume(request.nonce, current, now)) return;
         confirmedSession = MAXDWORD;
+        attachedSession = MAXDWORD;
         wcscpy_s(reply.account, fields.user);
         reply.secret = fields.secret;
         fields = {};
@@ -445,7 +519,7 @@ class Service final : public QObject {
         previewAge.invalidate();
         if (peer == preview) peer->report(requested.state == Console::Locked
             ? DesktopState::Unlocking : DesktopState::SigningIn);
-        const auto current = consoleTarget();
+        const auto current = loginTarget();
         nonce = QRandomGenerator::system()->generate64();
         if (changed || stopping || current != requested || timeout.hasExpired(90000)
             || !envelope.openOnce(data, fields)
@@ -455,7 +529,7 @@ class Service final : public QObject {
         }
         DWORD error{};
         requestedSid = localSid(fields.user, &error);
-        if (!coordinator.selectAccount(requestedSid)) {
+        if ((recovery && !recovery->source.accepts(requestedSid)) || !coordinator.selectAccount(requestedSid)) {
             if (error == ERROR_ACCOUNT_LOCKED_OUT) finish(LoginOutcome::Locked);
             else if (error == ERROR_ACCOUNT_DISABLED) finish(LoginOutcome::Disabled);
             else if (error == ERROR_NO_SUCH_USER || error == ERROR_SUCCESS) finish(LoginOutcome::Rejected);
@@ -478,18 +552,28 @@ class Service final : public QObject {
         peer->onAuthorized = [this, peer] {
             peer->report(DesktopState::Waiting);
             lastQuery.invalidate();
-            requestLogin(peer, consoleTarget());
+            if (!recovery) requestLogin(peer, consoleTarget());
         };
         peer->onEnvelope = [this, peer](const QByteArray& data) { receive(peer, data); };
         peer->onCancel = [this, peer](const QByteArray& token) {
             // 取消仅绑定本连接尚未提交的挑战。登录画面的只读授权仍有效。
             if (owner != peer || nonce || !peer->nativeSignIn() || token.size() != 32 || token != challenge)
                 return;
+            if (recovery) {
+                recovery->cancelled = token;
+                timeout.restart();
+            }
             finish();
             failed = false;
         };
         peer->onRequest = [this, peer](const QByteArray& token) {
             // 只有仍持有该登录会话的连接可请求一次全新挑战，绝不重用旧密钥。
+            if (recovery) {
+                if (owner || peer != recovery->peer || token.size() != 32 || token != recovery->cancelled) return;
+                if (!timeout.hasExpired(90000)) requestLogin(peer, recovery->source.console);
+                if (!owner) failRecovery();
+                return;
+            }
             if (owner || nonce || peer != preview || !peer->nativeSignIn()
                 || token.size() != 32 || token != withdrawn || target != requested
                 || consoleTarget() != target) return;
@@ -507,6 +591,7 @@ class Service final : public QObject {
         };
         connect(peer, &QSslSocket::disconnected, this, [this, peer] {
             peer->unsubscribe();
+            if (recovery && recovery->peer == peer) recovery.reset();
             if (peer == preview) clearPreview();
             if (peer == owner) { owner = nullptr; finish(); }
             peers.removeOne(peer);
@@ -520,6 +605,49 @@ class Service final : public QObject {
             peers.removeOne(peer);
             peer->deleteLater();
         }
+    }
+    void refreshRecovery(const Target& current) {
+        if (!recovery || changed || stopping) return;
+        // 取消后保留 90 秒手动入口，不能由有心跳的连接永久占用登录名额。
+        if (timeout.hasExpired(nonce ? 60000 : 90000)) {
+            failRecovery();
+            return;
+        }
+        if (coordinator.phase() != Phase::Submitted) {
+            // 原用户已在本地解锁原桌面。撤回挑战，不发登录成功回执或保存未使用的密码。
+            if (recovery->source.restored(current) && permitted(current)) {
+                recovery.reset();
+                if (owner) finish();
+                return;
+            }
+            // 包括取消后保留的手动入口，来源一旦变化就不再接受旧请求。
+            if (loginTarget() != recovery->source.console) failRecovery();
+            return;
+        }
+        // LogonUI 在空控制台上接收凭据，登录成功后 Windows 将原会话接回。
+        // 两个会话 ID 不同，不能走普通登录的授权更新路径。
+        const auto& source = recovery->source;
+        if (!source.authorized(config, legacyGrant.pending) || !owner || !owner->mayRecover()
+            || (current.isUnlockedConsole() && !source.restored(current))) {
+            failRecovery();
+        } else if (source.confirmed(current, reported, confirmedSession.load(), attachedSession)
+                   && !changed && !stopping) {
+            qCInfo(lcServer) << "Restored the original Windows desktop after RDP disconnect";
+            finish(LoginOutcome::Success);
+        }
+    }
+    bool offerRecovery(const Target& current) {
+        if (current.state != Console::Unavailable || owner || preview || recovery
+            || changed || stopping || legacyGrant.pending) return false;
+        auto it = std::find_if(peers.cbegin(), peers.cend(), [](const Peer* p) { return p->mayRecover(); });
+        if (it == peers.cend()) return false;
+        auto source = tracker.query();
+        if (!source || !source->authorized(config, legacyGrant.pending) || changed || stopping) return false;
+        if (source->active) return true;
+        recovery = Recovery{*it, *source, {}};
+        requestLogin(*it, source->console);
+        if (!owner) failRecovery();
+        return false;
     }
     void refresh(bool event) {
         lastQuery.start();
@@ -545,7 +673,9 @@ class Service final : public QObject {
             firstFrame.invalidate();
             target = current;
         }
-        if (owner) {
+        if (recovery) {
+            refreshRecovery(current);
+        } else if (owner) {
             if (timeout.hasExpired(nonce ? 60000 : 90000)
                 || (coordinator.phase() != Phase::Submitted && current != requested)) {
                 finish();
@@ -563,19 +693,23 @@ class Service final : public QObject {
             }
         }
         // 已连接后再次锁屏或注销，只展示手动登录。窗口取消不会在轮询时重复创建挑战。
-        if (enteredLogin && !owner && !preview) {
+        if (enteredLogin && !owner && !preview && !recovery) {
             for (auto* peer : peers) {
-                if (!peer->nativeSignIn()) continue;
+                if (!peer->nativeSignIn() || peer->recoveryFailed) continue;
                 requestLogin(peer, current);
                 break;
             }
         }
+        const bool activeRdp = offerRecovery(current);
         // 采集管道可以共享，但本机自连的权限不能传给外部连接。
         const auto viewers = peers;
         const auto remoteGrant = permitted(current);
         for (auto* peer : viewers) {
             if (!peer->access.mayView()) continue;
-            if (peer == preview && !nonce && (current.state == Console::Locked || current.state == Console::SignedOut)) {
+            if (peer->recoveryFailed) peer->report(DesktopState::RdpFailed);
+            else if (activeRdp && peer->mayRecover()) peer->report(DesktopState::RdpActive);
+            else if (recovery && peer == recovery->peer && !nonce) peer->report(DesktopState::RdpRecovering);
+            else if (peer == preview && !nonce && (current.state == Console::Locked || current.state == Console::SignedOut)) {
                 if (!previewAllowed(current) || !previewAge.isValid() || previewAge.hasExpired(2200))
                     peer->report(DesktopState::NativeUnavailable);
             } else if (owner) peer->report(requested.state == Console::Locked ? DesktopState::Unlocking : DesktopState::SigningIn);
@@ -603,6 +737,7 @@ class Service final : public QObject {
         auto snapshot = peers;
         for (auto* peer : snapshot) peer->tick();
         const bool event = changed.exchange(false);
+        if (event) observeSessions();
         if (event || !lastQuery.isValid() || lastQuery.hasExpired(250)) refresh(event);
         local.poll([this](HANDLE pipe, const Request& in, auto& out) { manage(pipe, in, out); });
         pollPreview();
@@ -650,6 +785,7 @@ class Service final : public QObject {
 public:
     bool start() {
         if (!local.start()) return false;
+        tracker.observe(0, 0);
         awaitingUpdate = UpdatePolicy::awaitingUpdate(QDir(QCoreApplication::applicationDirPath()));
         AccessSettings saved;
         const auto result = readSettings(saved, legacyGrant);

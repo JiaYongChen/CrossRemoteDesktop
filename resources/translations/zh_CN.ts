@@ -415,16 +415,16 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>本机应用 %1，RDCP %2</source>
+        <source>请输入被控端的 12 位识别码。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>本机技术版本 %1，RDCP %2</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
         <source>
-远程应用 %1，RDCP %2</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>请输入被控端的 12 位识别码。</source>
+远程技术版本 %1，RDCP %2</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
@@ -525,10 +525,6 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>&lt;h2&gt;%1 %2&lt;/h2&gt;&lt;p&gt;基于 Qt %3 构建的跨平台远程桌面应用程序。&lt;/p&gt;&lt;p&gt;支持 Windows、macOS 和 Linux 系统之间的远程连接与控制。&lt;/p&gt;&lt;hr&gt;&lt;p&gt;本软件遵循 &lt;b&gt;MIT License&lt;/b&gt; 开源发布。&lt;/p&gt;&lt;p&gt;详情请见程序目录下的 LICENSE 文件。&lt;/p&gt;</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>关于</source>
         <translation type="unfinished"></translation>
     </message>
@@ -614,6 +610,10 @@
     </message>
     <message>
         <source>登录组件将在下次重启电脑时替换，无需立即重启。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>&lt;h2&gt;%1&lt;/h2&gt;&lt;p&gt;发布版本 %2 · 内部版本 %3&lt;/p&gt;&lt;p&gt;基于 Qt %4 构建的跨平台远程桌面应用程序。&lt;/p&gt;&lt;p&gt;支持 Windows、macOS 和 Linux 系统之间的远程连接与控制。&lt;/p&gt;&lt;hr&gt;&lt;p&gt;本软件遵循 &lt;b&gt;MIT License&lt;/b&gt; 开源发布。&lt;/p&gt;&lt;p&gt;详情请见程序目录下的 LICENSE 文件。&lt;/p&gt;</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
@@ -723,6 +723,18 @@
     </message>
     <message>
         <source>12 位小写字母和数字，不含 0、1、l</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>同一 Windows 用户正在使用 RDP。断开 RDP 后将自动尝试恢复原桌面。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>RDP 已断开，正在等待 Windows 验证以恢复原桌面。恢复后，被控机的显示器可能会显示桌面。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法恢复原 RDP 会话。请检查 Windows 登录状态后重新连接。</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
@@ -1237,10 +1249,6 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>当前应用版本：%1</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>未安装</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1258,10 +1266,6 @@
     </message>
     <message>
         <source>已安装服务文件版本：%1</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>运行中的服务版本：%1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -1286,6 +1290,18 @@
     </message>
     <message>
         <source>只读查询本机 Windows 服务状态、版本和实际监听端口。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>应用发布版本：%1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>应用内部版本：%1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>运行中的服务技术版本：%1</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
@@ -1484,6 +1500,22 @@
     </message>
     <message>
         <source>手动登录 Windows</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>恢复后，被控电脑的实体屏幕可能显示该桌面。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>%1 秒后恢复 RDP 原桌面</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>手动恢复 RDP 原桌面</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>恢复 RDP 原桌面</source>
         <translation type="unfinished"></translation>
     </message>
 </context>

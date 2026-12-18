@@ -26,6 +26,7 @@
 #include <QtWidgets/QStyle>
 #include <QtWidgets/QVBoxLayout>
 
+#include "BuildVersion.h"
 #include "Console.h"
 
 namespace {
@@ -88,7 +89,8 @@ ServiceUpdateDiagnostics::ServiceUpdateDiagnostics(Operation operation, const QS
     }
     const char* action = operation == Operation::Install ? "install" : operation == Operation::Start ? "start"
                        : operation == Operation::Update ? "update" : "inspect";
-    append(QStringLiteral("begin %1 %2").arg(QString::fromLatin1(action), QCoreApplication::applicationVersion()));
+    append(QStringLiteral("begin %1 release=" UD_RELEASE_VERSION_STR " internal=" UD_FULL_VERSION_STR)
+               .arg(QString::fromLatin1(action)));
 }
 
 ServiceUpdateDiagnostics::~ServiceUpdateDiagnostics() = default;

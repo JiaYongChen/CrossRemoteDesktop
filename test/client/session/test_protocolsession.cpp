@@ -57,6 +57,13 @@ private slots:
         mock.injectMessage(MessageType::DESKTOP_STATE, bytes + 'x');
         mock.injectMessage(MessageType::DESKTOP_STATE, QByteArray::fromHex("ff01"));
         mock.injectMessage(MessageType::DESKTOP_STATE, QByteArray::fromHex("0102"));
+        // 只有认证状态的普通连接没有协商 Windows 服务的扩展状态。
+        for (auto state : {DesktopState::NativeSignIn, DesktopState::NativeUnavailable,
+                           DesktopState::RdpActive, DesktopState::RdpRecovering, DesktopState::RdpFailed}) {
+            auto extended = bytes;
+            extended[0] = static_cast<char>(state);
+            mock.injectMessage(MessageType::DESKTOP_STATE, extended);
+        }
         QCOMPARE(events, 0);
         mock.injectMessage(MessageType::DESKTOP_STATE, bytes);
         QCOMPARE(events, 1);

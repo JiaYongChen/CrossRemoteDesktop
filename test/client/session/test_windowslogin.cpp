@@ -9,6 +9,7 @@
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QDialog>
 #include <QtWidgets/QDialogButtonBox>
+#include <QtWidgets/QLabel>
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QWidget>
@@ -31,6 +32,7 @@ constexpr quint16 Port = 5921;
 
 struct Simulation {
     QString identity;
+    bool rdpRecovery = false;
     QByteArray peer = QByteArray(32, 'p');
     LoginFields saved;
     std::wstring target;
@@ -84,7 +86,8 @@ void ConnectionManager::connectToHost(const QString&, int) {
     m_manualConnection = true;
     m_unattended = true;
     m_authenticated = true;
-    m_negotiated = Rdcp::NativeSignIn;
+    m_negotiated = Rdcp::DesktopState | Rdcp::WindowsLogin | Rdcp::NativeSignIn;
+    if (sim.rdpRecovery) m_negotiated |= Rdcp::RdpRecovery;
     emit connecting();
 }
 void ConnectionManager::disconnectFromHost() {
@@ -120,7 +123,8 @@ struct Session {
     LoginEnvelope server;
     QByteArray token;
 
-    Session() {
+    explicit Session(bool rdpRecovery = false) {
+        sim.rdpRecovery = rdpRecovery;
         window.resize(1024, 768);
         window.show();
         connection.connectToHost(Host, Port);
@@ -128,12 +132,20 @@ struct Session {
     void state(DesktopState value) {
         emit connection.messageReceived(MessageType::DESKTOP_STATE, QByteArray(1, static_cast<char>(value)) + '\0');
     }
-    void challenge() {
-        state(DesktopState::Waiting);
+    void issueChallenge() {
         token = server.issue();
         QCOMPARE(token.size(), 32);
         emit connection.loginMessage(MessageType::LOGIN_CHALLENGE, token);
+    }
+    void challenge() {
+        state(DesktopState::Waiting);
+        issueChallenge();
         state(DesktopState::NativeSignIn);
+        QCoreApplication::processEvents();
+    }
+    void recover() {
+        state(DesktopState::RdpRecovering);
+        issueChallenge();
         QCoreApplication::processEvents();
     }
     void result(LoginOutcome value) {
@@ -322,6 +334,121 @@ private slots:
         QCOMPARE(sim.cancelled, s.token);
         QCOMPARE(sim.disconnects + sim.reads + sim.envelopes, 0);
     }
+    void disconnectedRdpUsesSavedLoginOnce() {
+        seed();
+        Session s(true);
+        s.recover();
+        auto* notice = s.notice();
+        QVERIFY(notice && !s.dialog());
+        auto* text = notice->findChild<QLabel*>();
+        QVERIFY(text && text->text().contains(QStringLiteral("3 秒后恢复 RDP 原桌面")));
+        QVERIFY(text->text().contains(QStringLiteral("实体屏幕")));
+        QCOMPARE(sim.envelopes, 0);
+        emit s.connection.loginMessage(MessageType::LOGIN_CHALLENGE, s.token);
+        QTRY_COMPARE_WITH_TIMEOUT(sim.envelopes, 1, 5000);
+        LoginFields received;
+        QVERIFY(s.server.openOnce(sim.envelope, received));
+        QVERIFY(wcscmp(received.user, sim.saved.user) == 0);
+        QVERIFY(wcscmp(received.secret.password, sim.saved.secret.password) == 0);
+        s.state(DesktopState::SigningIn);
+        s.result(LoginOutcome::Success);
+        s.state(DesktopState::Ready);
+        s.state(DesktopState::RdpActive);
+        s.recover();
+        QVERIFY(s.dialog() && !s.notice());
+        QCOMPARE(sim.reads, 1);
+        QCOMPARE(sim.envelopes, 1);
+        QCOMPARE(sim.disconnects + sim.writes + sim.removals, 0);
+    }
+    void rdpDisconnectAfterConnectingAndCancel() {
+        seed();
+        Session s(true);
+        s.state(DesktopState::SessionUnavailable);
+        s.state(DesktopState::RdpActive);
+        s.state(DesktopState::SessionUnavailable);
+        QCOMPARE(sim.reads + sim.envelopes, 0);
+        s.recover();
+        QVERIFY(s.notice() && !s.dialog());
+        s.notice()->findChild<QPushButton*>()->click();
+        QCOMPARE(sim.cancelled, s.token);
+        s.state(DesktopState::RdpRecovering);
+        auto* manual = s.window.findChild<QPushButton*>(QStringLiteral("resumeWindowsLogin"));
+        QVERIFY(manual && manual->isVisible() && manual->text().contains(QStringLiteral("RDP")));
+        QVERIFY(sim.requested.isEmpty());
+        manual->click();
+        QCOMPARE(sim.requested, s.token);
+        emit s.connection.loginMessage(MessageType::LOGIN_CHALLENGE, s.token);
+        QCoreApplication::processEvents();
+        QVERIFY(!s.dialog() && !s.notice());
+        // 取消后服务仍处于 RdpRecovering，不会再次发送 Waiting 或预览。
+        s.issueChallenge();
+        QCoreApplication::processEvents();
+        auto* dialog = s.dialog();
+        QVERIFY(dialog && dialog->windowTitle().contains(QStringLiteral("恢复 RDP 原桌面")));
+        bool warning = false;
+        for (auto* label : dialog->findChildren<QLabel*>())
+            if (label->text().contains(QStringLiteral("实体屏幕"))) warning = true;
+        QVERIFY(warning);
+        QCOMPARE(sim.reads, 1);
+        QCOMPARE(sim.envelopes, 0);
+        s.enter({}, true);
+        s.state(DesktopState::SigningIn);
+        s.result(LoginOutcome::Rejected);
+        s.recover();
+        QVERIFY(s.dialog() && !s.notice());
+        QVERIFY(s.dialog()->windowTitle().contains(QStringLiteral("RDP")));
+        s.enter(QStringLiteral("new-user"), true);
+        s.state(DesktopState::SigningIn);
+        s.result(LoginOutcome::Success);
+        QCOMPARE(sim.envelopes, 2);
+        QCOMPARE(sim.reads, 1);
+        QCOMPARE(sim.writes, 1);
+        QCOMPARE(sim.disconnects + sim.removals, 0);
+    }
+    void rdpWaitNeverEnablesAutomaticOrdinaryLogin() {
+        seed();
+        for (const auto state : {DesktopState::RdpActive, DesktopState::SessionUnavailable}) {
+            Session s(true);
+            s.state(state);
+            s.challenge();
+            QVERIFY(s.dialog() && !s.notice());
+            s.state(DesktopState::Ready);
+            QVERIFY(!s.dialog());
+        }
+        QCOMPARE(sim.reads + sim.envelopes, 0);
+    }
+    void rdpRecoveryDiscardsStaleChallenges() {
+        seed();
+        Session s(true);
+        s.state(DesktopState::RdpRecovering);
+        s.issueChallenge();
+        s.state(DesktopState::SessionUnavailable);
+        QCoreApplication::processEvents();
+        QVERIFY(!s.notice() && !s.dialog());
+        s.recover();
+        QVERIFY(!s.notice() && s.dialog());
+        s.state(DesktopState::RdpActive);
+        QVERIFY(!s.dialog());
+        s.recover();
+        QVERIFY(s.dialog());
+        s.enter({}, true);
+        s.state(DesktopState::RdpFailed);
+        s.result(LoginOutcome::Success);
+        QVERIFY(!s.dialog() && !s.notice());
+        QCOMPARE(sim.reads + sim.writes + sim.removals, 0);
+        QCOMPARE(sim.envelopes, 1);
+    }
+    void rdpRecoveryRequiresManualNegotiatedConnection() {
+        seed();
+        Session old;
+        old.recover();
+        QVERIFY(!old.dialog() && !old.notice());
+        Session s(true);
+        QVERIFY(QMetaObject::invokeMethod(&s.connection, "onReconnectTimer"));
+        s.recover();
+        QVERIFY(!s.dialog() && !s.notice());
+        QCOMPARE(sim.reads + sim.envelopes, 0);
+    }
     void failedOrInterruptedLoginNeverWrites() {
         for (auto outcome : {LoginOutcome::Locked, LoginOutcome::Disabled, LoginOutcome::Interrupted}) {
             Session s;
@@ -341,8 +468,14 @@ private slots:
         s.result(LoginOutcome::Success);
         QCOMPARE(sim.writes + sim.removals, 0);
     }
+    void rotatedCertificateKeepsWindowsCredentialsSeparate_data() {
+        QTest::addColumn<bool>("recovery");
+        QTest::newRow("console") << false;
+        QTest::newRow("rdp") << true;
+    }
     void rotatedCertificateKeepsWindowsCredentialsSeparate() {
-        Session s;
+        QFETCH(bool, recovery);
+        Session s(recovery);
         s.challenge();
         s.enter({}, true);
         s.result(LoginOutcome::Success);
@@ -359,7 +492,8 @@ private slots:
         pin.close();
         const int reads = sim.reads;
         s.connection.connectToHost(Host, Port);
-        s.challenge();
+        if (recovery) s.recover();
+        else s.challenge();
 
         QCOMPARE(sim.reads, reads + 1);
         QVERIFY(sim.lookup != oldTarget);

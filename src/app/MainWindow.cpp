@@ -30,6 +30,7 @@
 #include <QtWidgets/QTextBrowser>
 #include <QtWidgets/QVBoxLayout>
 
+#include "BuildVersion.h"
 #include "client/network/ServerTrustStore.h"
 #include "client/session/RemoteDesktopSession.h"
 #include "common/config/NetworkConstants.h"
@@ -436,13 +437,15 @@ void MainWindow::showAbout() {
     aboutLayout->setContentsMargins(20, 16, 20, 16);
 
     auto *aboutLabel = new QLabel(tr(
-        "<h2>%1 %2</h2>"
-        "<p>基于 Qt %3 构建的跨平台远程桌面应用程序。</p>"
+        "<h2>%1</h2>"
+        "<p>发布版本 %2 · 内部版本 %3</p>"
+        "<p>基于 Qt %4 构建的跨平台远程桌面应用程序。</p>"
         "<p>支持 Windows、macOS 和 Linux 系统之间的远程连接与控制。</p>"
         "<hr>"
         "<p>本软件遵循 <b>MIT License</b> 开源发布。</p>"
         "<p>详情请见程序目录下的 LICENSE 文件。</p>"
-    ).arg(tr("极域桌面"), QCoreApplication::applicationVersion(), QString::fromLatin1(qVersion())));
+    ).arg(tr("极域桌面"), QString::fromLatin1(UD_RELEASE_VERSION_STR),
+          QString::fromLatin1(UD_FULL_VERSION_STR), QString::fromLatin1(qVersion())));
     aboutLabel->setWordWrap(true);
     aboutLabel->setTextFormat(Qt::RichText);
     aboutLayout->addWidget(aboutLabel);

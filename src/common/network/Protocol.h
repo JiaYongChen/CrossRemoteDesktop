@@ -157,7 +157,8 @@ struct BaseMessage : public IMessageCodec {
 
 enum class DesktopState : quint8 {
     Waiting, SigningIn, Unlocking, Manual, OtherUser, CaptureUnavailable,
-    Ready, LoginFailed, SessionUnavailable, CaptureStarting, NativeSignIn, NativeUnavailable
+    Ready, LoginFailed, SessionUnavailable, CaptureStarting, NativeSignIn, NativeUnavailable,
+    RdpActive, RdpRecovering, RdpFailed // 仅协商 RdpRecovery 后可用
 };
 
 // 连接意图只能缩小权限，授权来自服务端。

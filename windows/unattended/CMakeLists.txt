@@ -41,11 +41,23 @@ set_target_properties(UltraDesktopCredentialProvider PROPERTIES AUTOMOC OFF AUTO
 target_link_libraries(UltraDesktopCredentialProvider PRIVATE advapi32 ole32 shlwapi secur32 credui user32 gdi32 uuid)
 set_property(TARGET UltraDesktopCredentialProvider PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-configure_file(ServiceVersion.rc.in ServiceVersion.rc @ONLY)
-add_executable(UltraDesktopService Service.cpp Vault.cpp "${CMAKE_CURRENT_BINARY_DIR}/ServiceVersion.rc")
+add_executable(UltraDesktopService Service.cpp Vault.cpp)
 target_compile_definitions(UltraDesktopService PRIVATE APP_VERSION_STR="${PROJECT_VERSION}")
 target_include_directories(UltraDesktopService PRIVATE "${TURBOJPEG_INCLUDE_DIR}")
 target_link_libraries(UltraDesktopService PRIVATE ud_tls LibJpegTurbo::turbojpeg wtsapi32 userenv netapi32 iphlpapi shell32 ole32 uuid)
+
+# 仅三个 EXE 共享版本资源。登录 DLL 不随每次提交重新链接。
+function(ud_add_version_resource target description)
+    set(resource "${CMAKE_CURRENT_BINARY_DIR}/${target}Version.rc")
+    configure_file(ServiceVersion.rc.in "${resource}" @ONLY)
+    target_sources(${target} PRIVATE "${resource}")
+endfunction()
+ud_use_build_version(UltraDesktopService)
+ud_use_build_version(UltraDesktopAgent)
+ud_add_version_resource(CrossRemoteDesktop "UltraDesktop")
+ud_add_version_resource(UltraDesktopService "UltraDesktop unattended service")
+ud_add_version_resource(UltraDesktopAgent "UltraDesktop desktop agent")
+
 add_dependencies(CrossRemoteDesktop UltraDesktopAgent UltraDesktopService UltraDesktopCredentialProvider)
 add_custom_target(ud_unattended_script
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:UltraDesktopService>"

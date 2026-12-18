@@ -3,6 +3,7 @@
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <optional>
 
 #include <QtCore/QDir>
 #include <QtCore/QLibrary>
@@ -16,6 +17,7 @@
 #include <QtNetwork/QSslSocket>
 #include <QtTest/QTest>
 
+#include "BuildVersion.h"
 #include "app/WindowsServiceInfo.h"
 #include "client/network/ConnectionManager.h"
 #include "common/crypto/PasswordCrypto.h"
@@ -32,6 +34,7 @@
 #include "ConsoleRecord.h"
 #include "FrameContent.h"
 #include "ProviderUpdate.h"
+#include "RdpRecovery.h"
 #include "SignInFrame.h"
 #include "ServiceHealth.h"
 #include "UpdatePolicy.h"
@@ -49,6 +52,38 @@ QString Unattended::identityPath() {
 using namespace Unattended;
 using Clock = AutoLoginCoordinator::Clock;
 using Phase = AutoLoginCoordinator::Phase;
+
+// 仅使用合成的 WTS 会话，不查询或切换运行测试的机器。
+struct SimulatedSessions {
+    Rdp::Detail::Session local{2, WTSConnected, {}, 0, 0, 0, WTS_PROTOCOL_TYPE_CONSOLE};
+    Rdp::Detail::Session remote{7, WTSActive, L"alice", 100, 200, 0, WTS_PROTOCOL_TYPE_RDP};
+    DWORD physical = 2;
+    DWORD failedRead = 0;
+    bool listed = true;
+    bool multiple = false;
+    bool staleState = false;
+    bool switched = false;
+    mutable int reads = 0;
+
+    DWORD console() const { return switched && reads ? 3 : physical; }
+    bool enumerate(auto visit) const {
+        return listed && visit(0, WTSDisconnected) && visit(65536, WTSListen)
+            && visit(local.id, local.state) && visit(remote.id, staleState ? WTSActive : remote.state)
+            && (!multiple || visit(9, WTSDisconnected));
+    }
+    std::optional<Rdp::Detail::Session> read(DWORD id) const {
+        ++reads;
+        if (id == failedRead) return {};
+        if (id == local.id) return local;
+        if (id == remote.id) return remote;
+        return {};
+    }
+    void disconnectRdp(USHORT protocol = WTS_PROTOCOL_TYPE_CONSOLE) {
+        remote.state = WTSDisconnected;
+        remote.disconnectTime = 300;
+        remote.protocol = protocol;
+    }
+};
 
 // 模拟前端的零填充消息。MSVC Debug 的 wcscpy_s 会将 NUL 后的缓冲区填充为 0xfe。
 template<size_t N>
@@ -177,6 +212,179 @@ private slots:
         current.state = Console::Locked;
         QVERIFY(login.begin(access, 2, current, 32, now));
         QVERIFY(!login.selectAccount(L"bob"));
+    }
+    void rdpRecoveryRequiresOriginalDesktop() {
+        SimulatedSessions source;
+        Rdp::Tracker tracker;
+        const auto active = tracker.query(source);
+        QVERIFY(active && active->active);
+        const Target restored{7, L"alice", Console::Unlocked, 100};
+        QVERIFY(!active->restored(restored));
+        source.disconnectRdp(WTS_PROTOCOL_TYPE_RDP);
+        const auto ready = tracker.query(source);
+        QVERIFY(ready && !ready->active);
+        const Target empty{2, {}, Console::SignedOut, 0};
+        QVERIFY(ready->console == empty);
+        QVERIFY(ready->restored(restored));
+        QVERIFY(!ready->restored({7, L"alice", Console::Locked, 100}));
+        QVERIFY(!ready->restored({7, L"bob", Console::Unlocked, 100}));
+        QVERIFY(!ready->restored({2, L"alice", Console::Unlocked, 100}));
+        QVERIFY(!ready->restored({7, L"alice", Console::Unlocked, 101}));
+        ++source.remote.disconnectTime;
+        QVERIFY(ready != tracker.query(source));
+    }
+    void rdpRecoveryRequiresUnambiguousSessions() {
+        Rdp::Tracker tracker;
+        SimulatedSessions valid;
+        valid.disconnectRdp(WTS_PROTOCOL_TYPE_RDP);
+        const auto blocked = [&](auto change) {
+            auto source = valid;
+            change(source);
+            return !tracker.query(source);
+        };
+        QVERIFY(blocked([](auto& s) { s.physical = MAXDWORD; }));
+        QVERIFY(blocked([](auto& s) { s.physical = 0; }));
+        QVERIFY(blocked([](auto& s) { s.physical = 11; }));
+        QVERIFY(blocked([](auto& s) { s.switched = true; }));
+        QVERIFY(blocked([](auto& s) { s.listed = false; }));
+        QVERIFY(blocked([](auto& s) { s.failedRead = 2; }));
+        QVERIFY(blocked([](auto& s) { s.failedRead = 7; }));
+        QVERIFY(blocked([](auto& s) { s.staleState = true; }));
+        QVERIFY(blocked([](auto& s) { s.local.sid = L"alice"; }));
+        QVERIFY(blocked([](auto& s) { s.local.sid = L"bob"; }));
+        QVERIFY(blocked([](auto& s) { s.local.state = WTSDisconnected; }));
+        QVERIFY(blocked([](auto& s) { s.remote.state = WTSConnectQuery; }));
+        QVERIFY(blocked([](auto& s) { s.remote.state = WTSShadow; }));
+        QVERIFY(blocked([](auto& s) { s.remote.sid.clear(); }));
+        QVERIFY(blocked([](auto& s) { s.remote.logonTime = 0; }));
+        QVERIFY(blocked([](auto& s) { s.remote.disconnectTime = 0; }));
+        QVERIFY(blocked([](auto& s) { s.remote.disconnectTime = 150; }));
+        QVERIFY(blocked([](auto& s) { s.remote.protocol = WTS_PROTOCOL_TYPE_ICA; }));
+        QVERIFY(blocked([](auto& s) { s.remote.protocol = WTS_PROTOCOL_TYPE_CONSOLE; }));
+        valid.multiple = true;
+        QVERIFY(!tracker.query(valid));
+        QCOMPARE(valid.reads, 0);
+    }
+    void rdpRecoveryRequiresAuthorizationThroughConfirmation() {
+        SimulatedSessions sessions;
+        Rdp::Tracker tracker;
+        // 新会话的令牌晚于 REMOTE_CONNECT，随后由实时查询补齐。
+        sessions.failedRead = 7;
+        tracker.observe(WTS_REMOTE_CONNECT, 7, sessions);
+        sessions.failedRead = 0;
+        const auto active = tracker.query(sessions);
+        QVERIFY(active && active->active);
+        QVERIFY(!active->accepts(L"alice"));
+        sessions.disconnectRdp();
+        tracker.observe(WTS_REMOTE_DISCONNECT, 7, sessions);
+        const auto source = tracker.query(sessions);
+        QVERIFY(source && !source->active);
+
+        AccessSettings config;
+        config.mode = Mode::AccessCode;
+        const auto grant = desktopGrantFor(L"alice");
+        QVERIFY(!source->authorized(config, false));
+        std::memcpy(config.desktopGrant, grant.constData(), sizeof(config.desktopGrant));
+        QVERIFY(source->authorized(config, false));
+        QVERIFY(!source->authorized(config, true));
+        config.viewOnly = 1;
+        QVERIFY(!source->authorized(config, false));
+        config.viewOnly = 0;
+        auto other = *source;
+        other.sid = L"bob";
+        QVERIFY(!other.authorized(config, false));
+        QVERIFY(!source->accepts(L"bob"));
+        QVERIFY(!source->accepts({}));
+        QVERIFY(source->accepts(L"alice"));
+
+        const Access access{Authentication::CodeVerified, true, true, false, true};
+        const auto now = Clock::now();
+        AutoLoginCoordinator signIn;
+        QVERIFY(signIn.begin(access, 1, source->console, 22, now));
+        signIn.disconnect(1);
+        QVERIFY(!signIn.consume(22, source->console, now));
+        QVERIFY(signIn.begin(access, 1, source->console, 23, now));
+        QVERIFY(signIn.selectAccount(source->sid));
+        QVERIFY(!signIn.consume(22, source->console, now));
+        QVERIFY(signIn.consume(23, source->console, now));
+        QVERIFY(!signIn.consume(23, source->console, now));
+        const Target desktop{7, L"alice", Console::Unlocked, 100};
+        QVERIFY(!source->confirmed(desktop, false, 7, 7));
+        QVERIFY(!source->confirmed(desktop, true, 2, 2));
+        QVERIFY(source->confirmed(desktop, true, 7, MAXDWORD));
+        QVERIFY(source->confirmed(desktop, true, MAXDWORD, 7));
+        QVERIFY(!source->confirmed({7, L"alice", Console::Unlocked, 101}, true, 7, 7));
+        QVERIFY(!source->confirmed({7, L"bob", Console::Unlocked, 100}, true, 7, 7));
+        for (DWORD event : {WTS_REMOTE_CONNECT, WTS_SESSION_LOGOFF, WTS_SESSION_TERMINATE}) {
+            QVERIFY(source->invalidatedBy(event, 7));
+            QVERIFY(!source->invalidatedBy(event, 2));
+        }
+        QVERIFY(!source->invalidatedBy(WTS_CONSOLE_CONNECT, 7));
+    }
+    void rdpRecoveryBindsLostProtocolToObservedDisconnect() {
+        Rdp::Tracker tracker;
+        SimulatedSessions source;
+        tracker.observe(0, 0, source);
+        source.disconnectRdp();
+        QVERIFY(!tracker.query(source));
+        tracker.observe(WTS_REMOTE_DISCONNECT, 8, source);
+        QVERIFY(!tracker.query(source));
+        tracker.observe(WTS_REMOTE_DISCONNECT, 7, source);
+        tracker.observe(WTS_SESSION_LOCK, 7, source);
+        const auto ready = tracker.query(source);
+        QVERIFY(ready && !ready->active);
+        Rdp::Tracker restarted;
+        restarted.observe(0, 0, source);
+        restarted.observe(WTS_REMOTE_DISCONNECT, 7, source);
+        QVERIFY(!restarted.query(source));
+
+        const auto blocked = [&](auto change) {
+            auto changed = source;
+            change(changed.remote);
+            return !tracker.query(changed);
+        };
+        QVERIFY(blocked([](auto& s) { s.sid = L"bob"; }));
+        QVERIFY(blocked([](auto& s) { ++s.id; }));
+        QVERIFY(blocked([](auto& s) { ++s.logonTime; }));
+        QVERIFY(blocked([](auto& s) { ++s.connectTime; }));
+        QVERIFY(blocked([](auto& s) { ++s.disconnectTime; }));
+        QVERIFY(blocked([](auto& s) { s.protocol = WTS_PROTOCOL_TYPE_ICA; }));
+        QVERIFY(blocked([](auto& s) { s.state = WTSActive; }));
+        for (DWORD event : {WTS_REMOTE_CONNECT, WTS_SESSION_LOGOFF, WTS_SESSION_LOGON,
+                            WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT, WTS_SESSION_UNLOCK}) {
+            auto invalidated = tracker;
+            invalidated.observe(event, 7, source);
+            QVERIFY(!invalidated.query(source));
+        }
+    }
+    void rdpRecoveryRejectsUnprovenTransitions() {
+        SimulatedSessions active;
+        Rdp::Tracker tracker;
+        tracker.observe(WTS_REMOTE_CONNECT, 7, active);
+        auto offline = active;
+        offline.disconnectRdp();
+        const auto observed = [&](SimulatedSessions notification) {
+            auto updated = tracker;
+            updated.observe(WTS_REMOTE_DISCONNECT, 7, notification);
+            return updated.query(offline);
+        };
+        QVERIFY(observed(offline));
+        QVERIFY(!observed(active));
+        auto changed = offline;
+        changed.failedRead = 7;
+        QVERIFY(!observed(changed));
+        changed = offline;
+        changed.remote.sid = L"bob";
+        QVERIFY(!observed(changed));
+        changed = offline;
+        ++changed.remote.logonTime;
+        QVERIFY(!observed(changed));
+        changed = offline;
+        changed.remote.protocol = WTS_PROTOCOL_TYPE_ICA;
+        QVERIFY(!observed(changed));
+        active.remote.protocol = WTS_PROTOCOL_TYPE_CONSOLE;
+        tracker.observe(WTS_REMOTE_CONNECT, 7, active);
+        QVERIFY(!observed(offline));
     }
     void dpapiIdentity() {
         QTemporaryDir dir;
@@ -356,7 +564,9 @@ private slots:
         using WindowsServiceInfo::FileState;
         QString version;
         QCOMPARE(WindowsServiceInfo::readVersion(QString::fromUtf8(UD_SERVICE_PATH), version), FileState::Available);
-        QCOMPARE(version, QStringLiteral(UD_SERVICE_VERSION));
+        QCOMPARE(version, QStringLiteral(UD_FULL_VERSION_STR));
+        QCOMPARE(version.section('.', 0, 2), QStringLiteral(UD_SERVICE_VERSION));
+        QVERIFY(!AppVersion::parse(version));
         QCOMPARE(WindowsServiceInfo::readVersion(QString::fromUtf8(UD_PROVIDER_PATH), version), FileState::NoVersion);
         QVERIFY(version.isEmpty());
         QCOMPARE(WindowsServiceInfo::readVersion(QStringLiteral("//invalid.example/service.exe"), version),
@@ -1372,7 +1582,8 @@ private slots:
         for (const auto* scenario : {"wrong-code", "wrong-digest", "reflection", "pending",
                                      "claim-self", "old-version", "auto-reconnect", "legacy-hello",
                                      "truncated-hello", "wrong-protocol", "missing-desktop",
-                                     "other-release", "no-login", "no-native", "cancel-before-auth", "no-sharing"})
+                                     "other-release", "no-login", "no-native", "no-recovery",
+                                     "cancel-before-auth", "no-sharing"})
             QTest::newRow(scenario) << false << false << QString::fromLatin1(scenario);
     }
 
@@ -1414,6 +1625,7 @@ private slots:
         peer.onAuthorized = [&] {
             QCOMPARE(peer.access.maySignIn(), initiated && !noLogin);
             QCOMPARE(peer.nativeSignIn(), expectNative);
+            QCOMPARE(peer.mayRecover(), expectNative && !viewOnly && !restricted && scenario != "no-recovery");
             accepted = true;
             // 验证未协商的可选消息不会发往控制端，后续桌面状态仍应正常送达。
             if (preview || noLogin || noNative) peer.notify(MessageType::LOGIN_CHALLENGE, challenge);
@@ -1469,6 +1681,7 @@ private slots:
             if (scenario == "missing-desktop") hello.rdcp.supported &= ~Rdcp::DesktopState;
             if (noLogin) hello.rdcp.supported &= ~Rdcp::WindowsLogin;
             if (noNative) hello.rdcp.supported &= ~Rdcp::NativeSignIn;
+            if (scenario == "no-recovery") hello.rdcp.supported &= ~Rdcp::RdpRecovery;
             if (noSharing) hello.rdcp.supported &= ~Rdcp::Clipboard;
             hello.userInitiated = initiated;
             hello.viewOnly = viewOnly;

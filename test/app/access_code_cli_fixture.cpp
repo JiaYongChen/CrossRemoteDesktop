@@ -24,6 +24,7 @@ Snapshot inspect() {
     if (name == "denied") return {Installation::Denied};
     if (name == "unavailable") return {};
     Snapshot info{Installation::Installed, SERVICE_RUNNING, 42, FileState::Available, "5.1.2"};
+    if (name == "match") info.fileVersion = QStringLiteral("5.1.2.304");
     if (name == "stopped") info.state = SERVICE_STOPPED;
     if (name == "paused") info.state = SERVICE_PAUSED;
     if (name == "starting") info.state = SERVICE_START_PENDING;

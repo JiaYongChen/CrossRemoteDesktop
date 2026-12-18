@@ -103,11 +103,42 @@ private slots:
                 auto peer = swap ? full : limited;
                 auto local = swap ? limited : full;
                 QCOMPARE(Rdcp::negotiate(app, peer, app, local, common), Rdcp::Status::Ok);
-                QCOMPARE(common, limited.supported & ~Rdcp::NativeSignIn);
+                QCOMPARE(common, limited.supported & ~(Rdcp::NativeSignIn | Rdcp::RdpRecovery));
                 QVERIFY(!Rdcp::allows(common, MessageType::LOGIN_CANCEL));
                 QCOMPARE(Rdcp::allows(common, MessageType::LOGIN_CHALLENGE), missing != Rdcp::WindowsLogin);
                 // 若任一方强制要求原生登录能力，则不能静默降级。
                 (swap ? peer : local).required |= Rdcp::NativeSignIn;
+                QCOMPARE(Rdcp::negotiate(app, peer, app, local, common), Rdcp::Status::MissingCapability);
+                QCOMPARE(common, 0u);
+            }
+        }
+    }
+
+    void rdpRecoveryRequiresCompleteNativeSignIn() {
+        const auto app = QStringLiteral("5.0.0");
+        const auto service = Rdcp::serviceOffer();
+        QVERIFY(service.supported & Rdcp::RdpRecovery);
+        QVERIFY(!(service.required & Rdcp::RdpRecovery));
+        QVERIFY(!(Rdcp::serverOffer().supported & Rdcp::RdpRecovery));
+        quint32 common{};
+        QCOMPARE(Rdcp::negotiate(app, service, app, {}, common), Rdcp::Status::Ok);
+#ifdef Q_OS_WIN
+        QVERIFY(common & Rdcp::RdpRecovery);
+#else
+        QVERIFY(!(common & Rdcp::RdpRecovery));
+#endif
+        auto full = service;
+        full.required = Rdcp::Required;
+        for (auto missing : {Rdcp::RdpRecovery, Rdcp::NativeSignIn, Rdcp::WindowsLogin, Rdcp::DesktopState}) {
+            auto limited = full;
+            limited.supported &= ~missing;
+            for (bool swap : {false, true}) {
+                auto peer = swap ? full : limited;
+                auto local = swap ? limited : full;
+                QCOMPARE(Rdcp::negotiate(app, peer, app, local, common), Rdcp::Status::Ok);
+                QVERIFY(!(common & Rdcp::RdpRecovery));
+                QCOMPARE(bool(common & Rdcp::NativeSignIn), missing == Rdcp::RdpRecovery);
+                (swap ? peer : local).required |= Rdcp::RdpRecovery;
                 QCOMPARE(Rdcp::negotiate(app, peer, app, local, common), Rdcp::Status::MissingCapability);
                 QCOMPARE(common, 0u);
             }

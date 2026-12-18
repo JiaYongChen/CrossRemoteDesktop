@@ -4,6 +4,7 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QStringList>
 
+#include "BuildVersion.h"
 #include "WindowsServiceInfo.h"
 #include "common/config/LocalAccessCode.h"
 #include "ServiceStatus.h"
@@ -71,8 +72,9 @@ RunningResult running(DWORD pid, const QString& configPath)
 int serviceStatus(const QString& configPath, QString& output)
 {
     const auto info = inspect();
-    QStringList lines{QCoreApplication::translate("TerminalCommand", "当前应用版本：%1")
-                          .arg(QCoreApplication::applicationVersion())};
+    QStringList lines{
+        QCoreApplication::translate("TerminalCommand", "应用发布版本：%1").arg(QString::fromLatin1(UD_RELEASE_VERSION_STR)),
+        QCoreApplication::translate("TerminalCommand", "应用内部版本：%1").arg(QString::fromLatin1(UD_FULL_VERSION_STR))};
     int status = 10;
     QString installationError;
     switch (info.installation) {
@@ -93,7 +95,7 @@ int serviceStatus(const QString& configPath, QString& output)
         if (info.state == SERVICE_RUNNING && info.pid) {
             const auto [report, exitCode] = running(info.pid, configPath);
             status = exitCode;
-            lines << QCoreApplication::translate("TerminalCommand", "运行中的服务版本：%1").arg(
+            lines << QCoreApplication::translate("TerminalCommand", "运行中的服务技术版本：%1").arg(
                 report.version.isEmpty() ? QCoreApplication::translate("TerminalCommand", "服务未提供可核验的版本信息")
                                          : report.version);
             if (report.port)

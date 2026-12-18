@@ -4,6 +4,7 @@
 
 | 依赖 | 版本要求 | 获取方式 |
 |------|---------|---------|
+| Git | 2.15+，需要完整提交历史 | [Git](https://git-scm.com/) |
 | Qt | 6.9+（Linux 已验证 6.9.3） | Qt 官方 SDK / aqtinstall |
 | OpenSSL | 3.6.2 | `third_party/` 缓存 |
 | libjpeg-turbo | 3.1.4.1 | `third_party/` 缓存 |
@@ -17,6 +18,14 @@
 git clone <repo-url>
 cd CrossRemoteDesktop
 ```
+
+### 编译版本
+
+[Version.cmake](../Version.cmake) 配置对外发布版本和三段内部技术版本。构建应用或 Windows 服务组件时，`ud_build_version` 读取 `git rev-list --count HEAD`，将编译序号作为内部版本第四段，写入构建目录的 `generated/BuildVersion.h`。同一提交的 Debug、Release 及重复构建使用相同序号。未提交的改动不影响计数。切换 HEAD 后正常执行增量构建即可，头文件内容不变时保留时间戳。
+
+构建需要 Git 和完整历史，请在 CI 中检出完整仓库。浅克隆、缺少 Git 历史、无有效提交或编译序号超过 Windows 版本字段的 65535 上限时，构建会明确报错。不同分支的提交计数可能相同，精确定位提交仍需 Git 哈希。
+
+Windows 主程序、服务和会话 Agent 的 `ProductVersion` 采用发布版本，`FileVersion` 采用四段内部版本。凭据提供程序 DLL 保持独立构建。服务升级使用文件版本前三段判断技术版本升降，继续验证组件摘要和运行服务健康状态。
 
 ## 第三方库
 

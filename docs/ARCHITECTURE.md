@@ -92,14 +92,16 @@ TcpClient 接收 → ProtocolSession 解码帧 → DecodePipeline → DecodeWork
 
 | 范围 | 维护位置 | 当前规则 |
 |------|----------|----------|
-| 应用 | 根 `CMakeLists.txt` 的 `project(VERSION ...)` | 当前为 5.0.0，用于展示、诊断和最低安全版本检查 |
+| 发布版本 | [Version.cmake](../Version.cmake) 的 `ULTRADESKTOP_RELEASE_VERSION` | `1.0.0`，用于产品展示和 Windows 可执行文件的 `ProductVersion` |
+| 技术版本 | [Version.cmake](../Version.cmake) 的 `ULTRADESKTOP_INTERNAL_VERSION` | `5.0.0`，通过 CMake 和 `APP_VERSION_STR` 传给 Qt、RDCP 握手及本机服务 |
+| 完整内部版本 | [GenerateBuildVersion.cmake](../cmake/GenerateBuildVersion.cmake) | `5.0.0.N`，用于诊断和 Windows 可执行文件的 `FileVersion`。编译序号 `N` 取自 `git rev-list --count HEAD` |
 | 远程通信 | [Rdcp.h](../src/common/network/Rdcp.h) | 双方使用相同的协议号（当前为 RDCP 4）且满足彼此的必要能力 |
-| Windows 本机 IPC | [LocalProtocol.h](../windows/unattended/LocalProtocol.h) | `Unattended::ProtocolVersion` 只标识本机进程间协议 |
-| Windows 安装和更新 | [UpdatePolicy.h](../windows/unattended/UpdatePolicy.h)、[ServiceHealth.h](../windows/unattended/ServiceHealth.h) | 单独检查本机构建版本、组件摘要和服务健康状态 |
+| Windows 本机 IPC | [LocalProtocol.h](../windows/unattended/LocalProtocol.h) | `Unattended::ProtocolVersion` 保持为 2 |
+| Windows 安装和更新 | [UpdatePolicy.h](../windows/unattended/UpdatePolicy.h)、[ServiceHealth.h](../windows/unattended/ServiceHealth.h) | 按三段技术版本判断降级，另行检查组件摘要和服务健康状态 |
 
 历史帧头协议曾使用编号 3，后来取消了帧头版本字段。新版将协议号放入握手载荷，使用下一个编号 **4**。UltraDesktop **4.x** 是应用版本，缺少新版协商字段，不能与 RDCP 4 互通。旧格式和畸形握手均拒绝，不回退到旧认证流程。
 
-当前最低安全应用版本为 `5.0.0`。两端应用版本按严格的三段数字格式解析，按段比较安全下限。双方满足协议与安全要求时，`5.0.0` 和 `5.1.2` 这样的不同小版本或修订版本可以互通。即使应用版本相同，协议不兼容或必要能力缺失仍会拒绝连接。
+握手中的 `appVersion` 只接受三段技术版本，最低安全版本为 `5.0.0`。发布版本和编译序号不参与协商。满足协议与安全要求时，技术版本 `5.0.0` 和 `5.1.2` 可以互通。协议不兼容或必要能力缺失时，即使技术版本相同也会拒绝连接。
 
 ### 握手载荷
 
@@ -123,6 +125,7 @@ TcpClient 接收 → ProtocolSession 解码帧 → DecodePipeline → DecodeWork
 | 4 | Windows 登录 | 可选 |
 | 5 | 编码偏好 | 可选 |
 | 6 | 原生登录预览与取消登录挑战（`NativeSignIn`） | 可选，依赖第 2、4 位 |
+| 7 | 恢复已断开的 Windows RDP 会话（`RdpRecovery`） | 可选，依赖第 2、4、6 位 |
 
 每端在 `supported` 中声明支持的能力，在 `required` 中声明必要能力。两端均须将第 0、1 位列为必需，Windows 无人值守服务还要求第 2 位。支持集合的交集必须覆盖双方所有必需位。无法识别的必需位导致拒绝，可选功能只在交集内启用。能力协商不能授予操作权限，功能仍受仅查看模式、共享设置和桌面状态等条件限制。
 
@@ -147,6 +150,14 @@ RDCP 4 的 `NativeSignIn` 依赖 `DesktopState` 和 `WindowsLogin`。没有协�
 - 仅允许通过识别码认证、主动发起且获准登录的 Windows 远程连接查看预览。服务再次核验物理控制台，限无人登录或已授权的同一用户锁屏。后台重连、本机自连和其他用户的会话不能继承此权限。
 - 仅尝试获取系统允许 `LogonUI` 主窗口绘制的内容。可用时通过 `SCREEN_DATA` 发送只读预览，并以 `DESKTOP_STATE` 的 `NativeSignIn` 标记。不可用时以 `NativeUnavailable` 提示，不能沿用旧桌面帧。预览期间禁止向安全桌面注入键鼠，剪贴板和文件共享保持停用。具体限制见[只读登录预览](WINDOWS_LOCK_SCREEN.md#只读登录预览)。
 - `LOGIN_CANCEL`（`0x000B`）只携带本次 32 字节挑战，只能撤销本连接尚未提交的登录请求。取消后保持连接，已提交给 Windows 的登录不受影响。仅当用户点击手动登录时，控制端才通过 `LOGIN_REQUEST`（`0x000C`）引用已撤销的挑战。服务核验同一连接、会话与挑战后签发一次新挑战，必须由用户重新输入。登录凭据仍经原有 `LOGIN_ENVELOPE` 和凭据提供程序处理。保存的凭据仅在主动连接初次需要登录时，经 3 秒可取消倒计时提交一次。
+
+### 恢复已断开的 RDP 会话
+
+仅当 Windows 控制端和服务协商了 `RdpRecovery`，且主动发起的远程连接已通过识别码验证并获准登录和控制时，服务才会尝试恢复。未协商时沿用原有桌面状态。后台重连、本机自连和仅查看连接均不触发恢复。
+
+1. [RdpRecovery.h](../windows/unattended/RdpRecovery.h) 通过 Windows 会话信息和事件核验空闲物理控制台及唯一的 RDP 用户会话。用户 SID 必须匹配已有桌面授权。会话仍在使用时只报告 `RdpActive`，不主动断开。若协议字段在断开后丢失，须有同一服务进程观察到的对应 RDP 连接和断开证据。
+2. 确认已断开后，[服务](../windows/unattended/Service.cpp) 发送 `RdpRecovering` 和一次性 `LOGIN_CHALLENGE`，复用 Windows 凭据提供程序完成登录，不发送登录预览。提交前再次核对来源会话、控制台及本地账户 SID。
+3. 提交后须收到登录成功回执，以及原会话的登录、解锁或控制台连接事件。物理控制台已解锁且会话 ID、SID 和登录时间均与原会话相符后，服务才确认恢复。若用户在提交前自行解锁了原桌面，服务撤销挑战，不回报凭据登录成功。恢复不改写桌面授权。无法确认原会话时报告 `RdpFailed`，该连接不能转而查看同一账户的新桌面。
 
 ### 消息类型
 

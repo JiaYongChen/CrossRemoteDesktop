@@ -228,6 +228,14 @@ bool ConnectionManager::isAuthenticated() const {
     return m_authenticated;
 }
 
+bool ConnectionManager::acceptsDesktopState(const QByteArray& payload) const {
+    if (!isAuthenticated() || payload.size() != 2 || quint8(payload[1]) > 1) return false;
+    const auto state = static_cast<DesktopState>(quint8(payload[0]));
+    if (state <= DesktopState::CaptureStarting) return true;
+    if (state <= DesktopState::NativeUnavailable) return nativeSignIn();
+    return state <= DesktopState::RdpFailed && payload[1] == 0 && rdpRecovery();
+}
+
 // ═══════════════════════════════════════════════════════════════════
 // 配置
 // ═══════════════════════════════════════════════════════════════════
@@ -457,16 +465,13 @@ void ConnectionManager::onTcpMessageReceived(MessageType type, const QByteArray&
 
     // 剪贴板和所有文件相关消息必须共享同一授权状态，包括仅查看和断线重连。
     if (!m_clipboardActive && (serviceClipboardReply(type) || serviceClipboardRequest(type))) return;
-    if (type == MessageType::DESKTOP_STATE && m_authenticated && isUnattended()) {
-        if (payload.size() != 2 || quint8(payload[1]) > 1
-            || quint8(payload[0]) > quint8(nativeSignIn() ? DesktopState::NativeUnavailable
-                                                       : DesktopState::CaptureStarting)) {
+    if (type == MessageType::DESKTOP_STATE) {
+        if (!isUnattended() || !acceptsDesktopState(payload)) {
             disconnectFromHost();
             return;
         }
         m_systemSignIn = quint8(payload[0]) != quint8(DesktopState::Ready);
-        m_desktopAllowsClipboard = payload.size() == 2
-            && quint8(payload[0]) == quint8(DesktopState::Ready) && payload[1] == 0;
+        m_desktopAllowsClipboard = !m_systemSignIn && payload[1] == 0;
         updateClipboardState();
     }
 
@@ -500,10 +505,10 @@ void ConnectionManager::rejectHandshake(Rdcp::Status status, const VersionExchan
         break;
     }
     // 只显示严格解析过的版本号，不展示对端提供的任意文本。
-    const auto local = tr("本机应用 %1，RDCP %2").arg(QCoreApplication::applicationVersion()).arg(Rdcp::Version);
+    const auto local = tr("本机技术版本 %1，RDCP %2").arg(QCoreApplication::applicationVersion()).arg(Rdcp::Version);
     QString details = local;
     if (response && AppVersion::parse(response->appVersion))
-        details += tr("\n远程应用 %1，RDCP %2").arg(response->appVersion).arg(response->rdcp.version);
+        details += tr("\n远程技术版本 %1，RDCP %2").arg(response->appVersion).arg(response->rdcp.version);
     qCWarning(lcClient) << "RDCP handshake rejected" << static_cast<int>(status) << details;
     emit versionMismatched(reason, details);
     disconnectFromHost();

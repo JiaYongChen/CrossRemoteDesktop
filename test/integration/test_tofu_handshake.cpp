@@ -86,6 +86,8 @@ private slots:
     void authenticationRejectedEmitsSignal();
     void missingServerProofRefused();
 #if defined(Q_OS_WIN) && defined(UD_TEST_IDENTITY)
+    void rdpRecoveryStates_data();
+    void rdpRecoveryStates();
     void localServiceIdentity_data();
     void localServiceIdentity();
 #endif
@@ -744,6 +746,115 @@ void TofuHandshakeTest::authenticationRejectedEmitsSignal() {
 }
 
 #if defined(Q_OS_WIN) && defined(UD_TEST_IDENTITY)
+void TofuHandshakeTest::rdpRecoveryStates_data() {
+    QTest::addColumn<bool>("supported");
+    QTest::newRow("new-service-and-background-reconnect") << true;
+    QTest::newRow("legacy-service") << false;
+}
+
+void TofuHandshakeTest::rdpRecoveryStates() {
+    QFETCH(bool, supported);
+    TcpServer server;
+    startTlsServer(server, 0);
+    const auto host = QStringLiteral("127.0.0.1");
+    const auto port = server.serverPort();
+    const auto cleanup = qScopeGuard([&] {
+        server.stopServer(true);
+        qDeleteAll(m_serverSockets);
+        m_serverSockets.clear();
+        QFile::remove(Unattended::pinFile(host, port));
+    });
+    const auto code = QStringLiteral("testcode2345");
+    const auto digest = server.sslCertificate().digest(QCryptographicHash::Sha256);
+    ConnectionManager client;
+    client.setAccessCode(code);
+    client.setClipboardEnabled(true);
+    client.setAutoReconnect(true);
+    client.setReconnectInterval(1000);
+    client.connectToHost(host, port);
+    for (int attempt = 1; attempt <= (supported ? 2 : 1); ++attempt) {
+        QTRY_COMPARE_WITH_TIMEOUT(m_serverSockets.size(), attempt, 5000);
+        auto* socket = m_serverSockets.last();
+        MessageHeader header{};
+        QByteArray payload;
+        const auto receive = [&](MessageType type) {
+            const auto next = [&] {
+                return Protocol::parseMessage(socket->peek(socket->bytesAvailable()), header, payload);
+            };
+            QTRY_VERIFY_WITH_TIMEOUT(next() > 0, 3000);
+            socket->read(next());
+            QCOMPARE(header.type, type);
+        };
+        receive(MessageType::VERSION_EXCHANGE);
+        VersionExchange hello;
+        QVERIFY(hello.decode(payload));
+        QVERIFY(hello.rdcp.supported & Rdcp::RdpRecovery);
+        QCOMPARE(hello.userInitiated, attempt == 1);
+        const QByteArray salt(AccessProof::Bytes, attempt == 1 ? 'a' : 'b');
+        VersionExchangeResponse version;
+        version.appVersion = QCoreApplication::applicationVersion();
+        version.unattended = true;
+        version.rdcp = Rdcp::serviceOffer();
+        if (!supported) version.rdcp.supported &= ~Rdcp::RdpRecovery;
+        version.saltHex = QString::fromLatin1(salt.toHex());
+        version.iterations = AccessProof::Iterations;
+        version.keyLength = AccessProof::Bytes;
+        socket->write(Protocol::createMessage(MessageType::VERSION_EXCHANGE_RESPONSE, version));
+        receive(MessageType::AUTHENTICATION_REQUEST);
+        const auto key = AccessKey::derive(code, salt);
+        AuthenticationRequest request;
+        QVERIFY(request.decode(payload));
+        QCOMPARE(request.passwordHash, QString::fromLatin1(AccessProof::client(key, digest).toHex()));
+        QVERIFY(!client.rdpRecovery());
+        AuthenticationResponse ok;
+        ok.result = AuthResult::SUCCESS;
+        ok.serverProof = AccessProof::server(key, digest);
+        socket->write(Protocol::createMessage(MessageType::AUTHENTICATION_RESPONSE, ok));
+        QTRY_VERIFY_WITH_TIMEOUT(client.isAuthenticated(), 3000);
+        QCOMPARE(client.nativeSignIn(), attempt == 1);
+        QCOMPARE(client.rdpRecovery(), supported && attempt == 1);
+
+        QSignalSpy states(&client, &ConnectionManager::messageReceived);
+        QSignalSpy sharing(&client, &ConnectionManager::clipboardActiveChanged);
+        const auto report = [&](DesktopState state) {
+            BaseMessage message;
+            message.data = QByteArray(2, char(0));
+            message.data[0] = static_cast<char>(state);
+            socket->write(Protocol::createMessage(MessageType::DESKTOP_STATE, message));
+        };
+        report(DesktopState::SessionUnavailable);
+        QTRY_COMPARE_WITH_TIMEOUT(states.size(), 1, 3000);
+        if (!supported || attempt == 2) {
+            // 缺少协商能力或后台自动重连，均不能触发任何恢复流程。
+            report(DesktopState::RdpRecovering);
+            QTRY_VERIFY_WITH_TIMEOUT(!client.isAuthenticated(), 3000);
+            QCOMPARE(states.size(), 1);
+            QVERIFY(sharing.isEmpty());
+            break;
+        }
+        for (auto state : {DesktopState::RdpActive, DesktopState::RdpRecovering, DesktopState::RdpFailed}) {
+            states.clear();
+            sharing.clear();
+            report(DesktopState::Ready);
+            // 上一轮被阻止的输入、剪贴板和文件请求都不能出现在下一次订阅之前。
+            receive(MessageType::CLIPBOARD_SUBSCRIBE);
+            QCOMPARE(payload, QByteArray(1, char(1)));
+            report(state);
+            QTRY_COMPARE_WITH_TIMEOUT(states.size(), 2, 3000);
+            QCOMPARE(states.last().at(1).toByteArray().at(0), static_cast<char>(state));
+            QCOMPARE(sharing.size(), 2);
+            QVERIFY(sharing.first().first().toBool());
+            QVERIFY(!sharing.last().first().toBool());
+            for (auto type : {MessageType::MOUSE_EVENT, MessageType::KEYBOARD_EVENT,
+                              MessageType::CLIPBOARD_DATA, MessageType::FILE_TRANSFER_INIT})
+                client.sendMessage(type, BaseMessage{});
+        }
+        socket->disconnectFromHost();
+        QTRY_COMPARE_WITH_TIMEOUT(socket->state(), QAbstractSocket::UnconnectedState, 3000);
+        QCOMPARE(socket->bytesAvailable(), 0);
+    }
+}
+
 void TofuHandshakeTest::localServiceIdentity_data() {
     QTest::addColumn<QString>("host");
     QTest::addColumn<QString>("scenario");
@@ -881,6 +992,7 @@ void TofuHandshakeTest::localServiceIdentity() {
         QCOMPARE(authenticated.count(), 1);
         QVERIFY(client.isSelfConnection());
         QVERIFY(client.isAuthenticated());
+        QVERIFY(!client.rdpRecovery());
         QVERIFY(errors.isEmpty());
         QVERIFY(!sent.contains(MessageType::ENCODE_PREFS));
     } else {
