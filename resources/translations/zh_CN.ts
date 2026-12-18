@@ -585,10 +585,6 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>复制</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>复制本机识别码</source>
         <translation type="unfinished"></translation>
     </message>

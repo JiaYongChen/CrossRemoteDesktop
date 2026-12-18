@@ -598,10 +598,6 @@ Remote technical version %1, RDCP %2</translation>
         <translation>Server: Error</translation>
     </message>
     <message>
-        <source>复制</source>
-        <translation>Copy</translation>
-    </message>
-    <message>
         <source>本机识别码</source>
         <translation>This computer’s access code</translation>
     </message>

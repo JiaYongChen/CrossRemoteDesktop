@@ -185,8 +185,16 @@
          </item>
          <item>
           <widget class="QPushButton" name="copyLocalAccessCodeBtn">
-           <property name="text"><string>复制</string></property>
+           <property name="cursor"><cursorShape>PointingHandCursor</cursorShape></property>
+           <property name="focusPolicy"><enum>Qt::TabFocus</enum></property>
+           <property name="toolTip"><string>复制本机识别码</string></property>
            <property name="accessibleName"><string>复制本机识别码</string></property>
+           <property name="icon">
+            <iconset resource="../../resources/resources.qrc">
+             <normaloff>:/icons/copy.svg</normaloff>:/icons/copy.svg</iconset>
+           </property>
+           <property name="iconSize"><size><width>24</width><height>24</height></size></property>
+           <property name="flat"><bool>true</bool></property>
           </widget>
          </item>
          <item>

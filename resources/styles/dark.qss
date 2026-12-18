@@ -537,14 +537,17 @@ QDialog QScrollBar::sub-page:vertical {
 }
 
 /* ── 本机识别码 ── */
-#localAccessPanel QPushButton {
-    min-width: 64px;
-    min-height: 24px;
-    padding: 5px 12px;
+#copyLocalAccessCodeBtn {
+    min-width: 30px;
+    max-width: 30px;
+    min-height: 30px;
+    max-height: 30px;
+    padding: 0;
+    background-color: transparent;
+    border: 2px solid transparent;
 }
-#localAccessPanel QPushButton:disabled {
-    background-color: #666666;
-    color: #cccccc;
+#copyLocalAccessCodeBtn:focus {
+    border-color: #90C9F9;
 }
 #localAccessCodeValue {
     font-size: 24px;
