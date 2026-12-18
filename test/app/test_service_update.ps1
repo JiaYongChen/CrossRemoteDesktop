@@ -10,7 +10,8 @@ $tokens = $null
 $parseErrors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($managementScript, [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count) { throw ($parseErrors -join [Environment]::NewLine) }
-foreach ($name in 'Initialize-UpdateDiagnostics', 'Get-UpdateFileHolders', 'Write-UpdateEvent', 'Set-UpdateStage', 'Get-ProbeFailure',
+foreach ($name in 'Initialize-UpdateDiagnostics', 'Get-UpdateFileHolders', 'Get-UpdateErrorCode', 'Write-UpdateEvent',
+         'Test-ProviderCompatibility', 'Get-ProviderDisposition', 'Assert-ProviderQueueClear', 'Set-UpdateStage', 'Get-ProbeFailure',
          'Get-PackageFiles', 'Assert-LocalItem', 'Test-ReleaseFiles', 'Get-FileDigest',
          'Get-VerifiedFrontend', 'Get-VerifiedDigests', 'Copy-NewPackage', 'New-UpdateLock', 'Invoke-ServiceUpdate') {
     $definitions = @($ast.EndBlock.Statements | Where-Object {
@@ -37,6 +38,9 @@ $files = @('UltraDesktopService.exe', 'UltraDesktopAgent.exe', 'UltraDesktopCred
            'Qt6Core.dll', 'tls\qopensslbackend.dll', 'tls\qschannelbackend.dll', 'platforms\qwindows.dll')
 $ExpectedVersion = ''
 $ExpectedDigest = ''
+$ProviderContract = '6f21dffe871bd3ccae26db0010afdb77335867b869b846fdaa6200ff5f92346c'
+$frontend = 'b' * 64
+$ExpectedFrontendDigest = $frontend
 # Known SHA-256 of the concatenated uppercase file hashes for the seven revision-2
 # fixtures in manifest order. Independent of the production digest calculation.
 $approvedDigest = '0cf03829357f9142125c7a4226dbd2ecd9e8664d491457a3b20bcd536760dd79'
@@ -72,6 +76,32 @@ function Get-TestSnapshot([string]$Directory) {
 
 function Get-ServicePhase { return $script:phase }
 
+# Do not load the registry, process identity or system reboot queue implementations.
+function Get-UpdateApproval { return $script:approval }
+function Save-UpdateApproval([string]$ProviderHash, [string]$OldHash) {
+    if ($ProviderCase -eq 'approval failure') {
+        # Only the first value reached storage. Leave the original snapshot intact for rollback.
+        $script:approval = [pscustomobject]@{ FrontendSHA256 = $frontend; ProviderBuild = $script:approval.ProviderBuild }
+        throw 'Simulated partial approval failure'
+    }
+    $record = "${ProviderContract}:$ProviderHash"
+    if ($OldHash) { $record += ":$OldHash" }
+    $script:approval = [pscustomobject]@{ FrontendSHA256 = $frontend; ProviderBuild = $record }
+}
+function Restore-UpdateApproval($OldApproval) { $script:approval = $OldApproval }
+function Test-ProviderQueue($ProviderPath) { return $script:queued }
+function Register-ProviderReplacement($PendingPath, $ProviderPath) {
+    $script:queueAttempts++
+    if ($ProviderPath -ne (Join-Path $destination $files[2]) -or $PendingPath -ne "$ProviderPath.pending" -or
+        (Get-FileDigest $PendingPath) -ne $script:targetHash -or (Get-FileDigest $ProviderPath) -ne $script:oldHash -or
+        !$script:probeSawNew -or $script:failProbe -or $script:phase -ne 'Running' -or $script:queued -or
+        $script:approval.FrontendSHA256 -ne $frontend -or $script:approval.ProviderBuild -ne $script:pendingBuild) {
+        throw 'Wrong files, authorization or transaction order at queue registration.'
+    }
+    if ($ProviderCase -eq 'queue failure') { throw 'Simulated scheduling failure' }
+    $script:queued = $true
+}
+
 function Stop-UpdateService {
     $script:stops++
     $script:phase = 'Stopped'
@@ -92,7 +122,7 @@ function Start-UpdateService {
 
 function Test-UpdatedService {
     $script:probes++
-    $script:probeSawNew = $script:phase -eq 'Running' -and (Get-TestSnapshot $destination) -ceq $script:newSnapshot
+    $script:probeSawNew = $script:phase -eq 'Running' -and (Get-TestSnapshot $destination) -ceq $script:probeSnapshot
     if ($StaleProcess -and $probes -eq 1) { return $false }
     if ($script:failProbe) { $script:probeFailure = Get-ProbeFailure 7 }
     return ($script:probeSawNew -and !$script:failProbe)
@@ -158,10 +188,66 @@ function Test-Diagnostics {
     Write-Output 'PASS diagnostic stream and probe reasons'
 }
 
+function Test-LegacyProviderCompatibility {
+    # A known binary without an approval record is eligible only under its original contract.
+    $known = @('AEA388D162DE89980E3DDE36A9531689CFD8F702947EBF46F1C4B21A650B92F0',
+               'B8989422E9C426BAF940B732695C3D804C8280B0EA0B1B7624428D75B3101C10')
+    $unknown = 'f' * 64
+    $otherContract = 'd' * 64
+    foreach ($hash in $known) {
+        if (!(Test-ProviderCompatibility $hash '')) { throw "Rejected known legacy provider $hash" }
+        foreach ($record in 'damaged',"${ProviderContract}:$unknown","${otherContract}:$hash") {
+            if (Test-ProviderCompatibility $hash $record) { throw 'Legacy hash bypassed an existing provider record.' }
+        }
+    }
+    if ((Test-ProviderCompatibility $unknown '') -or (Test-ProviderCompatibility ($known[0].Substring(1)) '')) {
+        throw 'Unknown or damaged provider accepted without an approval record.'
+    }
+    $pending = "${ProviderContract}:${unknown}:$($known[0])"
+    if ((Test-ProviderCompatibility $known[0] $pending) -or !(Test-ProviderCompatibility $unknown $pending)) {
+        throw 'A deferred record must authorize only the new provider after reboot.'
+    }
+    $ProviderContract = $otherContract
+    if (Test-ProviderCompatibility $known[0] '') { throw 'Legacy provider allowed with a different contract.' }
+    Write-Output 'PASS legacy provider compatibility'
+}
+
+function Test-PendingProvider([string]$ProviderPath) {
+    $pending = "$ProviderPath.pending"
+    $bytes = [IO.File]::ReadAllBytes($pending)
+    $before = $stops
+    # A repeated management invocation must not overwrite the queued source, even
+    # if the original lock has been released or the pending state was damaged.
+    foreach ($state in 'pending','tampered','missing','orphan') {
+        if ($state -eq 'tampered') { [IO.File]::WriteAllText($pending, 'changed') }
+        if ($state -eq 'missing') { [IO.File]::Delete($pending) }
+        if ($state -eq 'orphan') {
+            $script:queued = $false
+            [IO.File]::WriteAllBytes($pending, $bytes)
+        }
+        Initialize-UpdateDiagnostics
+        $blocked = $false
+        try { Invoke-ServiceUpdate } catch { $blocked = $script:updateStage -eq 'pending' }
+        if (!$blocked -or $queueAttempts -ne 1 -or $stops -ne $before -or
+            (Get-TestSnapshot $destination) -cne $probeSnapshot -or $approval.ProviderBuild -ne $pendingBuild) {
+            throw "Pending provider did not block a conflicting update: $state"
+        }
+    }
+    # Simulate Windows completing the queued rename inside this temporary directory only.
+    [IO.File]::Replace($pending, $ProviderPath, "$ProviderPath.previous")
+    $script:probeSnapshot = $newSnapshot
+    Initialize-UpdateDiagnostics
+    Invoke-ServiceUpdate
+    if ($rebootRequired -or $queueAttempts -ne 1 -or $stops -ne $before -or [IO.File]::Exists($pending) -or
+        (Get-TestSnapshot $destination) -cne $newSnapshot -or $approval.ProviderBuild -ne "${ProviderContract}:$targetHash") {
+        throw 'Reboot did not restore the normal approved state.'
+    }
+}
+
 function Test-UpdateCase([string]$CaseName, [string]$InitialPhase = 'Running',
                          [switch]$Identical, [switch]$RejectProbe, [switch]$LockFile,
                          [switch]$Partial, [switch]$CheckDigest, [switch]$WrongDigest, [switch]$Legacy,
-                         [switch]$StaleProcess, [switch]$LockProvider, [switch]$RejectRestore) {
+                         [switch]$StaleProcess, [switch]$LockProvider, [switch]$RejectRestore, [string]$ProviderCase) {
     $caseRoot = Join-Path $fixtureRoot $CaseName
     $script:Source = Join-Path $caseRoot 'Release files'
     $script:destination = Join-Path $caseRoot 'Installed files'
@@ -172,11 +258,12 @@ function Test-UpdateCase([string]$CaseName, [string]$InitialPhase = 'Running',
         }
     }
     $script:ExpectedDigest = ''
-    if ($CheckDigest) { $script:ExpectedDigest = $approvedDigest }
+    if ($CheckDigest -or $ProviderCase) { $script:ExpectedDigest = $approvedDigest }
     if ($WrongDigest) { $script:ExpectedDigest = 'f' + $approvedDigest.Substring(1) }
     $unchanged = @()
     for ($index = 0; $index -lt $files.Count; $index++) {
         $installedRevision = if ($Identical -or ($Partial -and $index -ne 0 -and $index -ne 4)) { 2 } else { 1 }
+        if ($ProviderCase -eq 'provider only' -and $index -ne 2) { $installedRevision = 2 }
         New-TestBinary (Join-Path $Source $files[$index]) 2 $index
         if ($Legacy -and ($files[$index] -like 'platforms\*' -or $files[$index] -like 'Qt6*')) { continue }
         $installed = Join-Path $destination $files[$index]
@@ -188,6 +275,31 @@ function Test-UpdateCase([string]$CaseName, [string]$InitialPhase = 'Running',
     [IO.File]::WriteAllText($sentinel, $marker)
     $original = Get-TestSnapshot $destination
     $script:newSnapshot = Get-TestSnapshot $Source
+    $script:probeSnapshot = $newSnapshot
+    $provider = Join-Path $destination $files[2]
+    $script:providerFile = $provider
+    $script:oldHash = Get-FileDigest $provider
+    $script:targetHash = Get-FileDigest (Join-Path $Source $files[2])
+    $script:pendingBuild = "${ProviderContract}:${targetHash}:$oldHash"
+    $previousBuild = "${ProviderContract}:$oldHash"
+    $script:queueAttempts = 0
+    $script:queued = $false
+    if ($ProviderCase) {
+        # A real file lock, but no interaction with a real sign-in process.
+        function Get-UpdateFileHolders([string]$Path) {
+            if ($Path -ne $script:providerFile) { return }
+            @{ pid = 1234; name = 'LogonUI.exe'; systemLogonUI = $ProviderCase -ne 'impostor' }
+            if ($ProviderCase -eq 'mixed holders') { @{ pid = 5678; name = 'other.exe'; systemLogonUI = $false } }
+        }
+        if ($ProviderCase -eq 'wrong contract') { $previousBuild = ('d' * 64) + ":$oldHash" }
+        if ($ProviderCase -eq 'wrong hash') { $previousBuild = "${ProviderContract}:" + ('d' * 64) }
+        if ($ProviderCase -eq 'no record') { $previousBuild = '' }
+        $mixed = $newSnapshot.Split('|')
+        $mixed[2] = $original.Split('|')[2]
+        $script:probeSnapshot = $mixed -join '|'
+    }
+    $previousApproval = [pscustomobject]@{ FrontendSHA256 = ('c' * 64); ProviderBuild = $previousBuild }
+    $script:approval = $previousApproval
     $script:phase = $InitialPhase
     $script:starts = 0
     $script:stops = 0
@@ -210,8 +322,8 @@ function Test-UpdateCase([string]$CaseName, [string]$InitialPhase = 'Running',
         foreach ($path in $unchanged) {
             $readLocks += [IO.File]::Open($path, 'Open', 'Read', 'Read')
         }
-        if ($LockProvider) {
-            $readLocks += [IO.File]::Open((Join-Path $destination $files[2]), 'Open', 'Read', 'Read')
+        if ($LockProvider -or $ProviderCase) {
+            $readLocks += [IO.File]::Open($provider, 'Open', 'Read', 'Read')
         }
         try {
             $output = @(Invoke-ServiceUpdate)
@@ -229,6 +341,8 @@ function Test-UpdateCase([string]$CaseName, [string]$InitialPhase = 'Running',
     }
     $errors = @($events | Where-Object { $_.kind -eq 'error' })
     $rollbacks = @($events | Where-Object { $_.kind -eq 'rollback' })
+    $incompatible = $ProviderCase -in 'wrong hash','wrong contract','no record'
+    $expectRollback = $RejectProbe -or $LockFile -or $ProviderCase -in 'queue failure','approval failure'
     if ($failure) {
         if ($errors.Count -ne 1 -or !$errors[0].message -or $errors[0].line -le 0) {
             throw "Expected one detailed failure in $CaseName"
@@ -254,7 +368,7 @@ function Test-UpdateCase([string]$CaseName, [string]$InitialPhase = 'Running',
                                $errors[0].message -notlike '*configured port*')) {
             throw 'Lost the original health check failure'
         }
-        if ($RejectProbe -or $LockFile) {
+        if ($expectRollback) {
             $expected = if ($RejectRestore) { 'failed' } else { 'succeeded' }
             if ($rollbacks.Count -ne 1 -or $rollbacks[0].rollback -ne $expected -or
                 [array]::IndexOf($events, $rollbacks[0]) -le [array]::IndexOf($events, $errors[0])) {
@@ -266,12 +380,26 @@ function Test-UpdateCase([string]$CaseName, [string]$InitialPhase = 'Running',
     }
     if ([IO.File]::ReadAllText($sentinel) -cne $marker) { throw "Authorization changed in $CaseName" }
     if ((Get-TestSnapshot $Source) -cne $newSnapshot) { throw "Source was modified in $CaseName" }
-    if ($LockProvider) {
+    if ($failure -and ($queued -or $rebootRequired -or [IO.File]::Exists("$provider.pending") -or
+        $approval.FrontendSHA256 -ne $previousApproval.FrontendSHA256 -or $approval.ProviderBuild -ne $previousBuild -or
+        $queueAttempts -ne [int]($ProviderCase -eq 'queue failure'))) {
+        throw "Failed transaction left a staged provider, a queue entry or changed approval in $CaseName"
+    }
+    if ($LockProvider -or $incompatible -or $ProviderCase -in 'impostor','mixed holders') {
         if (!$failure -or $stops -or $starts -or $probes -or (Get-TestSnapshot $destination) -cne $original) {
             throw 'A locked provider must block the update before service stop.'
         }
+        if ($incompatible -and ($errors[0].stage -ne 'compatibility' -or $errors[0].code -ne 32 -or
+            $errors[0].file -ne $files[2] -or $errors[0].holders.Count -ne 1 -or
+            $errors[0].holders[0].pid -ne 1234 -or $errors[0].holders[0].name -ne 'LogonUI.exe')) {
+            throw "Missing compatibility failure or lock owner in $CaseName"
+        }
+        if ($ProviderCase -eq 'mixed holders' -and ($errors[0].stage -ne 'inuse' -or
+            $errors[0].holders.Count -ne 2 -or 5678 -notin $errors[0].holders.pid)) {
+            throw 'Mixed lock owners were not reported.'
+        }
     } elseif ($RejectRestore) {
-        if (!$failure -or $failure.Exception.Message -notlike 'Rollback incomplete*' -or
+        if (!$failure -or !$script:rollbackFailed -or $failure.Exception.Message -notlike 'Rollback incomplete*' -or
             $rollbacks[0].message -notlike '*restart failure*' -or ![IO.Directory]::Exists($rollbacks[0].backup)) {
             throw 'Missing rollback failure or backup directory.'
         }
@@ -283,8 +411,14 @@ function Test-UpdateCase([string]$CaseName, [string]$InitialPhase = 'Running',
             (Get-TestSnapshot $destination) -cne $original) {
             throw "Digest rejection must not disturb the installed service in $CaseName"
         }
-    } elseif ($RejectProbe -or $LockFile) {
+    } elseif ($expectRollback) {
         if (!$failure) { throw "Expected update failure in $CaseName" }
+        if ($ProviderCase -eq 'queue failure' -and $failure.Exception.Message -notlike '*Simulated scheduling failure*') {
+            throw $failure
+        }
+        if ($ProviderCase -eq 'approval failure' -and $failure.Exception.Message -notlike '*Simulated partial approval failure*') {
+            throw $failure
+        }
         if ($LockFile -and (!$lockAcquired -or $probes)) { throw "File lock did not block replacement in $CaseName" }
         if ($RejectProbe -and (!$probes -or !$probeSawNew)) { throw "Probe never saw the new release in $CaseName" }
         if ($phase -ne $InitialPhase -or (Get-TestSnapshot $destination) -cne $original) {
@@ -296,6 +430,22 @@ function Test-UpdateCase([string]$CaseName, [string]$InitialPhase = 'Running',
         if ($InitialPhase -eq 'Running' -and (!$starts -or $startedSnapshots[-1] -cne $original)) {
             throw "Original files must be restored before restarting in $CaseName"
         }
+    } elseif ($ProviderCase) {
+        if ($failure) { throw $failure }
+        $warnings = @($events | Where-Object { $_.kind -eq 'warning' -and $_.stage -eq 'inuse' })
+        if ($warnings.Count -ne 1 -or $warnings[0].file -ne $files[2] -or
+            $warnings[0].holders[0].pid -ne 1234 -or $warnings[0].holders[0].name -ne 'LogonUI.exe') {
+            throw "Missing deferred provider warning in $CaseName"
+        }
+        if ($ProviderCase -eq 'provider only' -and ($starts -or $stops)) {
+            throw 'Deferring the only changed file must not disrupt a healthy running service.'
+        }
+        if (!$rebootRequired -or !$queued -or $queueAttempts -ne 1 -or !$probeSawNew -or
+            $phase -ne 'Running' -or (Get-TestSnapshot $destination) -cne $probeSnapshot -or
+            (Get-FileDigest "$provider.pending") -ne $targetHash -or $approval.ProviderBuild -ne $pendingBuild) {
+            throw "Invalid pending-reboot installation in $CaseName"
+        }
+        Test-PendingProvider $provider
     } else {
         if ($failure) { throw $failure }
         if ($phase -ne 'Running' -or (Get-TestSnapshot $destination) -cne $newSnapshot) {
@@ -343,6 +493,7 @@ function Test-InstallPackage([string]$Build, [switch]$RejectDigest) {
 }
 
 try {
+    Test-LegacyProviderCompatibility
     Test-InstallPackage 'Debug'
     Test-InstallPackage 'Release'
     Test-InstallPackage 'Release' -RejectDigest
@@ -385,6 +536,11 @@ try {
     Test-UpdateCase 'probe rollback restart failed' -RejectProbe -RejectRestore
     Test-UpdateCase 'locked provider' -LockProvider
     Test-UpdateCase 'locked TLS plugin' -LockFile
+    foreach ($scenario in 'compatible','provider only','wrong contract','wrong hash','no record','impostor',
+                         'mixed holders','approval failure','queue failure') {
+        Test-UpdateCase "provider $scenario" -ProviderCase $scenario
+    }
+    Test-UpdateCase 'provider health check failure' -ProviderCase 'compatible' -RejectProbe
 } finally {
     $resolved = (Resolve-Path -LiteralPath $fixtureRoot).ProviderPath
     if ($resolved -ne (Join-Path $tempParent $fixtureName) -or

@@ -486,6 +486,10 @@ Remote app %1, RDCP %2</translation>
 <context>
     <name>MainWindow</name>
     <message>
+        <source>登录组件将在下次重启电脑时替换，无需立即重启。</source>
+        <translation>Windows will replace the sign-in component at the next restart. You can keep working.</translation>
+    </message>
+    <message>
         <source>极域桌面</source>
         <translation>UltraDesktop</translation>
     </message>
@@ -729,6 +733,30 @@ Remote app %1, RDCP %2</translation>
 </context>
 <context>
     <name>ServiceUpdateDiagnostics</name>
+    <message>
+        <source>核验登录组件兼容性</source>
+        <translation>Check sign-in component compatibility</translation>
+    </message>
+    <message>
+        <source>暂存新版登录组件</source>
+        <translation>Stage the new sign-in component</translation>
+    </message>
+    <message>
+        <source>登记重启时替换登录组件</source>
+        <translation>Schedule sign-in component replacement at restart</translation>
+    </message>
+    <message>
+        <source>核验待重启的登录组件</source>
+        <translation>Verify the sign-in component pending restart</translation>
+    </message>
+    <message>
+        <source>已登记在下次重启时替换登录组件</source>
+        <translation>Sign-in component replacement scheduled for the next restart</translation>
+    </message>
+    <message>
+        <source>无法确认原登录组件与新版服务兼容，已保留原有服务组件。</source>
+        <translation>Compatibility between the installed sign-in component and the new service could not be verified. The existing service components were kept.</translation>
+    </message>
     <message>
         <source>检查服务状态</source>
         <translation>Check service status</translation>
@@ -1276,6 +1304,34 @@ Remote app %1, RDCP %2</translation>
 </context>
 <context>
     <name>UnattendedController</name>
+    <message>
+        <source>无法读取登录组件的更新记录。</source>
+        <translation>Could not read the sign-in component update record.</translation>
+    </message>
+    <message>
+        <source>登录组件的更新记录或文件校验失败。请检查安装目录和更新日志。</source>
+        <translation>The sign-in component update record or files failed verification. Check the installation folder and update log.</translation>
+    </message>
+    <message>
+        <source>登录组件未替换成功，且暂存文件已丢失。请检查更新日志。</source>
+        <translation>The sign-in component was not replaced and the staged file is missing. Check the update log.</translation>
+    </message>
+    <message>
+        <source>待重启的更新与当前程序包不符。请先重启电脑完成原更新。</source>
+        <translation>The update pending restart does not match this package. Restart your computer to finish the previous update first.</translation>
+    </message>
+    <message>
+        <source>无法确认 Windows 已安排替换登录组件。请检查更新日志和系统事件日志。</source>
+        <translation>Could not confirm that Windows scheduled the sign-in component replacement. Check the update log and the Windows System event log.</translation>
+    </message>
+    <message>
+        <source>登录组件待重启，但服务状态或主程序授权校验失败。请重启电脑后重试。</source>
+        <translation>The sign-in component is pending restart, but the service status or application authorization check failed. Restart your computer and try again.</translation>
+    </message>
+    <message>
+        <source>无法确认登录组件的待重启更新。请检查更新日志。</source>
+        <translation>Could not verify the sign-in component update pending restart. Check the update log.</translation>
+    </message>
     <message>
         <source>配置读取失败</source>
         <translation>Unable to read settings</translation>

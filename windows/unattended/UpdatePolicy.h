@@ -14,7 +14,9 @@
 
 namespace Unattended::UpdatePolicy {
 
-enum class Decision { Unchanged, Install, Start, Update, InvalidPackage, InvalidInstallation, NewerInstalled };
+enum class Decision {
+    Unchanged, Install, Start, Update, PendingReboot, InvalidPending, InvalidPackage, InvalidInstallation, NewerInstalled
+};
 enum class Registration { Missing, Stopped, Running, Invalid };
 
 // 由管理员批准的安装/更新写入服务项。校验目标进程的实际映像，不能信任管道请求自报的摘要。

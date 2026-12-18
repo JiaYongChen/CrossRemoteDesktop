@@ -38,7 +38,17 @@ endforeach()
 append_binary("${qt}/plugins" "platforms/qwindows${qt_suffix}.dll")
 
 string(SHA256 digest "${hashes}")
+# Compare the provider's implementation and its local IPC contract, not the
+# application version. Normalize line endings across Windows checkouts.
+set(provider_inputs "")
+foreach(input Provider.cpp Provider.def LocalProtocol.h SignInFrame.h SignInWindow.h ControlPipe.h Console.h)
+    file(READ "${CMAKE_CURRENT_LIST_DIR}/${input}" content)
+    string(REPLACE "\r\n" "\n" content "${content}")
+    string(SHA256 source_hash "${content}")
+    string(APPEND provider_inputs "${source_hash}")
+endforeach()
+string(SHA256 provider_contract "${provider_inputs}")
 file(SHA256 "${CMAKE_CURRENT_LIST_DIR}/Manage-Unattended.ps1" script)
-string(APPEND body "};\ninline constexpr char Configuration[] = \"${flavour}\";\ninline constexpr char Digest[] = \"${digest}\";\ninline constexpr char Script[] = \"${script}\";\n}\n")
+string(APPEND body "};\ninline constexpr char Configuration[] = \"${flavour}\";\ninline constexpr char Digest[] = \"${digest}\";\ninline constexpr char ProviderContract[] = \"${provider_contract}\";\ninline constexpr char Script[] = \"${script}\";\n}\n")
 file(WRITE "${header}.tmp" "${body}")
 configure_file("${header}.tmp" "${header}" COPYONLY)

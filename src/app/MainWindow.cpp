@@ -136,6 +136,13 @@ MainWindow::MainWindow(SettingsManager *settings, QWidget *parent)
 #ifdef Q_OS_WIN
     auto* unattended = new UnattendedController(this, m_settings, m_settingsDialog);
     connect(unattended, &UnattendedController::listenerStatusChanged, this, &MainWindow::setServerStatus);
+    connect(unattended, &UnattendedController::providerUpdateScheduled, this, [this] {
+        const auto notice = tr("登录组件将在下次重启电脑时替换，无需立即重启。");
+        if (!isVisible() && m_trayIcon && m_trayIcon->isVisible() && QSystemTrayIcon::supportsMessages())
+            m_trayIcon->showMessage(windowTitle(), notice, QSystemTrayIcon::Information);
+        else
+            statusBar()->showMessage(notice, 15000);
+    });
     QTimer::singleShot(0, unattended, &UnattendedController::start);
 #else
     QTimer::singleShot(500, this, &MainWindow::startServer);

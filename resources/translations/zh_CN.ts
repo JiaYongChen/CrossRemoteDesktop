@@ -612,6 +612,10 @@
         <source>无法读取本机识别码</source>
         <translation type="unfinished"></translation>
     </message>
+    <message>
+        <source>登录组件将在下次重启电脑时替换，无需立即重启。</source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 <context>
     <name>NavPanel</name>
@@ -942,6 +946,30 @@
     </message>
     <message>
         <source>占用进程</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>核验登录组件兼容性</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>暂存新版登录组件</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>登记重启时替换登录组件</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>核验待重启的登录组件</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>已登记在下次重启时替换登录组件</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法确认原登录组件与新版服务兼容，已保留原有服务组件。</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
@@ -1349,6 +1377,34 @@
     </message>
     <message>
         <source>已取消管理员授权。仍可连接其他电脑。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法读取登录组件的更新记录。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>登录组件的更新记录或文件校验失败。请检查安装目录和更新日志。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>登录组件未替换成功，且暂存文件已丢失。请检查更新日志。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>待重启的更新与当前程序包不符。请先重启电脑完成原更新。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法确认 Windows 已安排替换登录组件。请检查更新日志和系统事件日志。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>登录组件待重启，但服务状态或主程序授权校验失败。请重启电脑后重试。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法确认登录组件的待重启更新。请检查更新日志。</source>
         <translation type="unfinished"></translation>
     </message>
 </context>

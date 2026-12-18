@@ -30,6 +30,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 
+#include "ProviderUpdate.h"
 #include "ServiceHealth.h"
 #include "UpdateManifest.h"
 #include "UpdatePolicy.h"
@@ -123,6 +124,35 @@ Inspection inspectInstallation(const QString& source, const QString& version) {
                 {}, static_cast<DWORD>(err)};
     if (QString::fromWCharArray(image.data()).compare('"' + executable + '"', Qt::CaseInsensitive) != 0)
         return {Decision::InvalidInstallation, UnattendedController::tr("已注册的服务路径与预期安装路径不一致。"), executable};
+    const auto provider = QString::fromLatin1(ProviderUpdate::Provider);
+    std::array<wchar_t, 64 * 3 + 3> record{};
+    DWORD recordBytes = sizeof(record);
+    err = RegGetValueW(HKEY_LOCAL_MACHINE, serviceKey, L"ProviderBuild", RRF_RT_REG_SZ,
+                       nullptr, record.data(), &recordBytes);
+    if (err != ERROR_FILE_NOT_FOUND && (err != ERROR_SUCCESS || recordBytes <= sizeof(wchar_t)
+                                        || recordBytes % sizeof(wchar_t)))
+        return {Decision::InvalidPending, UnattendedController::tr("无法读取登录组件的更新记录。"), provider};
+    const auto build = err == ERROR_FILE_NOT_FOUND ? QString{} :
+        QString::fromWCharArray(record.data(), recordBytes / sizeof(wchar_t) - 1);
+    const auto pending = ProviderUpdate::inspect(destination, Package::Files, expected, Package::ProviderContract,
+                                                build, ProviderUpdate::registeredReplacement);
+    switch (pending) {
+    case ProviderUpdate::State::Normal: break;
+    case ProviderUpdate::State::InvalidRecord:
+        return {Decision::InvalidPending, UnattendedController::tr("登录组件的更新记录或文件校验失败。请检查安装目录和更新日志。"), provider};
+    case ProviderUpdate::State::MissingStagedFile:
+        return {Decision::InvalidPending, UnattendedController::tr("登录组件未替换成功，且暂存文件已丢失。请检查更新日志。"), provider};
+    case ProviderUpdate::State::DifferentPackage:
+        return {Decision::InvalidPending, UnattendedController::tr("待重启的更新与当前程序包不符。请先重启电脑完成原更新。"), provider};
+    case ProviderUpdate::State::InvalidQueue:
+        return {Decision::InvalidPending, UnattendedController::tr("无法确认 Windows 已安排替换登录组件。请检查更新日志和系统事件日志。"), provider};
+    case ProviderUpdate::State::Scheduled:
+        if (status != Registration::Running || startup != SERVICE_AUTO_START
+            || frontend != UpdatePolicy::registeredFrontend()
+            || ServiceHealth::checkResponse(ServiceHealth::query(), version) != ServiceHealth::ProbeExit::Success)
+            return {Decision::InvalidPending, UnattendedController::tr("登录组件待重启，但服务状态或主程序授权校验失败。请重启电脑后重试。"), provider};
+        return {Decision::PendingReboot};
+    }
     const auto installed = UpdatePolicy::digest(destination, Package::Files, true, &failedItem);
     const auto decision = UpdatePolicy::decide(expected, package, installed,
         version, status == Registration::Running ? runningServiceVersion() : QString{}, status,
@@ -202,13 +232,28 @@ void UnattendedController::start() {
     }
     m_busy = true;
     emit listenerStatusChanged(State::Starting, 0, {});
+    inspect(false);
+}
+
+void UnattendedController::inspect(bool verifySchedule) {
     QtConcurrent::run(inspectInstallation, QCoreApplication::applicationDirPath(),
-                      QCoreApplication::applicationVersion()).then(this, [this](const Inspection& inspection) {
+                      QCoreApplication::applicationVersion()).then(this, [this, verifySchedule](const Inspection& inspection) {
         if (QCoreApplication::closingDown()) return;
+        // 3010 只表示脚本登记了重启操作。复核失败时不再次提权或执行更新。
+        if (inspection.decision == Decision::InvalidPending
+            || (verifySchedule && inspection.decision != Decision::PendingReboot)) {
+            m_diagnostics = std::make_unique<ServiceUpdateDiagnostics>(Operation::Inspect);
+            failManagement("pending", inspection.reason.isEmpty() ? tr("无法确认登录组件的待重启更新。请检查更新日志。")
+                                                                 : inspection.reason, inspection.error, inspection.file);
+            return;
+        }
         switch (inspection.decision) {
         case Decision::Install: runManagement(Operation::Install); return;
         case Decision::Update: runManagement(Operation::Update); return;
         case Decision::Start: runManagement(Operation::Start); return;
+        case Decision::PendingReboot:
+            if (verifySchedule) emit providerUpdateScheduled();
+            [[fallthrough]];
         case Decision::Unchanged:
             m_busy = false;
             m_active = true;
@@ -249,7 +294,7 @@ void UnattendedController::runManagement(Operation operation) {
     const auto powershell = std::wstring(system) + L"\\WindowsPowerShell\\v1.0\\powershell.exe";
     auto args = m_diagnostics->powershellArguments(script, dir, QCoreApplication::applicationVersion(),
         QString::fromLatin1(Unattended::Package::Configuration), QString::fromLatin1(Unattended::Package::Digest),
-        QString::fromLatin1(frontend.toHex()));
+        QString::fromLatin1(frontend.toHex()), QString::fromLatin1(Unattended::Package::ProviderContract));
     // ShellExecuteEx 需要一条参数字符串。命令模板只含单引号，动态路径均为单独编码的数据。
     args.last() = '"' + args.last() + '"';
     const auto arguments = args.join(' ').toStdWString();
@@ -298,8 +343,12 @@ void UnattendedController::failManagement(const QString& stage, const QString& r
 void UnattendedController::finishManagement(unsigned long code, bool scriptResult) {
     auto diagnostics = std::move(m_diagnostics);
     diagnostics->finish(code, scriptResult);
-    m_busy = false;
     if (QCoreApplication::closingDown()) return;
+    if (diagnostics->rebootRequired()) {
+        inspect(true);
+        return;
+    }
+    m_busy = false;
     if (code == ERROR_SUCCESS) {
         m_active = true;
         qCInfo(lcServer) << "Unattended service verified";

@@ -94,7 +94,8 @@ ServiceUpdateDiagnostics::ServiceUpdateDiagnostics(Operation operation, const QS
 ServiceUpdateDiagnostics::~ServiceUpdateDiagnostics() = default;
 
 QStringList ServiceUpdateDiagnostics::powershellArguments(const QString& script, const QString& source,
-    const QString& version, const QString& configuration, const QString& digest, const QString& frontendDigest)
+    const QString& version, const QString& configuration, const QString& digest, const QString& frontendDigest,
+    const QString& providerContract)
 {
     // Qt 创建一次性本地管道。提升后的进程只写管道，不接受日志路径，不授予服务器模拟权限。
     const auto name = QStringLiteral("UltraDesktop.Update.") + QUuid::createUuid().toString(QUuid::Id128);
@@ -109,7 +110,8 @@ QStringList ServiceUpdateDiagnostics::powershellArguments(const QString& script,
     // 路径等外部数据不参与命令语法，& 仍由系统按原有执行策略加载已锁定的脚本。
     const QJsonObject data{{"pipe", m_channel ? name : QString{}}, {"script", script}, {"source", source},
         {"action", m_operation == Operation::Install ? "Install" : "Update"}, {"version", version},
-        {"configuration", configuration}, {"digest", digest}, {"frontend", frontendDigest}};
+        {"configuration", configuration}, {"digest", digest}, {"frontend", frontendDigest},
+        {"providerContract", providerContract}};
     const auto payload = QString::fromLatin1(QJsonDocument(data).toJson(QJsonDocument::Compact).toBase64());
     const auto command = QStringLiteral(R"PS(
 $ErrorActionPreference = 'Stop'
@@ -128,7 +130,7 @@ if ($p.pipe) {
 $result = 0
 try {
     $LASTEXITCODE = 0
-    & $p.script -Action $p.action -Source $p.source -Configuration $p.configuration -ExpectedVersion $p.version -ExpectedDigest $p.digest -ExpectedFrontendDigest $p.frontend -Diagnostics $writer
+    & $p.script -Action $p.action -Source $p.source -Configuration $p.configuration -ExpectedVersion $p.version -ExpectedDigest $p.digest -ExpectedFrontendDigest $p.frontend -ProviderContract $p.providerContract -Diagnostics $writer
     $result = $LASTEXITCODE
 } catch {
     $result = 1
@@ -198,6 +200,11 @@ QString ServiceUpdateDiagnostics::stageName(const QString& stage)
     if (stage == "lock") return tr("获取更新锁");
     if (stage == "inventory") return tr("比对已安装组件");
     if (stage == "inuse") return tr("检查组件占用");
+    if (stage == "compatibility") return tr("核验登录组件兼容性");
+    if (stage == "stageProvider") return tr("暂存新版登录组件");
+    if (stage == "scheduleProvider") return tr("登记重启时替换登录组件");
+    if (stage == "pending") return tr("核验待重启的登录组件");
+    if (stage == "rebootRequired") return tr("已登记在下次重启时替换登录组件");
     if (stage == "backup") return tr("暂存并备份组件");
     if (stage == "stop") return tr("停止服务");
     if (stage == "replace") return tr("替换服务组件");
@@ -237,8 +244,10 @@ void ServiceUpdateDiagnostics::record(const QJsonObject& event)
     const auto backup = clean(event.value("backup").toString());
     const auto line = event.value("line").toInt();
     QStringList holders;
-    if (kind == "error" && (stage == "inventory" || stage == "inuse" || stage == "replace")
-        && (code.toInt() == 32 || code.toInt() == 33)) {
+    const bool fileConflict = (code.toInt() == 32 || code.toInt() == 33);
+    if (fileConflict && ((kind == "warning" && stage == "inuse")
+        || (kind == "error" && (stage == "inventory" || stage == "inuse" || stage == "replace"
+                                 || stage == "compatibility")))) {
         holders = processHolders(event.value("holders").toArray());
         if (holders.isEmpty()) holders << tr("未能确认占用进程");
         const auto omitted = event.value("holdersOmitted").toInt();
@@ -256,13 +265,18 @@ void ServiceUpdateDiagnostics::record(const QJsonObject& event)
     append(entry);
 
     // 回滚、清理及后续错误不能覆盖第一次失败的现场。
-    if (m_reason.isEmpty() && (kind == "stage" || kind == "error")) {
+    if (!m_hasError && (kind == "stage" || kind == "error")) {
         if (m_stage != stage || !file.isEmpty()) m_file = file;
         m_stage = stage;
         if (kind == "error") {
+            m_hasError = true;
             m_holders = holders;
             m_reason = message;
             m_detailCode = detail;
+            if (stage == "compatibility" && fileConflict) {
+                m_reason = tr("无法确认原登录组件与新版服务兼容，已保留原有服务组件。");
+                if (!message.isEmpty()) m_reason += '\n' + message;
+            }
             // 探针返回值独立于 Win32 错误码和管理脚本退出码。原始脚本异常保留在日志中。
             if (stage == "health") {
                 switch (probe) {
@@ -292,11 +306,14 @@ void ServiceUpdateDiagnostics::finish(unsigned long code, bool scriptResult)
     m_scriptResult = scriptResult;
     m_channel.reset();
     if (scriptResult && code == 23) m_rollback = QStringLiteral("failed");
-    if (code && m_reason.isEmpty()) {
+    auto entry = (scriptResult ? QStringLiteral("end exit=%1") : QStringLiteral("end error=%1")).arg(code);
+    if (rebootRequired()) {
+        entry += " " + stageName("rebootRequired");
+    } else if (code && m_reason.isEmpty()) {
         m_reason = tr("未收到具体错误。请检查 Windows PowerShell 和系统事件日志。");
         append("error " + m_stage + " " + m_reason);
     }
-    append((scriptResult ? QStringLiteral("end exit=%1") : QStringLiteral("end error=%1")).arg(code));
+    append(entry);
 }
 
 QString ServiceUpdateDiagnostics::logPath() const
@@ -304,9 +321,17 @@ QString ServiceUpdateDiagnostics::logPath() const
     return m_path;
 }
 
+bool ServiceUpdateDiagnostics::rebootRequired() const
+{
+    // 只有更新脚本可用此退出码确认已登记重启替换。管道事件本身不能表示成功。
+    return m_scriptResult && m_exitCode == ERROR_SUCCESS_REBOOT_REQUIRED
+           && (m_operation == Operation::Update || m_operation == Operation::Start)
+           && !m_hasError && m_rollback.isEmpty();
+}
+
 bool ServiceUpdateDiagnostics::canRetry() const
 {
-    return m_rollback != "failed" && m_exitCode != 0;
+    return m_rollback != "failed" && m_exitCode != 0 && !rebootRequired();
 }
 
 QString ServiceUpdateDiagnostics::title() const
@@ -344,6 +369,7 @@ QList<QPair<QString, QString>> ServiceUpdateDiagnostics::details() const
 
 QString ServiceUpdateDiagnostics::summary() const
 {
+    if (rebootRequired()) return stageName("rebootRequired");
     QStringList lines;
     for (const auto& [label, value] : details()) lines << label + "  " + value;
     return lines.join('\n');

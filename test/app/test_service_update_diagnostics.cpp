@@ -81,6 +81,65 @@ private slots:
         }
     }
 
+    void incompatibleProviderRetainsLockDetails()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ServiceUpdateDiagnostics diagnostics(Operation::Update, dir.path());
+        diagnostics.record({{"kind", "error"}, {"stage", "compatibility"},
+                            {"file", "UltraDesktopCredentialProvider.dll"}, {"code", 33},
+                            {"holders", QJsonArray{QJsonObject{{"pid", 2718}, {"name", "LogonUI.exe"}}}},
+                            {"message", Failure}});
+        diagnostics.finish(1);
+        QVERIFY(!diagnostics.rebootRequired());
+        QVERIFY(diagnostics.canRetry());
+        QVERIFY(diagnostics.summary().contains("无法确认原登录组件与新版服务兼容，已保留原有服务组件。"));
+        QFile log(diagnostics.logPath());
+        QVERIFY(log.open(QIODevice::ReadOnly));
+        for (const auto& output : {QString::fromUtf8(log.readAll()), diagnostics.summary()}) {
+            QVERIFY(output.contains("核验登录组件兼容性"));
+            QVERIFY(output.contains("UltraDesktopCredentialProvider.dll"));
+            QVERIFY(output.contains("LogonUI.exe (PID 2718)"));
+            QVERIFY(output.contains("33"));
+            QVERIFY(output.contains(Failure));
+        }
+    }
+
+    void rebootRequiredOnlyOnSuccessfulUpdate()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        // 即使诊断管道不可用，也能可信地识别脚本退出码。
+        for (const auto operation : {Operation::Start, Operation::Update, Operation::Inspect, Operation::Install}) {
+            ServiceUpdateDiagnostics diagnostics(operation, dir.path());
+            QVERIFY(!diagnostics.rebootRequired());
+            diagnostics.finish(3010);
+            const bool deferred = operation == Operation::Update || operation == Operation::Start;
+            QCOMPARE(diagnostics.rebootRequired(), deferred);
+            QCOMPARE(diagnostics.canRetry(), !deferred);
+            QCOMPARE(diagnostics.summary().contains("已登记在下次重启时替换登录组件"), deferred);
+        }
+        ServiceUpdateDiagnostics systemError(Operation::Update, dir.path());
+        systemError.record({{"kind", "success"}, {"stage", "rebootRequired"}});
+        QVERIFY(!systemError.rebootRequired());
+        systemError.finish(3010, false);
+        QVERIFY(!systemError.rebootRequired());
+        QVERIFY(systemError.canRetry());
+
+        ServiceUpdateDiagnostics error(Operation::Update, dir.path());
+        error.record({{"kind", "error"}, {"stage", "scheduleProvider"}});
+        error.record({{"kind", "stage"}, {"stage", "cleanup"}});
+        error.finish(3010);
+        QVERIFY(!error.rebootRequired());
+        QVERIFY(error.summary().contains("登记重启时替换登录组件"));
+
+        ServiceUpdateDiagnostics rollback(Operation::Update, dir.path());
+        rollback.record({{"kind", "rollback"}, {"stage", "rollback"}, {"rollback", "failed"}});
+        rollback.finish(3010);
+        QVERIFY(!rollback.rebootRequired());
+        QVERIFY(!rollback.canRetry());
+    }
+
     void multipleProcessHolders()
     {
         QTemporaryDir dir;
@@ -256,32 +315,52 @@ private slots:
         QCOMPARE(retry, requestRetry);
     }
 
-    void powershellReportsFailureThroughPipe()
+    void powershellReportsResultThroughPipe_data()
     {
-        // 仅执行临时替身，验证生产参数转义与进程间传输。替身只向诊断流写入一条消息。
+        QTest::addColumn<bool>("deferred");
+        QTest::newRow("busy") << false;
+        QTest::newRow("deferred") << true;
+    }
+
+    void powershellReportsResultThroughPipe()
+    {
+        QFETCH(bool, deferred);
+        // 仅执行临时替身，验证生产参数转义、进程间传输和脚本退出码。
         QTemporaryDir dir(QDir::temp().filePath("UltraDesktop 'fixture' XXXXXX"));
         QVERIFY(dir.isValid());
         QFile script(dir.filePath("test 'update'.ps1"));
         QVERIFY(script.open(QIODevice::WriteOnly));
-        const QByteArray body = R"PS(param(
+        QByteArray body = R"PS(param(
     [IO.TextWriter]$Diagnostics, [string]$Action, [string]$Source,
     [string]$ExpectedVersion, [string]$Configuration,
-    [string]$ExpectedDigest, [string]$ExpectedFrontendDigest
+    [string]$ExpectedDigest, [string]$ExpectedFrontendDigest, [string]$ProviderContract
 )
 if ($Action -cne 'Update' -or $Source -ne $PSScriptRoot -or
     $ExpectedVersion -ne '5.0.0' -or $Configuration -ne 'Debug' -or
-    $ExpectedDigest -cne ('a' * 64) -or $ExpectedFrontendDigest -cne ('b' * 64)) { exit 42 }
+    $ExpectedDigest -cne ('a' * 64) -or $ExpectedFrontendDigest -cne ('b' * 64) -or
+    $ProviderContract -cne ('c' * 64)) { exit 42 }
+)PS";
+        if (deferred) {
+            body += R"PS(
+$Diagnostics.WriteLine('{"kind":"warning","stage":"inuse","file":"UltraDesktopCredentialProvider.dll","code":32,"holders":[{"pid":2718,"name":"LogonUI.exe"}]}')
+$Diagnostics.WriteLine('{"kind":"success","stage":"rebootRequired","file":"UltraDesktopCredentialProvider.dll"}')
+$Diagnostics.Flush()
+exit 3010
+)PS";
+        } else {
+            body += R"PS(
 $Diagnostics.WriteLine('{"kind":"error","stage":"inuse","file":"UltraDesktopAgent.exe","message":"pipe fixture busy","code":32,"holders":[{"pid":3141,"name":"FixtureHost.exe"}]}')
 $Diagnostics.Flush()
 exit 1
 )PS";
+        }
         QCOMPARE(script.write(body), body.size());
         script.close();
 
         ServiceUpdateDiagnostics diagnostics(Operation::Update, dir.path());
         const auto args = diagnostics.powershellArguments(QDir::toNativeSeparators(script.fileName()),
             QDir::toNativeSeparators(dir.path()), QStringLiteral("5.0.0"), QStringLiteral("Debug"),
-            QString(64, 'a'), QString(64, 'b'));
+            QString(64, 'a'), QString(64, 'b'), QString(64, 'c'));
         QVERIFY(args.contains("-NoProfile"));
         QVERIFY(args.contains("-NonInteractive"));
         QVERIFY(args.contains("-Command"));
@@ -301,11 +380,25 @@ exit 1
         diagnostics.drain(pid);
         QCOMPARE(process.state(), QProcess::NotRunning);
         QCOMPARE(process.exitStatus(), QProcess::NormalExit);
-        QCOMPARE(process.exitCode(), 1);
+        QCOMPARE(process.exitCode(), deferred ? 3010 : 1);
         diagnostics.finish(static_cast<unsigned long>(process.exitCode()));
-        QVERIFY(diagnostics.summary().contains("pipe fixture busy"));
-        QVERIFY(diagnostics.summary().contains(Component));
-        QVERIFY(diagnostics.summary().contains(Holder));
+        QCOMPARE(diagnostics.rebootRequired(), deferred);
+        QCOMPARE(diagnostics.canRetry(), !deferred);
+        if (deferred) {
+            QCOMPARE(diagnostics.summary(), QStringLiteral("已登记在下次重启时替换登录组件"));
+            QFile log(diagnostics.logPath());
+            QVERIFY(log.open(QIODevice::ReadOnly));
+            const auto text = QString::fromUtf8(log.readAll());
+            QVERIFY(text.contains("warning inuse"));
+            QVERIFY(text.contains("holders=LogonUI.exe (PID 2718) code=32"));
+            QVERIFY(text.contains("success rebootRequired"));
+            QVERIFY(text.contains("end exit=3010"));
+            QVERIFY(!text.contains("未收到具体错误"));
+        } else {
+            QVERIFY(diagnostics.summary().contains("pipe fixture busy"));
+            QVERIFY(diagnostics.summary().contains(Component));
+            QVERIFY(diagnostics.summary().contains(Holder));
+        }
     }
 };
 

@@ -23,9 +23,11 @@ public:
 
 signals:
     void listenerStatusChanged(ServerState state, quint16 port, const QByteArray& digest);
+    void providerUpdateScheduled();
 
 private:
     using Operation = ServiceUpdateDiagnostics::Operation;
+    void inspect(bool verifySchedule);
     void runManagement(Operation operation);
     void failManagement(const QString& stage, const QString& reason, unsigned long code, const QString& file = {});
     void finishManagement(unsigned long code, bool scriptResult = true);

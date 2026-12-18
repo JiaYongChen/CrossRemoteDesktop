@@ -23,12 +23,14 @@ public:
     ~ServiceUpdateDiagnostics();
 
     [[nodiscard]] QStringList powershellArguments(const QString& script, const QString& source,
-        const QString& version, const QString& configuration, const QString& digest, const QString& frontendDigest);
+        const QString& version, const QString& configuration, const QString& digest, const QString& frontendDigest,
+        const QString& providerContract);
     void drain(quint32 pid);
     void record(const QJsonObject& event);
     void finish(unsigned long code, bool scriptResult = true);
     [[nodiscard]] QString logPath() const;
     [[nodiscard]] QString summary() const;
+    [[nodiscard]] bool rebootRequired() const;
     [[nodiscard]] bool canRetry() const;
     [[nodiscard]] bool showFailure(QWidget* parent) const;
 
@@ -53,5 +55,6 @@ private:
     QString m_backup;
     unsigned long m_exitCode = 0;
     bool m_scriptResult = true;
+    bool m_hasError = false;
 };
 #endif

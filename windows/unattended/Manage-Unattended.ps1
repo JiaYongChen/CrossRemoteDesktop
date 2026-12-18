@@ -12,7 +12,9 @@ param(
     [string]$ExpectedDigest,
     [ValidatePattern('^[a-fA-F0-9]{64}$')]
     [string]$ExpectedFrontendDigest,
-    [IO.TextWriter]$Diagnostics = $null
+    [IO.TextWriter]$Diagnostics = $null,
+    [ValidatePattern('^[a-fA-F0-9]{64}$')]
+    [string]$ProviderContract
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -21,6 +23,8 @@ function Initialize-UpdateDiagnostics {
     $script:updateStage = 'package'
     $script:updateFile = ''
     $script:reportedFailure = $false
+    $script:rebootRequired = $false
+    $script:rollbackFailed = $false
     $script:probeFailure = 'Service version, protocol or listener check failed.'
     $script:probeExit = $null
 }
@@ -31,7 +35,7 @@ function Get-UpdateFileHolders([string]$Path) {
     if (!('UltraDesktop.FileUsage' -as [type])) {
         Add-Type -TypeDefinition @'
 using System;
-using System.Diagnostics;
+using Microsoft.Win32.SafeHandles;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -46,19 +50,17 @@ namespace UltraDesktop {
             public uint AppType, AppStatus, SessionId;
             public int Restartable;
 
-            public string ImageName() {
-                try {
-                    using (var process = Process.GetProcessById((int)Id)) {
-                        // Never attribute a reused PID to the new process.
-                        if (process.StartTime.ToFileTimeUtc() == (((long)StartHigh << 32) | StartLow))
-                            return process.MainModule.ModuleName;
-                    }
-                } catch (System.ComponentModel.Win32Exception) {
-                    // A protected process may expose only its Restart Manager name.
-                } catch (InvalidOperationException) {
-                } catch (ArgumentException) {
+            public string ImagePath() {
+                // Query identity and creation time through one limited-access handle.
+                // A reused PID or a Restart Manager display name cannot authorize deferral.
+                using (var process = OpenProcess(0x1000, false, Id)) {
+                    long created, exited, kernel, user;
+                    if (process.IsInvalid || !GetProcessTimes(process, out created, out exited, out kernel, out user)
+                        || created != (((long)StartHigh << 32) | StartLow)) return null;
+                    var path = new StringBuilder(32768);
+                    int size = path.Capacity;
+                    return QueryFullProcessImageNameW(process, 0, path, ref size) ? path.ToString() : null;
                 }
-                return AppName;
             }
         }
 
@@ -76,6 +78,15 @@ namespace UltraDesktop {
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [DllImport("rstrtmgr.dll", ExactSpelling = true)]
         static extern int RmEndSession(uint session);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern SafeProcessHandle OpenProcess(uint access, bool inherit, uint id);
+        [DllImport("kernel32.dll")]
+        static extern bool GetProcessTimes(SafeProcessHandle process, out long created, out long exited,
+            out long kernel, out long user);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        static extern bool QueryFullProcessImageNameW(SafeProcessHandle process, uint flags,
+            StringBuilder image, ref int length);
 
         public static ProcessInfo[] Query(string path) {
             const int MoreData = 234;
@@ -106,21 +117,38 @@ namespace UltraDesktop {
 '@
     }
     $seen = @{}
+    $logonUI = Join-Path ([Environment]::SystemDirectory) 'LogonUI.exe'
     foreach ($app in [UltraDesktop.FileUsage]::Query($Path)) {
         if (!$app.Id -or $seen.ContainsKey($app.Id)) { continue }
         $seen[$app.Id] = $true
         $name = ''
-        try { $name = [IO.Path]::GetFileName($app.ImageName()) } catch {}
+        $image = $null
+        try {
+            $image = $app.ImagePath()
+            $name = if ($image) { [IO.Path]::GetFileName($image) } else { [IO.Path]::GetFileName($app.AppName) }
+        } catch {}
         if ($name -and $name.Length -gt 100) { $name = $name.Substring(0, 97) + '...' }
-        @{ pid = $app.Id; name = $name }
+        @{ pid = $app.Id; name = $name; systemLogonUI = [string]::Equals($image, $logonUI, [StringComparison]::OrdinalIgnoreCase) }
     }
+}
+
+function Get-UpdateErrorCode([System.Management.Automation.ErrorRecord]$Failure) {
+    $cause = $Failure.Exception.GetBaseException()
+    if ($cause -is [ComponentModel.Win32Exception]) { return $cause.NativeErrorCode }
+    if ($cause -is [System.Management.Automation.RuntimeException]) { return }
+    # File system exceptions often wrap the Win32 error (e.g. sharing violation 32).
+    $code = $cause.HResult
+    if (($code -band 0xffff0000) -eq 0x80070000) { return ($code -band 0xffff) }
+    return $code
 }
 
 # The caller owns the writer. Never open a caller-supplied path from the elevated process.
 function Write-UpdateEvent([string]$Kind, [string]$Stage = $script:updateStage,
                            [string]$Component = $script:updateFile,
                            [System.Management.Automation.ErrorRecord]$Failure,
-                           [string]$Rollback, [string]$Backup) {
+                           [string]$Rollback, [string]$Backup, [array]$Holders) {
+    # Even without the diagnostics pipe, exit 23 must disable manual retry.
+    if ($Rollback -eq 'failed') { $script:rollbackFailed = $true }
     if ($null -eq $Diagnostics) { return }
     try {
         if ($Kind -eq 'error' -and $script:reportedFailure) { return }
@@ -132,27 +160,21 @@ function Write-UpdateEvent([string]$Kind, [string]$Stage = $script:updateStage,
             if ($Stage -eq 'health' -and $null -ne $script:probeExit -and
                 $entry.message -eq $script:probeFailure) { $entry.probe = $script:probeExit }
             if ($Failure.InvocationInfo) { $entry.line = $Failure.InvocationInfo.ScriptLineNumber }
-            $cause = $Failure.Exception.GetBaseException()
-            if ($cause -is [ComponentModel.Win32Exception]) {
-                $entry.code = $cause.NativeErrorCode
-            } elseif ($cause -isnot [System.Management.Automation.RuntimeException]) {
-                $entry.code = $cause.HResult
-                # File system exceptions often wrap the Win32 error (e.g. sharing violation 32).
-                if (($entry.code -band 0xffff0000) -eq 0x80070000) { $entry.code = $entry.code -band 0xffff }
-            }
-            if ($Kind -eq 'error' -and $Stage -in 'inventory','inuse','replace' -and
-                $entry.Contains('code') -and $entry.code -in 32,33 -and $Component -in $files) {
+            $code = Get-UpdateErrorCode $Failure
+            if ($null -ne $code) { $entry.code = $code }
+            if ($null -eq $Holders -and $Kind -eq 'error' -and $Stage -in 'inventory','inuse','replace' -and
+                $code -in 32,33 -and $Component -in $files) {
                 # A missing API, restricted PowerShell or a transient lock must not hide the original error.
-                $entry.holders = @()
-                try {
-                    $holders = @(Get-UpdateFileHolders (Join-Path $destination $Component))
-                    # Keep the diagnostic event below the 16 KiB pipe record limit.
-                    if ($holders.Count -gt 16) {
-                        $entry.holdersOmitted = $holders.Count - 16
-                        $holders = $holders[0..15]
-                    }
-                    $entry.holders = $holders
-                } catch {}
+                $Holders = @()
+                try { $Holders = @(Get-UpdateFileHolders (Join-Path $destination $Component)) } catch {}
+            }
+            if ($null -ne $Holders) {
+                # Keep the diagnostic event below the 16 KiB pipe record limit.
+                if ($Holders.Count -gt 16) {
+                    $entry.holdersOmitted = $Holders.Count - 16
+                    $Holders = $Holders[0..15]
+                }
+                $entry.holders = $Holders
             }
         }
         if ($Rollback) { $entry.rollback = $Rollback }
@@ -330,11 +352,144 @@ function Test-UpdatedService {
     return $false
 }
 
+function Test-ProviderCompatibility([string]$InstalledHash, [string]$Record) {
+    if ($ProviderContract -notmatch '\A[a-f0-9]{64}\z' -or $InstalledHash -notmatch '\A[a-f0-9]{64}\z') {
+        return $false
+    }
+    if ($Record) {
+        # The third field is historical after reboot. Never authorize another
+        # deferral based on that field or on the application version alone.
+        if ($Record -notmatch '\A([a-f0-9]{64}):([a-f0-9]{64})(?::[a-f0-9]{64})?\z') { return $false }
+        return $Matches[1] -eq $ProviderContract -and $Matches[2] -eq $InstalledHash
+    }
+    # Pre-record x64 packages verified for the provider/IPC sources at 63e83d3.
+    return $ProviderContract -eq '6f21dffe871bd3ccae26db0010afdb77335867b869b846fdaa6200ff5f92346c' -and
+        $InstalledHash -in 'AEA388D162DE89980E3DDE36A9531689CFD8F702947EBF46F1C4B21A650B92F0',
+                           'B8989422E9C426BAF940B732695C3D804C8280B0EA0B1B7624428D75B3101C10'
+}
+
+function Get-ProviderDisposition([string]$InstalledHash, [string]$TargetHash, [string]$Record) {
+    if ($InstalledHash -eq $TargetHash) { return $false }
+    $name = 'UltraDesktopCredentialProvider.dll'
+    $path = Join-Path $destination $name
+    Set-UpdateStage inuse $name
+    try {
+        $check = [IO.File]::Open($path, 'Open', 'ReadWrite', 'None')
+        $check.Dispose()
+        return $false
+    } catch {
+        $failure = $_
+        if ((Get-UpdateErrorCode $failure) -notin 32,33) { throw }
+        $holders = @()
+        $confirmed = $false
+        try {
+            $holders = @(Get-UpdateFileHolders $path)
+            $confirmed = $holders.Count -gt 0
+            foreach ($holder in $holders) {
+                if ($holder.name -ne 'LogonUI.exe' -or !$holder.systemLogonUI) {
+                    $confirmed = $false
+                    break
+                }
+            }
+        } catch { $confirmed = $false }
+        if ($confirmed) {
+            Set-UpdateStage compatibility $name
+            if (Test-ProviderCompatibility $InstalledHash $Record) {
+                Write-UpdateEvent warning -Stage inuse -Failure $failure -Holders $holders
+                return $true
+            }
+        }
+        Write-UpdateEvent error -Failure $failure -Holders $holders -Rollback unneeded
+        throw $failure
+    }
+}
+
+function Test-ProviderQueue([string]$ProviderPath) {
+    $key = Get-Item -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'
+    foreach ($value in 'PendingFileRenameOperations','PendingFileRenameOperations2') {
+        foreach ($entry in $key.GetValue($value)) {
+            $path = $entry.TrimStart('!')
+            if ($path.StartsWith('\??\')) { $path = $path.Substring(4) }
+            if ($path -eq $ProviderPath -or $path -eq "$ProviderPath.pending") { return $true }
+        }
+    }
+    return $false
+}
+
+function Assert-ProviderQueueClear {
+    $name = 'UltraDesktopCredentialProvider.dll'
+    $path = Join-Path $destination $name
+    Set-UpdateStage pending $name
+    if ((Test-Path -LiteralPath "$path.pending") -or (Test-ProviderQueue $path)) {
+        throw 'A pending logon component or conflicting reboot operation exists. Restart Windows and verify the installation.'
+    }
+}
+
+function Get-UpdateApproval {
+    $key = Get-Item -LiteralPath $serviceKey
+    return [pscustomobject]@{
+        FrontendSHA256 = $key.GetValue('FrontendSHA256')
+        ProviderBuild = $key.GetValue('ProviderBuild')
+    }
+}
+
+function Save-UpdateApproval([string]$ProviderHash, [string]$OldHash) {
+    if ((Get-VerifiedFrontend $Source $frontend) -ne $frontend) { throw 'Frontend changed while updating.' }
+    New-ItemProperty -LiteralPath $serviceKey -Name FrontendSHA256 -PropertyType String -Value $frontend -Force | Out-Null
+    if ($ProviderContract) {
+        $record = $ProviderContract + ':' + $ProviderHash
+        if ($OldHash) { $record += ':' + $OldHash }
+        New-ItemProperty -LiteralPath $serviceKey -Name ProviderBuild -PropertyType String -Value $record -Force | Out-Null
+    } elseif ($null -ne (Get-Item -LiteralPath $serviceKey).GetValue('ProviderBuild')) {
+        # An unpinned manual installation cannot enroll a provider as compatible.
+        Remove-ItemProperty -LiteralPath $serviceKey -Name ProviderBuild
+    }
+}
+
+function Restore-UpdateApproval($OldApproval) {
+    foreach ($name in 'FrontendSHA256','ProviderBuild') {
+        if ($null -ne $OldApproval.$name) {
+            New-ItemProperty -LiteralPath $serviceKey -Name $name -PropertyType String -Value $OldApproval.$name -Force | Out-Null
+        } elseif ($null -ne (Get-Item -LiteralPath $serviceKey).GetValue($name)) {
+            Remove-ItemProperty -LiteralPath $serviceKey -Name $name
+        }
+    }
+}
+
+function Register-ProviderReplacement([string]$PendingPath, [string]$ProviderPath) {
+    if (!('UltraDesktop.ProviderReplacement' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace UltraDesktop {
+    public static class ProviderReplacement {
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        static extern bool MoveFileExW(string source, string destination, uint flags);
+        public static void Schedule(string source, string destination) {
+            const uint ReplaceExisting = 1, DelayUntilReboot = 4;
+            if (!MoveFileExW(source, destination, ReplaceExisting | DelayUntilReboot))
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        }
+    }
+}
+'@
+    }
+    if (Test-ProviderQueue $ProviderPath) { throw 'A conflicting reboot operation exists.' }
+    [UltraDesktop.ProviderReplacement]::Schedule($PendingPath, $ProviderPath)
+}
+
 function Invoke-ServiceUpdate {
     # The work directory is on the destination volume with Program Files permissions.
     # No registration, DPAPI identity, access policy or other user data is copied or removed.
     Set-UpdateStage inventory
     Assert-LocalItem $destination
+    Assert-ProviderQueueClear
+    $approval = Get-UpdateApproval
+    $providerName = 'UltraDesktopCredentialProvider.dll'
+    $provider = Join-Path $destination $providerName
+    $pending = "$provider.pending"
+    $approvalTouched = $false
+    Set-UpdateStage inventory
     Assert-LocalItem (Join-Path $destination 'tls')
     $platforms = Join-Path $destination 'platforms'
     $createPlatforms = !(Test-Path -LiteralPath $platforms)
@@ -356,25 +511,39 @@ function Invoke-ServiceUpdate {
         }
         if ($hashes[$file] -ne $originals[$file]) { $changes += $file }
     }
+    if ($approval.ProviderBuild -match '\A[a-f0-9]{64}:([a-f0-9]{64}):[a-f0-9]{64}\z' -and
+        $originals[$providerName] -ne $Matches[1]) {
+        Set-UpdateStage pending $providerName
+        throw 'The scheduled provider replacement did not complete. Verify the installed file.'
+    }
     if (!$changes.Count) {
-        if ($phase -eq 'Running') {
-            # A pending upgrade may have replaced the files but left the old process alive.
-            Set-UpdateStage health 'UltraDesktopService.exe'
-            if (Test-UpdatedService) { return }
-            Set-UpdateStage stop
-            Stop-UpdateService
-        }
         try {
-            Set-UpdateStage start
-            Start-UpdateService
-            Set-UpdateStage health 'UltraDesktopService.exe'
-            if (!(Test-UpdatedService)) { throw $script:probeFailure }
+            $healthy = $false
+            if ($phase -eq 'Running') {
+                # A previous upgrade may have left the old process alive.
+                Set-UpdateStage health 'UltraDesktopService.exe'
+                $healthy = Test-UpdatedService
+                if (!$healthy) {
+                    Set-UpdateStage stop
+                    Stop-UpdateService
+                }
+            }
+            if (!$healthy) {
+                Set-UpdateStage start
+                Start-UpdateService
+                Set-UpdateStage health 'UltraDesktopService.exe'
+                if (!(Test-UpdatedService)) { throw $script:probeFailure }
+            }
+            Set-UpdateStage frontend 'UltraDesktop.exe'
+            $approvalTouched = $true
+            Save-UpdateApproval $hashes[$providerName] ''
         } catch {
             Write-UpdateEvent error -Failure $_
-            if ($phase -eq 'Stopped') {
+            if ($approvalTouched -or $phase -eq 'Stopped') {
                 Set-UpdateStage rollback
                 try {
-                    if ((Get-ServicePhase) -ne 'Stopped') { Stop-UpdateService }
+                    if ($approvalTouched) { Restore-UpdateApproval $approval }
+                    if ($phase -eq 'Stopped' -and (Get-ServicePhase) -ne 'Stopped') { Stop-UpdateService }
                     Write-UpdateEvent rollback -Rollback succeeded
                 } catch {
                     Write-UpdateEvent rollback -Failure $_ -Rollback failed
@@ -386,13 +555,10 @@ function Invoke-ServiceUpdate {
         return
     }
 
-    # Never replace an in-use logon component or force LogonUI to exit.
-    if ($changes -contains 'UltraDesktopCredentialProvider.dll') {
-        Set-UpdateStage inuse 'UltraDesktopCredentialProvider.dll'
-        $provider = Join-Path $destination 'UltraDesktopCredentialProvider.dll'
-        $check = [IO.File]::Open($provider, 'Open', 'ReadWrite', 'None')
-        $check.Dispose()
-    }
+    $defer = Get-ProviderDisposition $originals[$providerName] $hashes[$providerName] $approval.ProviderBuild
+    $pendingCreated = $false
+    $oldHash = ''
+    $restart = !($defer -and $changes.Count -eq 1 -and $phase -eq 'Running')
     Set-UpdateStage backup
     $work = Join-Path $destination ('.update-' + [guid]::NewGuid().ToString('N'))
     $null = New-Item -Path $work -ItemType Directory
@@ -405,6 +571,7 @@ function Invoke-ServiceUpdate {
     try {
         foreach ($file in $changes) {
             $script:updateFile = $file
+            if ($defer -and $file -eq $providerName) { continue }
             $number = $staged.Count
             $staged[$file] = Join-Path $work "$number.new"
             $backups[$file] = Join-Path $work "$number.old"
@@ -415,18 +582,33 @@ function Invoke-ServiceUpdate {
                 if ((Get-FileDigest $backups[$file]) -ne $originals[$file]) { throw "Cannot verify backup: $file" }
             }
         }
+        if ($defer) {
+            Set-UpdateStage stageProvider $providerName
+            # Create a new file under Program Files, inheriting the protected
+            # directory ACL. Never overwrite or follow a pre-existing staging file.
+            $stream = [IO.File]::Open($pending, 'CreateNew', 'Write', 'None')
+            $pendingCreated = $true
+            try {
+                $sourceStream = [IO.File]::OpenRead((Join-Path $Source $providerName))
+                try { $sourceStream.CopyTo($stream) } finally { $sourceStream.Dispose() }
+                $stream.Flush($true)
+            } finally { $stream.Dispose() }
+            if ((Get-FileDigest $pending) -ne $hashes[$providerName]) { throw 'Staged provider hash mismatch.' }
+            $oldHash = $originals[$providerName]
+        }
+        $restore = $true
         if ($createPlatforms) {
             $script:updateFile = 'platforms'
             $null = New-Item -Path $platforms -ItemType Directory
             $createdPlatforms = $true
         }
-        $restore = $true
-        if ($phase -eq 'Running') {
+        if ($restart -and $phase -eq 'Running') {
             Set-UpdateStage stop
             Stop-UpdateService
         }
         Set-UpdateStage replace
         foreach ($file in $changes) {
+            if ($defer -and $file -eq $providerName) { continue }
             $script:updateFile = $file
             $target = Join-Path $destination $file
             if (!$originals.ContainsKey($file)) {
@@ -442,7 +624,7 @@ function Invoke-ServiceUpdate {
                     [IO.File]::Replace($staged[$file], $target, ($backups[$file] + '.replaced'))
                     break
                 } catch [IO.IOException] {
-                    if ($attempt -ge 12) { throw }
+                    if ($file -eq $providerName -or $attempt -ge 12) { throw }
                     Start-Sleep -Milliseconds 200
                 }
             }
@@ -450,22 +632,45 @@ function Invoke-ServiceUpdate {
         Set-UpdateStage verify
         foreach ($file in $files) {
             $script:updateFile = $file
-            if ((Get-FileDigest (Join-Path $destination $file)) -ne $hashes[$file]) {
+            $expected = $hashes[$file]
+            if ($defer -and $file -eq $providerName) { $expected = $oldHash }
+            if ((Get-FileDigest (Join-Path $destination $file)) -ne $expected) {
                 throw "Installed file verification failed: $file"
             }
         }
-        Set-UpdateStage start
-        Start-UpdateService
+        if ($restart) {
+            Set-UpdateStage start
+            Start-UpdateService
+        }
         Set-UpdateStage health 'UltraDesktopService.exe'
         if (!(Test-UpdatedService)) { throw $script:probeFailure }
+        Set-UpdateStage frontend 'UltraDesktop.exe'
+        $approvalTouched = $true
+        Save-UpdateApproval $hashes[$providerName] $oldHash
+        if ($defer) {
+            Set-UpdateStage scheduleProvider $providerName
+            if ((Get-FileDigest $pending) -ne $hashes[$providerName] -or (Get-FileDigest $provider) -ne $oldHash) {
+                throw 'The staged or installed provider changed during update.'
+            }
+            # Commit point. Nothing that can trigger rollback may follow a successful registration.
+            Register-ProviderReplacement $pending $provider
+            $script:rebootRequired = $true
+        }
         $restore = $false
     } catch {
         $failure = $_
-        if ($restore) {
+        if ($restore -or $pendingCreated) {
             Write-UpdateEvent error -Failure $failure
             Set-UpdateStage rollback
             try {
-                if ((Get-ServicePhase) -ne 'Stopped') { Stop-UpdateService }
+                $cleanupFailure = $null
+                if ($approvalTouched) {
+                    try { Restore-UpdateApproval $approval } catch { $cleanupFailure = $_ }
+                }
+                if ($pendingCreated) {
+                    try { [IO.File]::Delete($pending) } catch { $cleanupFailure = $_ }
+                }
+                if ($restore -and $restart -and (Get-ServicePhase) -ne 'Stopped') { Stop-UpdateService }
                 # ReplaceFile can move the original aside before failing. Include that item, too.
                 [array]::Reverse($attempted)
                 foreach ($file in $attempted) {
@@ -488,7 +693,7 @@ function Invoke-ServiceUpdate {
                             }
                             break
                         } catch [IO.IOException] {
-                            if ($attempt -ge 12) { throw }
+                            if ($file -eq $providerName -or $attempt -ge 12) { throw }
                             Start-Sleep -Milliseconds 200
                         }
                     }
@@ -502,7 +707,8 @@ function Invoke-ServiceUpdate {
                     }
                 }
                 $script:updateFile = ''
-                if ($phase -eq 'Running') { Start-UpdateService }
+                if ($restore -and $restart -and $phase -eq 'Running') { Start-UpdateService }
+                if ($cleanupFailure) { throw $cleanupFailure }
                 Write-UpdateEvent rollback -Rollback succeeded
             } catch {
                 $keepBackup = $true
@@ -580,6 +786,9 @@ try {
     $executable = '"' + (Join-Path $destination 'UltraDesktopService.exe') + '"'
     $files = Get-PackageFiles $Configuration
 
+    if ($ProviderContract -and (!$ExpectedDigest -or !$ExpectedFrontendDigest)) {
+        throw 'A provider contract requires both approved package and frontend hashes.'
+    }
     if ($Action -ne 'Uninstall') {
         Test-ReleaseFiles
         $frontend = Get-VerifiedFrontend $Source $ExpectedFrontendDigest
@@ -630,6 +839,7 @@ try {
             Set-UpdateStage package
             $null = Get-VerifiedDigests $Source
             if ($service.Start -ne 2) {
+                Assert-ProviderQueueClear
                 Set-UpdateStage registration
                 $oldStartup = switch ($service.Start) {
                     3 { 'Manual' }
@@ -640,8 +850,6 @@ try {
                 $restoreStartup = $oldStartup
             }
             Invoke-ServiceUpdate
-            Set-UpdateStage frontend 'UltraDesktop.exe'
-            New-ItemProperty -LiteralPath $serviceKey -Name FrontendSHA256 -PropertyType String -Value $frontend -Force | Out-Null
         } catch {
             Write-UpdateEvent error -Failure $_
             if ($restoreStartup) {
@@ -652,17 +860,18 @@ try {
                     throw
                 }
             }
-            if ($_.Exception.Message -like 'Rollback incomplete*') {
-                [Console]::Error.WriteLine($_.Exception.Message)
-                exit 23
-            }
             throw
         } finally { $lock.Dispose() }
+        if ($script:rebootRequired) {
+            Write-UpdateEvent success -Stage rebootRequired -Component 'UltraDesktopCredentialProvider.dll'
+            exit 3010
+        }
         Write-UpdateEvent success -Stage complete -Component ''
         return
     }
 
     if ($Action -eq 'Install') {
+        Assert-ProviderQueueClear
         Set-UpdateStage registration
         foreach ($path in @($serviceKey, $providerKey, $classKey, $destination)) {
             if (Test-Path -LiteralPath $path) { throw "Already present, refusing to overwrite $path" }
@@ -683,7 +892,7 @@ try {
             New-Service -Name $serviceName -BinaryPathName $executable -StartupType Automatic -DisplayName 'UltraDesktop unattended access' | Out-Null
             $createdService = $true
             Set-UpdateStage frontend 'UltraDesktop.exe'
-            New-ItemProperty -LiteralPath $serviceKey -Name FrontendSHA256 -PropertyType String -Value $frontend -Force | Out-Null
+            Save-UpdateApproval (Get-FileDigest $providerFile) ''
             Set-UpdateStage start
             Start-UpdateService
             Set-UpdateStage health 'UltraDesktopService.exe'
@@ -732,6 +941,8 @@ try {
     if ((Test-Path -LiteralPath $serviceKey) -and (Get-Item -LiteralPath $serviceKey).GetValue('ImagePath') -ne $executable) {
         throw 'Unexpected service path.'
     }
+    Assert-ProviderQueueClear
+    Set-UpdateStage registration
     if (Test-Path -LiteralPath $serviceKey) { Stop-Service -Name $serviceName }
     Remove-ProviderRegistration
     if ((Test-Path -LiteralPath $bindingKey) -and
@@ -747,6 +958,10 @@ try {
     Write-Output 'Removed unattended access and its device authorization.'
     Write-UpdateEvent success -Stage complete -Component ''
 } catch {
+    if ($script:rollbackFailed) {
+        [Console]::Error.WriteLine($_.Exception.Message)
+        exit 23
+    }
     if ($null -eq $Diagnostics) { throw }
     Write-UpdateEvent error -Failure $_
     # The launcher reports exceptions that occur before this script starts.

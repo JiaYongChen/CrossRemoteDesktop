@@ -31,6 +31,7 @@
 #include "Console.h"
 #include "ConsoleRecord.h"
 #include "FrameContent.h"
+#include "ProviderUpdate.h"
 #include "SignInFrame.h"
 #include "ServiceHealth.h"
 #include "UpdatePolicy.h"
@@ -211,6 +212,91 @@ private slots:
         lock.close();
         QVERIFY(lock.remove());
         QVERIFY(!UpdatePolicy::awaitingUpdate(package));
+    }
+
+    void scheduledProviderQueue() {
+        using namespace Unattended::ProviderUpdate;
+        const QDir root(QStringLiteral("C:/Program Files/UltraDesktop Unattended"));
+        const auto prefix = QStringLiteral("\\??\\");
+        const auto source = prefix + QDir::toNativeSeparators(root.filePath(Pending));
+        const auto target = prefix + QDir::toNativeSeparators(root.filePath(Provider));
+        const auto unrelated = prefix + QStringLiteral("C:\\other.tmp");
+        const auto pair = [](const QString& from, const QString& to) {
+            return from + QChar{} + to + QChar{};
+        };
+        const auto scheduled = pair(source, '!' + target);
+        // 前面可能混有删除项。不得把空目标理解成整个列表的结尾。
+        QVERIFY(hasReplacement(root, pair(unrelated, {}) + scheduled.toLower() + QChar{}));
+        QVERIFY(hasReplacement(root, scheduled + pair(unrelated, {}) + QChar{}));
+        QVERIFY(hasReplacement(root, {}, scheduled + QChar{}));
+        QVERIFY(hasReplacement(root, scheduled, pair(unrelated, {})));
+        QVERIFY(!hasReplacement(root, scheduled, scheduled));
+        QVERIFY(!hasReplacement(root, scheduled, pair(target, {})));
+        QVERIFY(!hasReplacement(root, scheduled, unrelated));
+        QVERIFY(!hasReplacement(root, {}));
+        QVERIFY(!hasReplacement(root, pair(source, target)));
+        QVERIFY(!hasReplacement(root, pair(unrelated, '!' + target)));
+        QVERIFY(!hasReplacement(root, pair(source, '!' + unrelated)));
+        QVERIFY(!hasReplacement(root, scheduled + scheduled));
+        QVERIFY(!hasReplacement(root, scheduled + pair(target, {})));
+        QVERIFY(!hasReplacement(root, scheduled + pair(unrelated, '!' + source)));
+        QVERIFY(!hasReplacement(root, scheduled + unrelated + QChar{}));
+        QVERIFY(!hasReplacement(root, scheduled.chopped(1)));
+    }
+
+    void scheduledProviderPackage() {
+        using namespace Unattended::ProviderUpdate;
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QDir root(temp.path());
+        const char* const files[] = {"UltraDesktopService.exe", Provider, "tls/backend.dll"};
+        QVERIFY(root.mkdir("tls"));
+        const auto write = [&](const QString& name, const QByteArray& bytes) {
+            QFile file(root.filePath(name));
+            return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.flush();
+        };
+        QVERIFY(write(files[0], "service"));
+        QVERIFY(write(files[2], "backend"));
+        QVERIFY(write(Provider, "new"));
+        const auto expected = UpdatePolicy::digest(root, files);
+        QCOMPARE(expected.size(), 64);
+        const auto contract = QByteArray(64, 'a');
+        const auto current = QString::fromLatin1(contract + ':' + UpdatePolicy::frontendDigest(root.filePath(Provider)).toHex());
+        bool registered = true;
+        int queries = 0;
+        const auto check = [&](const QString& record) {
+            return ProviderUpdate::inspect(root, files, expected, contract, record,
+                                           [&](const QDir&) { ++queries; return registered; });
+        };
+        QCOMPARE(check({}), State::Normal);
+        QCOMPARE(check(current), State::Normal);
+        QVERIFY(write(Provider, "old"));
+        const auto record = current + ':' + QString::fromLatin1(UpdatePolicy::frontendDigest(root.filePath(Provider)).toHex());
+        QCOMPARE(check(record), State::MissingStagedFile);
+        QVERIFY(write(Pending, "new"));
+        QCOMPARE(check({}), State::InvalidRecord);
+        QCOMPARE(check(current), State::InvalidRecord);
+        QCOMPARE(check(record + ":invalid"), State::InvalidRecord);
+        QCOMPARE(check(QString(64, 'b') + record.sliced(64)), State::DifferentPackage);
+        QVERIFY(write(Pending, "bad"));
+        QCOMPARE(check(record), State::InvalidRecord);
+        QVERIFY(write(Pending, "new"));
+        QVERIFY(write(Provider, "bad"));
+        QCOMPARE(check(record), State::InvalidRecord);
+        QVERIFY(write(Provider, "old"));
+        QVERIFY(write(files[2], "different"));
+        QCOMPARE(check(record), State::DifferentPackage);
+        QVERIFY(write(files[2], "backend"));
+        QCOMPARE(queries, 0);
+        QCOMPARE(check(record.toUpper()), State::Scheduled);
+        registered = false;
+        QCOMPARE(check(record), State::InvalidQueue);
+        // 仅在测试目录模拟系统重启后已完成替换。历史旧摘要不应再触发队列检查。
+        QVERIFY(QFile::remove(root.filePath(Provider)));
+        QVERIFY(QFile::rename(root.filePath(Pending), root.filePath(Provider)));
+        QCOMPARE(check(record), State::Normal);
+        QCOMPARE(UpdatePolicy::digest(root, files), expected);
+        QCOMPARE(queries, 2);
     }
 
     void automaticUpdatePolicy() {
