@@ -53,8 +53,9 @@ bool ThreadManager::createThread(const QString& name,
     // 设置Worker名称
     threadInfo->worker->setName(name);
 
-    // 将Worker移动到线程中
-    threadInfo->worker->moveToThread(threadInfo->thread);
+    // 从未启动的线程没有事件循环，不能依赖 deleteLater 回收其 Worker。
+    // 保持未启动、已停止时无亲和性，启动时由调用者接管后交给工作线程。
+    if (!threadInfo->worker->moveToThread(nullptr)) return false;
 
     // 连接Worker信号（在移动到线程之后）
     connectWorkerSignals(threadInfo->worker);
@@ -62,6 +63,8 @@ bool ThreadManager::createThread(const QString& name,
     // 连接线程信号
     connect(threadInfo->thread, &QThread::started,
         threadInfo->worker, &Worker::start);
+    connect(threadInfo->thread, &QThread::finished, threadInfo->worker,
+            [worker = threadInfo->worker] { worker->moveToThread(nullptr); }, Qt::DirectConnection);
     // 注意：不再将 QThread::finished 连接到 Worker::stop。
     // 线程事件循环退出时再次调用 stop 可能导致停止流程与定时器清理逻辑竞争，
     // 从而触发跨线程停止定时器的警告或造成停止信号未能按预期发射。
@@ -125,6 +128,9 @@ bool ThreadManager::startThread(const QString& name) {
         qCDebug(lcCoreThreading) << "ThreadManager::startThread() - Thread already running:" << name; // 已在运行，使用warning级别
         return false;
     }
+
+    if (!info->worker->moveToThread(QThread::currentThread()) ||
+        !info->worker->moveToThread(info->thread)) return false;
 
     // 清除主动停止标记，新的启动表示进入正常运行期
     info->stopRequested = false;
@@ -311,41 +317,16 @@ bool ThreadManager::destroyThread(const QString& name) {
         }
     }
 
-    // 到这里线程已确认停止，可以安全删除
-    // 额外保险：在删除前执行一次清理，确保内部定时器/连接被断开，避免析构后仍有回调触发。
-    // 注意：若此前发生过强制终止（terminate），Worker 仍然隶属到已终止的线程对象，
-    // 在非所属线程直接访问其子对象（如QTimer）可能不安全。以确保清理和删除在活跃事件循环中进行，
-    // 将 Worker 迁移回主线程后再执行清理与删除。
-    // 清理工作已在 stopThread 中通过 QueuedConnection 调度到 worker 线程执行，
-    // 此处在确认线程停止后，将 Worker 迁移回主线程并在同线程中执行一次清理，以确保删除安全。
-    // 清理已通过 stopThread 中的 QueuedConnection 调度执行，此处不再跨线程调用或移动对象，避免 QObject::moveToThread 警告。
-    // Worker 与 Thread 的删除统一由 ThreadInfo 析构处理，确保在确认线程停止后安全删除。
-
     auto infoToDelete = m_threads.take(name);
     locker.unlock();
 
-    // ThreadInfo 的析构函数会在主线程中 delete worker，但 Worker
-    // 的子 QObject（QTimer 等）创建于不同的 Worker 线程。跨线程删除
-    // 子对象触发 Qt 断言 (QCoreApplication::sendEvent cross-thread)。
-    //
-    // 解决方案：将 worker 和 thread 从 ThreadInfo 中取出，
-    // 用 deleteLater() 调度到事件循环安全删除。不触发 ~ThreadInfo()
-    // 的直接 delete。
-    if (infoToDelete) {
-        QThread* thread = infoToDelete->thread;
-        Worker*   worker = infoToDelete->worker;
-        // 防止 ~ThreadInfo 再次删除
+    // 工作线程退出前已解除亲和性。由 ThreadInfo 在当前线程同步析构，
+    // 释放子对象和未开始握手的 socket。析构可能回收子线程，必须在锁外执行。
+    if (infoToDelete->worker) infoToDelete->worker->moveToThread(QThread::currentThread());
+    if (infoToDelete->thread && infoToDelete->thread->thread() != QThread::currentThread()) {
+        infoToDelete->thread->deleteLater();
         infoToDelete->thread = nullptr;
-        infoToDelete->worker = nullptr;
-        if (worker) {
-            worker->deleteLater();
-        }
-        if (thread) {
-            thread->deleteLater();
-        }
     }
-
-    // unique_ptr 析构时仅清理 ThreadInfo 自身（无子对象需删）
     infoToDelete.reset();
 
     qCDebug(lcCoreThreading) << "Thread destroyed:" << name;
@@ -611,7 +592,7 @@ void ThreadManager::tryAutoRestart(const QString& name) {
     qCDebug(lcCoreThreading) << "Auto-restarting thread" << name << "(attempt" << info->restartCount << ")";
 
     // 延迟重启以避免快速循环
-    QTimer::singleShot(1000, [this, name]() {
+    QTimer::singleShot(1000, this, [this, name]() {
         // 注意：不要在lambda中持锁过长时间，先判断线程存在，再根据状态选择重启方式
         if ( !hasThread(name) ) {
             return;

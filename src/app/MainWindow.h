@@ -27,11 +27,8 @@ class NavPanel;
 class RemoteDesktopSession;
 class SettingsDialog;
 class SettingsManager;
-#ifndef Q_OS_WIN
-class QueueManager;
 class ServerService;
 class ThreadManager;
-#endif
 struct ConnectionParams;
 
 class MainWindow : public QMainWindow
@@ -60,12 +57,10 @@ private slots:
     // 连接相关槽函数
     void onAllConnectionsClosed();       // 处理所有客户端连接关闭
     
-#ifndef Q_OS_WIN
     void startServer();
     void onClientConnected(const QString &clientId);
     void onClientDisconnected(const QString &clientId);
     void onClientAuthenticated(const QString &clientId);
-#endif
 
     // 系统托盘
     void iconActivated(QSystemTrayIcon::ActivationReason reason);
@@ -125,10 +120,9 @@ private:
     ConnectionDialog *m_connectionDialog;
     SettingsDialog *m_settingsDialog;
 
-#ifndef Q_OS_WIN
-    ThreadManager *m_threadManager;
+    ThreadManager *m_threadManager = nullptr;
     ServerService *m_serverService = nullptr;
-#endif
+    QString m_serverError;
     QList<RemoteDesktopSession*> m_clientSessions;
 
     // 设置

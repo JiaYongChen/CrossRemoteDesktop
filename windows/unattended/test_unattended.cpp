@@ -90,6 +90,34 @@ private slots:
         QVERIFY(serverIdentity.generateSelfSignedCertificate());
         QVERIFY(clientIdentity.generateSelfSignedCertificate());
     }
+    void userIdentityMigrationIsIsolatedAndOneTime() {
+        QTemporaryDir oldProfile, profile;
+        QVERIFY(oldProfile.isValid() && profile.isValid());
+        QVERIFY(saveIdentity(clientIdentity.sslCertificate(), clientIdentity.sslPrivateKey(), oldProfile.filePath("identity.bin")));
+        const auto write = [](const QString& path, const QByteArray& value) {
+            QFile file(path);
+            return file.open(QIODevice::WriteOnly) && file.write(value) == value.size();
+        };
+        const auto code = PasswordCrypto::seal(LocalAccessCode::Purpose, QStringLiteral("Aabcd2345efgh")).toLatin1();
+        QVERIFY(!code.isEmpty() && write(oldProfile.filePath("access-code.bin"), code));
+        const auto pin = QString(64, 'a') + ".pin";
+        QVERIFY(write(oldProfile.filePath(pin), QByteArray(32, 'x')));
+        QVERIFY(write(oldProfile.filePath("config.json"), "must not move"));
+        QVERIFY(write(oldProfile.filePath("other.pin"), QByteArray(32, 'y')));
+        QVERIFY(migrateUserData(oldProfile.path(), profile.path()));
+        QSslCertificate cert;
+        QSslKey key;
+        QVERIFY(loadIdentity(cert, key, profile.filePath("identity.bin")));
+        QCOMPARE(cert, clientIdentity.sslCertificate());
+        QVERIFY(LocalAccessCode::readRecord({}, profile.filePath("access-code.bin")).state == LocalAccessCode::State::Available);
+        QVERIFY(QFile::exists(oldProfile.filePath("access-code.bin")));
+        QVERIFY(QFile::exists(profile.filePath(pin)));
+        QVERIFY(!QFile::exists(profile.filePath("other.pin")));
+        QVERIFY(!QFile::exists(profile.filePath("config.json")));
+        QVERIFY(QFile::remove(profile.filePath(pin)));
+        QVERIFY(migrateUserData(oldProfile.path(), profile.path()));
+        QVERIFY(!QFile::exists(profile.filePath(pin)));
+    }
     void dpapiIdentity() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -253,15 +281,25 @@ private slots:
         QVERIFY(digest(root, missingService, true).isEmpty());
     }
 
-    void statusUsesSameUserDirectoryAsGui() {
-        // 仅核对目录映射，不打开用户目录下的任何实际文件。
-        PWSTR folder{};
-        const auto result = SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DONT_VERIFY, nullptr, &folder);
-        const auto release = qScopeGuard([&] { CoTaskMemFree(folder); });
-        QVERIFY(SUCCEEDED(result) && folder);
-        const auto base = QDir::fromNativeSeparators(QString::fromWCharArray(folder));
-        QVERIFY(base == QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation));
-        QVERIFY(LocalAccessCode::userFile() == base + "/UltraDesktop/access-code.bin");
+    void deploymentBindsFrontendAndIsolatesRecords() {
+        UpdatePolicy::Deployment profile{"Installed", "D:/App/UltraDesktop.exe", "D:/App/UltraDesktopService.exe"};
+        QVERIFY(profile.matchesFrontend("d:/APP/UltraDesktop.exe"));
+        QVERIFY(!profile.matchesFrontend("D:/Copy/UltraDesktop.exe"));
+        QCOMPARE(profile.userData(L"S-1-2"), QString("D:/App/Data/users/S-1-2"));
+        QVERIFY(profile.userData(L"").isEmpty());
+        profile.frontend = "D:/Debug/UltraDesktop.exe";
+        QVERIFY(!profile.valid());
+        profile.kind = "Development";
+        QCOMPARE(profile.userData(L"S-1-2"), QString("D:/Debug/Data"));
+        profile.migrateLegacy = true;
+        QVERIFY(!profile.valid());
+        profile.kind = "Portable";
+        QVERIFY(!profile.valid());
+        profile.kind = "Installed";
+        profile.frontend = "D:/App/other/../UltraDesktop.exe";
+        QVERIFY(!profile.valid());
+        profile.frontend = "//server/share/UltraDesktop.exe";
+        QVERIFY(!profile.valid());
     }
 
     void statusFileVersions() {
@@ -289,7 +327,7 @@ private slots:
         current.port = 5921;
         copyField(current.appSecret.password, L"abcdefgh2345");
         const auto saved = current;
-        const auto readSync = [&] { return compareRecord(current, readLocalRecord(dir.path())); };
+        const auto readSync = [&] { return compareRecord(current, readLocalRecord(dir.filePath("UltraDesktop"))); };
         QCOMPARE(readSync(), Sync::MissingRecord);
         QVERIFY(!dir.exists("UltraDesktop"));
         QCOMPARE(readLocalRecord("//invalid.example/profile").state, State::PermissionDenied);
@@ -814,7 +852,7 @@ private slots:
         QVERIFY(!encrypted.isEmpty() && file.open(QIODevice::WriteOnly));
         QCOMPARE(file.write(encrypted), encrypted.size());
         file.close();
-        const auto local = readLocalRecord(root.path());
+        const auto local = readLocalRecord(root.filePath("UltraDesktop"));
         QCOMPARE(local.state, State::Available);
         QVERIFY(!local.recovery && local.migrationProof == proof);
         AccessSettings next;
@@ -850,7 +888,7 @@ private slots:
         QCOMPARE(next.viewOnly, current.viewOnly);
         QVERIFY(!std::memcmp(next.desktopGrant, current.desktopGrant, sizeof(current.desktopGrant)));
         // 上一次确认丢失，重启后只需同码比对，不能用同一证明再次迁移。
-        QCOMPARE(compareRecord(next, readLocalRecord(root.path())), ServiceStatus::Sync::Match);
+        QCOMPARE(compareRecord(next, readLocalRecord(root.filePath("UltraDesktop"))), ServiceStatus::Sync::Match);
         QCOMPARE(compareAccess(next, request), DWORD(ERROR_SUCCESS));
         QCOMPARE(prepareAccessReplacement(next, {}, caller, request, local, next), DWORD(ERROR_REVISION_MISMATCH));
         copyField(request.appSecret.password, L"abcdefgh2346");

@@ -18,16 +18,17 @@
 
 #include "Console.h"
 #include "ServiceStatus.h"
+#include "UpdatePolicy.h"
 #include "Vault.h"
 #include "common/config/LocalAccessCode.h"
 #include "common/config/RemoteAccessSettings.h"
 
 namespace Unattended {
 
-// baseDir 仅来自已核验用户的 LocalAppData，管道请求不能指定路径。
+// 只使用管理员登记的前端目录和 Windows 提供的 SID，管道请求不能指定路径。
 [[nodiscard]] inline LocalAccessCode::Result readLocalRecord(const QString& baseDir) {
     using LocalAccessCode::State;
-    const auto path = QDir::toNativeSeparators(baseDir) + QStringLiteral("\\UltraDesktop\\access-code.bin");
+    const auto path = QDir::toNativeSeparators(baseDir) + QStringLiteral("\\access-code.bin");
     if (path.size() < 3 || path[0].toUpper() < 'A' || path[0].toUpper() > 'Z'
         || path[1] != ':' || path[2] != '\\' || path.indexOf(':', 2) >= 0 || path.contains(QChar())
         || GetDriveTypeW(path.left(3).toStdWString().c_str()) != DRIVE_FIXED)
@@ -81,12 +82,7 @@ namespace Unattended {
     const auto revert = qScopeGuard([] {
         if (!RevertToSelf()) TerminateProcess(GetCurrentProcess(), ERROR_ACCESS_DENIED);
     });
-    PWSTR base{};
-    const auto result = SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DONT_VERIFY, token.value, &base);
-    const auto release = qScopeGuard([base] { CoTaskMemFree(base); });
-    if (FAILED(result) || !base)
-        return {result == E_ACCESSDENIED ? State::PermissionDenied : State::ReadError, {}};
-    return readLocalRecord(QString::fromWCharArray(base));
+    return readLocalRecord(UpdatePolicy::registeredDeployment().userData(caller.sid));
 }
 
 [[nodiscard]] inline QByteArray desktopGrantFor(const std::wstring& sid) {

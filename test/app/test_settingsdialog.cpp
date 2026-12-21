@@ -92,6 +92,20 @@ private slots:
         m_tempDir = nullptr;
     }
 
+    void profileWithoutAutoStartNeverTouchesSystem()
+    {
+        SettingsDialog dialog(m_settings, nullptr);
+        auto* start = dialog.findChild<QCheckBox*>("autoStartCheckBox");
+        QVERIFY(start && !start->isVisibleTo(&dialog));
+        start->setChecked(true);
+        QVERIFY(QMetaObject::invokeMethod(&dialog, "onRestoreDefaultsClicked"));
+        QVERIFY(!m_settings->value("General/startWithSystem").isValid());
+#ifdef Q_OS_WIN
+        QVERIFY(dialog.findChild<QPushButton*>("openDataDirectoryBtn")->isVisibleTo(&dialog));
+        QVERIFY(dialog.findChild<QPushButton*>("importConfigBtn")->isVisibleTo(&dialog));
+#endif
+    }
+
     void legacyServiceSwitchIsIgnoredAndAppStartupIsIndependent()
     {
         m_settings->setBool("Server/unattended", false);

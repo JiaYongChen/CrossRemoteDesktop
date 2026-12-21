@@ -2,7 +2,6 @@
 
 #ifdef Q_OS_WIN
 #include <array>
-#include <memory>
 #include <utility>
 
 #include <QtConcurrent/QtConcurrentRun>
@@ -10,7 +9,6 @@
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
-#include <QtCore/QJsonObject>
 #include <QtCore/QLoggingCategory>
 #include <QtCore/QStringList>
 #include <QtCore/QThread>
@@ -20,14 +18,12 @@
 #include "SettingsDialog.h"
 #include "common/config/NetworkConstants.h"
 #include "common/config/RemoteAccessSettings.h"
+#include "common/config/RuntimeProfile.h"
 #include "common/config/SettingsManager.h"
 #include "common/crypto/SelfSignedCertificate.h"
 #include "common/logging/LoggingCategories.h"
 #include "common/network/ServerState.h"
 #include "common/platform/DeviceIdentity.h"
-
-#include <shellapi.h>
-#include <shlobj.h>
 
 #include "ProviderUpdate.h"
 #include "ServiceHealth.h"
@@ -40,7 +36,7 @@ using State = ServerState;
 using UpdatePolicy::Decision;
 using UpdatePolicy::Registration;
 
-// 区分服务不存在与拒绝访问。只有 SCM 明确报告未注册才尝试安装。
+// 区分服务不存在与拒绝访问。日常启动只查询状态，不安装或修改服务。
 Registration registration(DWORD* failure = nullptr) {
     SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
     if (!manager) {
@@ -55,7 +51,7 @@ Registration registration(DWORD* failure = nullptr) {
         return error == ERROR_SERVICE_DOES_NOT_EXIST ? Registration::Missing : Registration::Invalid;
     }
     SERVICE_STATUS status{};
-    // 登录自启时 SCM 可能正在启动服务，等待状态稳定，避免重复提权。
+    // 登录自启时 SCM 可能正在启动服务，等待状态稳定。
     for (int i = 0; i < 100; ++i) {
         if (!QueryServiceStatus(service, &status)) {
             if (failure) *failure = GetLastError();
@@ -86,28 +82,25 @@ struct Inspection {
     DWORD error = ERROR_INVALID_DATA;
 };
 
-Inspection inspectInstallation(const QString& source, const QString& version) {
+Inspection inspectInstallation(const QString& version) {
+    const auto deployment = UpdatePolicy::registeredDeployment();
+    if (!deployment.matchesFrontend(QCoreApplication::applicationFilePath())
+        || deployment.development() != RuntimeProfile::development()) {
+        return {Decision::InvalidInstallation,
+                UnattendedController::tr("应用程序与登记的服务不匹配，请使用安装程序修复或重新部署开发服务。")};
+    }
     const auto expected = QByteArray(Package::Digest);
-    QString failedItem;
-    const auto package = UpdatePolicy::digest(QDir(source), Package::Files, false, &failedItem);
-    if (package.size() != 64 || package != expected)
-        return {Decision::InvalidPackage, failedItem.isEmpty()
-                ? UnattendedController::tr("服务组件与当前构建的摘要不一致。请使用同一构建的完整程序包。")
-                : UnattendedController::tr("应用目录中的组件缺失、无法读取或路径不受信任。"), failedItem};
     const auto frontend = UpdatePolicy::frontendDigest(QCoreApplication::applicationFilePath());
-    if (frontend.size() != 32)
-        return {Decision::InvalidPackage, UnattendedController::tr("无法校验当前主程序。"), QCoreApplication::applicationFilePath()};
+    if (frontend.size() != 32 || frontend != UpdatePolicy::registeredFrontend())
+        return {Decision::InvalidInstallation, UnattendedController::tr("无法核验已登记的主程序。")};
+    QString failedItem;
     DWORD failure{};
     const auto status = registration(&failure);
     if (status == Registration::Missing) return {Decision::Install};
     if (status == Registration::Invalid)
         return {Decision::InvalidInstallation, failure ? qt_error_string(failure)
                 : UnattendedController::tr("服务仍在切换状态或已暂停，请稍后重试。"), {}, failure ? failure : ERROR_SERVICE_CANNOT_ACCEPT_CTRL};
-    PWSTR folder{};
-    const auto hr = SHGetKnownFolderPath(FOLDERID_ProgramFiles, 0, nullptr, &folder);
-    if (FAILED(hr)) return {Decision::InvalidInstallation, qt_error_string(hr), {}, static_cast<DWORD>(hr)};
-    const QDir destination(QString::fromWCharArray(folder) + QStringLiteral("/UltraDesktop Unattended"));
-    CoTaskMemFree(folder);
+    const QDir destination = QFileInfo(deployment.service).absoluteDir();
     constexpr auto serviceKey = L"SYSTEM\\CurrentControlSet\\Services\\UltraDesktopService";
     std::array<wchar_t, MAX_PATH + 3> image{};
     DWORD length = sizeof(image);
@@ -153,32 +146,14 @@ Inspection inspectInstallation(const QString& source, const QString& version) {
         return {Decision::PendingReboot};
     }
     const auto installed = UpdatePolicy::digest(destination, Package::Files, true, &failedItem);
-    const auto decision = UpdatePolicy::decide(expected, package, installed,
+    const auto decision = UpdatePolicy::decide(expected, expected, installed,
         version, status == Registration::Running ? runningServiceVersion() : QString{}, status,
         startup == SERVICE_AUTO_START);
     if (decision == Decision::InvalidInstallation)
         return {decision, UnattendedController::tr("已安装的组件缺失、无法读取或路径不受信任。"), failedItem};
-    if (decision == Decision::NewerInstalled)
-        return {decision, UnattendedController::tr("已安装的服务版本较新，已阻止降级。请使用对应版本的应用。"), {}, ERROR_REVISION_MISMATCH};
-    if (decision == Decision::Unchanged && frontend != UpdatePolicy::registeredFrontend())
-        return {Decision::Update};
     return {decision};
 }
 
-// 校验应用构建时记录的脚本摘要，并在提权子进程退出前禁止改写、删除该脚本。
-DWORD lockUpdateScript(const QString& path, Handle& guard) {
-    guard.reset(CreateFileW(path.toStdWString().c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                            OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-    BY_HANDLE_FILE_INFORMATION info{};
-    if (!guard || !GetFileInformationByHandle(guard.value, &info)) return GetLastError();
-    if ((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
-        || info.nFileSizeHigh || !info.nFileSizeLow || info.nFileSizeLow > 1024 * 1024) return ERROR_INVALID_DATA;
-    QByteArray script(info.nFileSizeLow, Qt::Uninitialized);
-    DWORD bytes{};
-    if (!ReadFile(guard.value, script.data(), info.nFileSizeLow, &bytes, nullptr)) return GetLastError();
-    return bytes == info.nFileSizeLow && QCryptographicHash::hash(script, QCryptographicHash::Sha256).toHex() == Package::Script
-        ? ERROR_SUCCESS : ERROR_INVALID_DATA;
-}
 bool ensureIdentity() {
     if (QFileInfo::exists(identityPath())) return true;
     QSslCertificate certificate;
@@ -222,7 +197,7 @@ UnattendedController::UnattendedController(QWidget* window, SettingsManager* set
 }
 
 void UnattendedController::start() {
-    if (m_busy || m_active) return;
+    if (m_busy || m_active || !RuntimeProfile::usesService()) return;
     if (!ensureIdentity()) qCWarning(lcClient) << "Could not create device certificate";
     if (m_settings->loadFailed() || !RemoteAccessSettings::load(*m_settings)) {
         emit listenerStatusChanged(State::Failed, 0, {});
@@ -231,134 +206,23 @@ void UnattendedController::start() {
     }
     m_busy = true;
     emit listenerStatusChanged(State::Starting, 0, {});
-    inspect(false);
-}
-
-void UnattendedController::inspect(bool verifySchedule) {
-    QtConcurrent::run(inspectInstallation, QCoreApplication::applicationDirPath(),
-                      QCoreApplication::applicationVersion()).then(this, [this, verifySchedule](const Inspection& inspection) {
+    QtConcurrent::run(inspectInstallation, QCoreApplication::applicationVersion()).then(this, [this](const Inspection& inspection) {
         if (QCoreApplication::closingDown()) return;
-        // 3010 只表示脚本登记了重启操作。复核失败时不再次提权或执行更新。
-        if (inspection.decision == Decision::InvalidPending
-            || (verifySchedule && inspection.decision != Decision::PendingReboot)) {
-            m_diagnostics = std::make_unique<ServiceUpdateDiagnostics>(Operation::Inspect);
-            failManagement("pending", inspection.reason.isEmpty() ? tr("无法确认登录组件的待重启更新。请检查更新日志。")
-                                                                 : inspection.reason, inspection.error, inspection.file);
-            return;
-        }
-        switch (inspection.decision) {
-        case Decision::Install: runManagement(Operation::Install); return;
-        case Decision::Update: runManagement(Operation::Update); return;
-        case Decision::Start: runManagement(Operation::Start); return;
-        case Decision::PendingReboot:
-            if (verifySchedule) emit providerUpdateScheduled();
-            [[fallthrough]];
-        case Decision::Unchanged:
-            m_busy = false;
+        m_busy = false;
+        if (inspection.decision == Decision::Unchanged || inspection.decision == Decision::PendingReboot) {
             m_active = true;
             syncSettings(std::exchange(m_portChanged, false));
             return;
-        default:
-            m_diagnostics = std::make_unique<ServiceUpdateDiagnostics>(Operation::Inspect);
-            failManagement(inspection.decision == Decision::InvalidPackage ? "package" :
-                           inspection.decision == Decision::NewerInstalled ? "version" : "inspect",
-                           inspection.reason, inspection.error, inspection.file);
         }
+        emit listenerStatusChanged(State::Failed, 0, {});
+        qCWarning(lcServer) << "Service verification failed" << static_cast<int>(inspection.decision)
+                            << inspection.file << inspection.error;
+        const auto message = RuntimeProfile::development()
+            ? tr("请使用 build.ps1 -deploy 显式部署当前开发版本。")
+            : tr("请使用安装程序修复或升级服务。");
+        QMessageBox::warning(m_window, tr("无人值守服务不可用"),
+                             inspection.reason.isEmpty() ? message : inspection.reason + "\n" + message);
     });
-}
-
-void UnattendedController::runManagement(Operation operation) {
-    m_diagnostics = std::make_unique<ServiceUpdateDiagnostics>(operation);
-    const auto dir = QDir::toNativeSeparators(QCoreApplication::applicationDirPath());
-    const auto script = dir + QStringLiteral("\\Manage-Unattended.ps1");
-    const auto guard = std::make_shared<Unattended::Handle>();
-    m_diagnostics->record({{"kind", "stage"}, {"stage", "script"}, {"file", script}});
-    if (const auto error = lockUpdateScript(script, *guard); error != ERROR_SUCCESS) {
-        failManagement("script", error == ERROR_INVALID_DATA
-            ? tr("更新脚本的路径、大小或摘要与当前构建不符，请使用配套脚本。") : qt_error_string(error), error, script);
-        return;
-    }
-    // 已停止的服务也走受校验的更新入口。文件一致时仅恢复自动启动及运行状态。
-    const auto frontend = UpdatePolicy::frontendDigest(QCoreApplication::applicationFilePath());
-    if (frontend.size() != 32) {
-        failManagement("package", tr("无法校验当前主程序。"), ERROR_INVALID_DATA, QCoreApplication::applicationFilePath());
-        return;
-    }
-    wchar_t system[MAX_PATH]{};
-    const auto length = GetSystemDirectoryW(system, MAX_PATH);
-    if (!length || length >= MAX_PATH) {
-        failManagement("launch", tr("无法定位 Windows 系统目录。"), ERROR_BAD_PATHNAME);
-        return;
-    }
-    const auto powershell = std::wstring(system) + L"\\WindowsPowerShell\\v1.0\\powershell.exe";
-    auto args = m_diagnostics->powershellArguments(script, dir, QCoreApplication::applicationVersion(),
-        QString::fromLatin1(Unattended::Package::Configuration), QString::fromLatin1(Unattended::Package::Digest),
-        QString::fromLatin1(frontend.toHex()), QString::fromLatin1(Unattended::Package::ProviderContract));
-    // ShellExecuteEx 需要一条参数字符串。命令模板只含单引号，动态路径均为单独编码的数据。
-    args.last() = '"' + args.last() + '"';
-    const auto arguments = args.join(' ').toStdWString();
-    SHELLEXECUTEINFOW exec{sizeof(SHELLEXECUTEINFOW)};
-    exec.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
-    exec.hwnd = reinterpret_cast<HWND>(m_window->winId());
-    exec.lpVerb = L"runas";
-    exec.lpFile = powershell.c_str();
-    exec.lpParameters = arguments.c_str();
-    exec.lpDirectory = system;
-    exec.nShow = SW_HIDE;
-    m_diagnostics->record({{"kind", "stage"}, {"stage", "elevation"}});
-    const bool launched = ShellExecuteExW(&exec) != FALSE;
-    if (!launched || !exec.hProcess) {
-        const DWORD error = launched ? ERROR_INVALID_HANDLE : GetLastError();
-        const bool cancelled = error == ERROR_CANCELLED;
-        failManagement(cancelled ? "elevation" : "launch",
-                       cancelled ? tr("已取消管理员授权。仍可连接其他电脑。") : qt_error_string(error),
-                       error ? error : ERROR_INVALID_HANDLE, QString::fromStdWString(powershell));
-        return;
-    }
-    m_diagnostics->record({{"kind", "stage"}, {"stage", "launch"}});
-    const auto process = std::make_shared<Unattended::Handle>(exec.hProcess);
-    auto* wait = new QTimer(this);
-    connect(wait, &QTimer::timeout, this, [this, process, wait, guard] {
-        Q_UNUSED(guard);
-        DWORD code{};
-        const bool queried = GetExitCodeProcess(process->value, &code) != FALSE;
-        const DWORD error = queried ? ERROR_SUCCESS : GetLastError();
-        m_diagnostics->drain(GetProcessId(process->value));
-        if (queried && code == STILL_ACTIVE) return;
-        wait->stop();
-        wait->deleteLater();
-        if (!queried) failManagement("launch", qt_error_string(error), error);
-        else finishManagement(code);
-    });
-    wait->start(100);
-}
-
-void UnattendedController::failManagement(const QString& stage, const QString& reason, unsigned long code,
-                                          const QString& file) {
-    m_diagnostics->record({{"kind", "error"}, {"stage", stage}, {"message", reason}, {"file", file}});
-    finishManagement(code ? code : ERROR_INVALID_DATA, false);
-}
-
-void UnattendedController::finishManagement(unsigned long code, bool scriptResult) {
-    auto diagnostics = std::move(m_diagnostics);
-    diagnostics->finish(code, scriptResult);
-    if (QCoreApplication::closingDown()) return;
-    if (diagnostics->rebootRequired()) {
-        inspect(true);
-        return;
-    }
-    m_busy = false;
-    if (code == ERROR_SUCCESS) {
-        m_active = true;
-        qCInfo(lcServer) << "Unattended service verified";
-        syncSettings(std::exchange(m_portChanged, false));
-        return;
-    }
-    qCWarning(lcServer) << "Unattended service operation failed" << code;
-    m_portChanged = false;
-    emit listenerStatusChanged(State::Failed, 0, {});
-    if (diagnostics->showFailure(m_window) && !QCoreApplication::closingDown())
-        QTimer::singleShot(0, this, &UnattendedController::start);
 }
 
 void UnattendedController::syncSettings(bool portChanged) {

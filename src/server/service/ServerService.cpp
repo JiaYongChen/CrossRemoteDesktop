@@ -7,11 +7,13 @@
 
 #include "common/clipboard/ClipboardManager.h"
 #include "common/config/RemoteAccessSettings.h"
+#include "common/config/RuntimeProfile.h"
 #include "common/config/SettingsManager.h"
 #include "common/error/ErrorCode.h"
 #include "common/error/RdError.h"
 #include "common/logging/LoggingCategories.h"
 #include "common/network/Protocol.h"
+#include "common/platform/LoopbackIdentity.h"
 #include "common/threading/ThreadManager.h"
 #include "core/transfer/FileTransferManager.h"
 #include "server/capture/CapturePipeline.h"
@@ -19,6 +21,22 @@
 #include "server/dataflow/QueueManager.h"
 #include "server/listener/TcpListener.h"
 #include "server/session/ServerSession.h"
+
+namespace {
+bool desktopAvailable()
+{
+#ifdef Q_OS_WIN
+    if (RuntimeProfile::temporary()) return LocalDesktop::temporaryDesktopAvailable();
+#endif
+    return true;
+}
+
+void rejectConnection(qintptr descriptor)
+{
+    QTcpSocket rejected;
+    if (rejected.setSocketDescriptor(descriptor)) rejected.abort();
+}
+}
 
 ServerService::ServerService(ThreadManager *threadManager,
                              QueueManager *queueManager,
@@ -31,7 +49,20 @@ ServerService::ServerService(ThreadManager *threadManager,
     , m_throttle(std::make_shared<LoginThrottle>())
 {
     m_clipboardManager = new ClipboardManager(this);
-    m_clipboardManager->setEnabled(true);
+    if (RuntimeProfile::temporary()) {
+        m_desktopMonitor = new QTimer(this);
+        m_desktopMonitor->setInterval(500);
+        connect(m_desktopMonitor, &QTimer::timeout, this, [this] {
+            const bool available = desktopAvailable();
+            if (!available && m_state != State::Stopped) {
+                // 锁屏、切换用户或 RDP 断开时释放端口和所有连接。恢复后重新认证。
+                stop();
+                m_desktopMonitor->start();
+            } else if (available && m_state == State::Stopped) {
+                start(m_port);
+            }
+        });
+    }
     if (m_settingsManager) {
         connect(m_settingsManager, &SettingsManager::remoteAccessChanged, this, [this] {
             m_throttle = std::make_shared<LoginThrottle>();
@@ -142,6 +173,12 @@ bool ServerService::start(quint16 port)
     }
 
     m_port = port;
+    if (m_desktopMonitor && !desktopAvailable()) {
+        m_desktopMonitor->start();
+        emit listenerStatusChanged(State::Stopped, 0, {});
+        return true;
+    }
+    if (m_desktopMonitor) m_desktopMonitor->stop();
     m_state = State::Starting;
     emit listenerStatusChanged(m_state, 0, {});
 
@@ -153,75 +190,70 @@ bool ServerService::start(quint16 port)
         return false;
     }
 
-    // 1. 创建 TcpListener
-    if (!m_threadManager->hasThread("TcpListener")) {
-        auto listener = std::make_unique<TcpListener>(nullptr, m_settingsManager);
-        m_tcpListener = listener.get();
-        if (!m_threadManager->createThread("TcpListener", std::move(listener))) {
-            qCCritical(lcServer) << "ServerService: failed to create TcpListener thread";
-            m_tcpListener = nullptr;
-            m_state = State::Stopped;
-            return false;
-        }
+    auto listener = std::make_unique<TcpListener>(nullptr, m_settingsManager);
+    m_tcpListener = listener.get();
+    if (!m_threadManager->createThread("TcpListener", std::move(listener))) {
+        qCCritical(lcServer) << "ServerService: failed to create TcpListener thread";
+        m_tcpListener = nullptr;
+        m_state = State::Stopped;
+        emit listenerStatusChanged(State::Failed, 0, {});
+        return false;
     }
 
-    // 断开旧连接避免 stop/start 重复调用时信号累积
-    disconnect(m_tcpListener, nullptr, this, nullptr);
-
-    // 连接信号（必须在 startThread 前连接以避免 Worker::started 竞态）
-    connect(m_tcpListener, &TcpListener::listening,
-            this, &ServerService::onTcpListenerListening);
-    connect(m_tcpListener, &TcpListener::stopped,
-            this, &ServerService::onTcpListenerStopped);
-    // 线程退出时可能来不及处理排队中的 stopListening()。
-    connect(m_tcpListener, &Worker::stopped,
-            this, &ServerService::onTcpListenerStopped);
-    connect(m_tcpListener, &TcpListener::errorOccurred,
-            this, &ServerService::onTcpListenerError);
-    connect(m_tcpListener, &TcpListener::newConnection,
-            this, &ServerService::onNewConnection);
-
-    // Worker::started 连接必须在 startThread 之前（修复竞态窗口）
-    connect(m_tcpListener, &Worker::started, this, [this]() {
-        QMetaObject::invokeMethod(m_tcpListener, "startListening", Qt::QueuedConnection,
-                                  Q_ARG(quint16, m_port));
+    // 已入队的旧监听器信号不能影响新端口。
+    const auto generation = ++m_generation;
+    connect(m_tcpListener, &TcpListener::listening, this, [this, generation](quint16 bound) {
+        if (m_generation == generation) onTcpListenerListening(bound);
+    });
+    connect(m_tcpListener, &TcpListener::errorOccurred, this, [this, generation](const RdError& error) {
+        if (m_generation == generation) onTcpListenerError(error);
+    });
+    connect(m_tcpListener, &TcpListener::newConnection, this, [this, generation](qintptr descriptor) {
+        if (m_generation != generation || !m_tcpListener->takeConnection(descriptor)) return;
+        if (canShare()) onNewConnection(descriptor);
+        else rejectConnection(descriptor);
+    });
+    connect(m_tcpListener, &Worker::started, m_tcpListener, [worker = m_tcpListener, port]() {
+        worker->startListening(port);
     }, Qt::SingleShotConnection);
 
     if (!m_threadManager->startThread("TcpListener")) {
         qCCritical(lcServer) << "ServerService: failed to start TcpListener thread";
-        m_state = State::Stopped;
+        stop();
+        emit listenerStatusChanged(State::Failed, 0, {});
         return false;
     }
-
-    // 2. 创建 CapturePipeline
-    startCapturePipeline();
-
+    if (m_desktopMonitor) m_desktopMonitor->start();
     return true;
 }
 
 void ServerService::stop()
 {
-    if (m_state == State::Stopped) return;
+    if (m_desktopMonitor) m_desktopMonitor->stop();
+    if (m_state == State::Stopped || m_state == State::Stopping) return;
 
+    ++m_generation;
     m_state = State::Stopping;
     emit listenerStatusChanged(m_state, 0, {});
 
-    cleanupSessions();
-
-    if (m_fileTransferManager) {
-        m_fileTransferManager->cancelAllTransfers();
-    }
-
-    stopCapturePipeline();
-
+    m_clipboardManager->setEnabled(false);
     if (m_tcpListener) {
-        QMetaObject::invokeMethod(m_tcpListener, "stopListening", Qt::QueuedConnection);
-        // 等待 TcpListener 线程停止后再由 onTcpListenerStopped 设置 Stopped 状态
-        static_cast<void>(m_threadManager->stopThread("TcpListener", false));
-    } else {
-        // 无 TcpListener 时直接进入 Stopped
-        onTcpListenerStopped();
+        // Worker::cleanup 在监听线程同步关 socket，返回后可以立即重新绑定。
+        (void)m_threadManager->destroyThread("TcpListener");
+        m_tcpListener = nullptr;
     }
+    // 先结束帧广播，之后销毁订阅者以及各自的传输和编码线程。
+    stopCapturePipeline();
+    cleanupSessions();
+    m_fileRequestSessions.clear();
+    m_fileTransferManager->cancelAllTransfers();
+    m_state = State::Stopped;
+    emit listenerStatusChanged(m_state, 0, {});
+}
+
+bool ServerService::canShare() const
+{
+    return isRunning() && desktopAvailable();
 }
 
 bool ServerService::isRunning() const
@@ -260,8 +292,8 @@ void ServerService::startCapturePipeline()
 void ServerService::stopCapturePipeline()
 {
     if (m_capturePipeline) {
-        QMetaObject::invokeMethod(m_capturePipeline, "stopCapture", Qt::QueuedConnection);
-        static_cast<void>(m_threadManager->stopThread("CapturePipeline", false));
+        (void)m_threadManager->destroyThread("CapturePipeline");
+        m_capturePipeline = nullptr;
     }
 }
 
@@ -270,7 +302,7 @@ void ServerService::cleanupSessions()
     for (auto *session : m_sessions) {
         // 断开信号避免 shutdown 后 stale 回调
         disconnect(session, nullptr, this, nullptr);
-        QMetaObject::invokeMethod(session, "shutdown", Qt::QueuedConnection);
+        (void)m_threadManager->destroyThread(QString("ServerSession_%1").arg(session->socketDescriptor()));
     }
     m_sessions.clear();
 }
@@ -278,8 +310,15 @@ void ServerService::cleanupSessions()
 void ServerService::onTcpListenerListening(quint16 port)
 {
     if (m_state != State::Starting) return;
+    if (!desktopAvailable()) {
+        stop();
+        if (m_desktopMonitor) m_desktopMonitor->start();
+        return;
+    }
     m_port = port;
     m_state = State::Listening;
+    startCapturePipeline();
+    m_clipboardManager->setEnabled(true);
     const auto cert = m_tcpListener->sslCertificate();
     if (cert.isNull()) {
         // 普通监听器必须提供实际使用的公开证书。
@@ -289,18 +328,11 @@ void ServerService::onTcpListenerListening(quint16 port)
     emit listenerStatusChanged(m_state, m_port, cert.toDer());
 }
 
-void ServerService::onTcpListenerStopped()
-{
-    if (m_state == State::Stopped) return;
-    m_state = State::Stopped;
-    emit listenerStatusChanged(m_state, 0, {});
-}
-
 void ServerService::onTcpListenerError(const RdError &error)
 {
     if (m_state == State::Starting) {
-        m_state = State::Failed;
-        emit listenerStatusChanged(m_state, 0, {});
+        stop();
+        emit listenerStatusChanged(State::Failed, 0, {});
     }
     emit errorOccurred(error);
 }
@@ -315,8 +347,7 @@ void ServerService::onNewConnection(qintptr socketDescriptor)
     // 每次新连接时读取最新识别码。读取失败或识别码为空时拒绝接入。
     const auto code = RemoteAccessSettings::load(*m_settingsManager);
     if (!code || !RemoteAccessSettings::validCode(*code)) {
-        QTcpSocket rejected;
-        if (rejected.setSocketDescriptor(socketDescriptor)) rejected.abort();
+        rejectConnection(socketDescriptor);
         qCWarning(lcServer) << "认证配置无效，拒绝连接";
         return;
     }
@@ -326,7 +357,7 @@ void ServerService::onNewConnection(qintptr socketDescriptor)
     auto *sessionPtr = session.get();
 
     QString threadName = QString("ServerSession_%1").arg(socketDescriptor);
-    if (!m_threadManager->createThread(threadName, std::move(session), true)) {
+    if (!m_threadManager->createThread(threadName, std::move(session))) {
         qCCritical(lcServer) << "ServerService: failed to create ServerSession thread";
         return;
     }
@@ -354,10 +385,12 @@ void ServerService::onNewConnection(qintptr socketDescriptor)
     connect(sessionPtr, &ServerSession::clipboardFileChunkReceived,
             this, [this](quint32 fileIndex, const QByteArray& data, quint8 flags, const QString& sessionId) {
                 Q_UNUSED(sessionId);
+                if (!canShareFromSession()) return;
                 m_fileTransferManager->handleIncomingChunk(fileIndex, data, (flags & 0x01) != 0);
             });
     connect(sessionPtr, &ServerSession::fileTransferChunkReceived,
             this, [this](quint32 fileIndex, quint32 seq, const QByteArray& data, const QString& sessionId) {
+                if (!canShareFromSession()) return;
                 if (!m_fileRequestSessions.contains(fileIndex))
                     m_fileRequestSessions.insert(fileIndex, sessionId);
                 m_fileTransferManager->handleIncomingChunk(fileIndex, data, false, seq);
@@ -368,12 +401,18 @@ void ServerService::onNewConnection(qintptr socketDescriptor)
             this, &ServerService::onFileTransferCancelled);
 
     m_sessions.append(sessionPtr);
+    if (!m_threadManager->startThread(threadName)) {
+        m_sessions.removeOne(sessionPtr);
+        (void)m_threadManager->destroyThread(threadName);
+        return;
+    }
 
     emit clientConnected(QString::number(socketDescriptor));
 }
 
 void ServerService::onSessionAuthenticated(const QString &sessionId)
 {
+    if (!canShareFromSession()) return;
     qCInfo(lcServer) << "ServerService: session authenticated:" << sessionId;
 
     // 认证完成后才订阅，避免缓存首帧在编码线程启动前被清空。
@@ -385,7 +424,9 @@ void ServerService::onSessionAuthenticated(const QString &sessionId)
                 break;
             }
         }
+#ifndef UD_TEST_TEMPORARY_DESKTOP
         QMetaObject::invokeMethod(m_capturePipeline, "startCapture", Qt::QueuedConnection);
+#endif
     }
 
     emit clientAuthenticated(sessionId);
@@ -393,6 +434,7 @@ void ServerService::onSessionAuthenticated(const QString &sessionId)
 
 void ServerService::onSessionDisconnected(const QString &sessionId)
 {
+    if (!m_sessions.contains(qobject_cast<ServerSession*>(sender()))) return;
     qCInfo(lcServer) << "ServerService: session disconnected:" << sessionId;
 
     // 清理该会话关联的文件传输映射
@@ -407,9 +449,9 @@ void ServerService::onSessionDisconnected(const QString &sessionId)
     for (int i = 0; i < m_sessions.size(); ++i) {
         if (m_sessions[i]->sessionId() == sessionId) {
             auto *session = m_sessions[i];
-            if (m_capturePipeline) {
+            if (m_capturePipeline && m_threadManager->isThreadRunning("CapturePipeline")) {
                 QMetaObject::invokeMethod(m_capturePipeline, "unsubscribe",
-                                          Qt::QueuedConnection,
+                                          Qt::BlockingQueuedConnection,
                                           Q_ARG(ServerSession *, session));
             }
 
@@ -434,7 +476,14 @@ void ServerService::onSessionDisconnected(const QString &sessionId)
     emit clientDisconnected(sessionId);
 }
 
+bool ServerService::canShareFromSession() const {
+    // 锁屏或切换端口前已排队的消息，恢复共享后也不能再生效。
+    auto* session = qobject_cast<ServerSession*>(sender());
+    return session && m_sessions.contains(session) && session->isAuthenticated() && canShare();
+}
+
 void ServerService::onSessionClipboardData(const ClipboardMessage& message) {
+    if (!canShareFromSession()) return;
     // 客户端→服务端：仅写入服务端系统剪贴板，不广播给其他客户端
     if (message.isText()) {
         m_clipboardManager->applyRemoteText(message.text());
@@ -446,6 +495,7 @@ void ServerService::onSessionClipboardData(const ClipboardMessage& message) {
 }
 
 void ServerService::onSessionFileList(const ClipboardFileList& files, const QString& sessionId) {
+    if (!canShareFromSession()) return;
     Q_UNUSED(sessionId);
     // 客户端→服务端：仅存储文件元数据，不广播给其他客户端。
     // 服务端本地文件复制由 ClipboardManager::clipboardFilesChanged 信号独立广播。
@@ -470,6 +520,7 @@ void ServerService::onFileTransferInit(quint32 fileIndex, const QString& session
 }
 
 bool ServerService::prepareFileSend(quint32 fileIndex, const QString& sessionId, bool requireLarge) {
+    if (!canShareFromSession()) return false;
     // 仅服务端本地剪贴板作为应答数据源（客户端↔服务端直连架构）
     const ClipboardFileList list = m_clipboardManager->lastFileList();
     if (fileIndex >= static_cast<quint32>(list.files.size())) {
@@ -502,6 +553,7 @@ bool ServerService::prepareFileSend(quint32 fileIndex, const QString& sessionId,
 }
 
 void ServerService::onFileChunkAck(quint32 fileIndex, quint32 ackSeq, const QString& sessionId) {
+    if (!canShareFromSession()) return;
     if (m_fileRequestSessions.value(fileIndex) != sessionId) {
         qCWarning(lcServer) << "拒绝非归属会话的 ACK:" << sessionId << "fileIndex:" << fileIndex;
         return;
@@ -510,6 +562,7 @@ void ServerService::onFileChunkAck(quint32 fileIndex, quint32 ackSeq, const QStr
 }
 
 void ServerService::onFileTransferCancelled(quint32 fileIndex, const QString& sessionId) {
+    if (!canShareFromSession()) return;
     if (m_fileRequestSessions.value(fileIndex) != sessionId) {
         qCWarning(lcServer) << "拒绝非归属会话的取消:" << sessionId << "fileIndex:" << fileIndex;
         return;
@@ -520,6 +573,7 @@ void ServerService::onFileTransferCancelled(quint32 fileIndex, const QString& se
 }
 
 void ServerService::sendFileMessageToSession(const QString& sessionId, MessageType type, const IMessageCodec& message) {
+    if (!canShare()) return;
     if (sessionId.isEmpty()) {
         qCWarning(lcServer) << "文件消息回发失败：无目标会话";
         return;
@@ -549,6 +603,7 @@ void ServerService::sendFileMessageToSession(const QString& sessionId, MessageTy
 }
 
 void ServerService::broadcastClipboardToAllSessions(const ClipboardMessage& message) {
+    if (!canShare()) return;
     // 预编码消息包（一次性，所有 session 复用相同字节）
     QByteArray encoded = Protocol::createMessage(MessageType::CLIPBOARD_DATA, message);
     if (encoded.isEmpty()) return;

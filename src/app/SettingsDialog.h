@@ -25,6 +25,7 @@ public:
 
 signals:
 	void listenPortChanged();
+	void settingsImported();
 
 protected:
 	void changeEvent(QEvent* event) override;
@@ -42,6 +43,7 @@ private slots:
 
 	// 按钮槽
 	void onRestoreDefaultsClicked();
+	void onImportConfig();
 	void onPresetDebugClicked();
 	void onResetRulesClicked();
 

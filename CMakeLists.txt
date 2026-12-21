@@ -133,11 +133,6 @@ file(GLOB_RECURSE PROJECT_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cxx"
 )
-if(WIN32)
-    # Windows GUI 只作为控制端及系统服务的管理端，普通监听器仅在其他平台和测试中使用。
-    list(FILTER PROJECT_HEADERS EXCLUDE REGEX "/src/server/")
-    list(FILTER PROJECT_SOURCES EXCLUDE REGEX "/src/server/")
-endif()
 if(APPLE)
     file(GLOB_RECURSE PROJECT_APPLE_SOURCES CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/src/*.mm"
@@ -210,6 +205,7 @@ endif()
 # ── Windows: D3D11 + DXGI + 子系统 + DLL 部署 ──
 if(WIN32)
     target_link_libraries(CrossRemoteDesktop PRIVATE d3d11.lib dxgi.lib dwmapi.lib gdi32.lib user32.lib wtsapi32.lib crypt32 advapi32 shell32 iphlpapi version ole32 uuid)
+    target_compile_definitions(CrossRemoteDesktop PRIVATE UD_MODE_DEVELOPMENT)
     target_include_directories(CrossRemoteDesktop PRIVATE "${PROJECT_SOURCE_DIR}/windows/unattended")
     add_subdirectory(windows/unattended)
     # Windows 11 24H2 起，从资源管理器启动时无需分配新控制台。保留 Debug 控制台。
@@ -343,3 +339,7 @@ add_subdirectory(test)
 # 仅 Release 隐藏日志设置，RelWithDebInfo 和 MinSizeRel 仍保留调试入口。
 set_property(TARGET CrossRemoteDesktop test_settingsdialog APPEND PROPERTY
     COMPILE_DEFINITIONS "$<$<CONFIG:Release>:RD_HIDE_LOG_SETTINGS>")
+
+if(WIN32)
+    include(cmake/WindowsPackages.cmake)
+endif()

@@ -3,21 +3,30 @@
 
 #include <QtCore/QByteArray>
 #include <QtCore/QEvent>
+#include <QtCore/QFileInfo>
 #include <QtCore/QSignalBlocker>
+#include <QtCore/QUrl>
 #include <QtCore/QVariant>
+#include <QtGui/QDesktopServices>
 #include <QtGui/QHideEvent>
 #include <QtGui/QShowEvent>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QComboBox>
+#include <QtWidgets/QDialogButtonBox>
+#include <QtWidgets/QFileDialog>
 #include <QtWidgets/QGroupBox>
+#include <QtWidgets/QLabel>
 #include <QtWidgets/QListWidget>
+#include <QtWidgets/QMessageBox>
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QSpinBox>
 #include <QtWidgets/QStackedWidget>
 #include <QtWidgets/QTextEdit>
+#include <QtWidgets/QVBoxLayout>
 
 #include "common/config/NetworkConstants.h"
+#include "common/config/RuntimeProfile.h"
 #include "common/config/SettingsManager.h"
 #include "common/config/TranslationUtils.h"
 #include "common/logging/LoggingCategories.h"
@@ -34,6 +43,13 @@ SettingsDialog::SettingsDialog(SettingsManager *settings,
 	, m_autoStartMgr(autoStartMgr)
 {
 	ui->setupUi(this);
+#ifdef Q_OS_WIN
+	if (!RuntimeProfile::installed()) m_autoStartMgr = nullptr;
+#else
+	ui->openDataDirectoryBtn->hide();
+	ui->importConfigBtn->hide();
+#endif
+	if (!m_autoStartMgr) ui->startupGroup->hide();
 	setWindowIcon(IconThemeProvider::icon("settings"));
 	setupUI();
 	setupConnections();
@@ -69,8 +85,8 @@ void SettingsDialog::setupConnections()
 			this, &SettingsDialog::onLanguageChanged);
 
 	// 常规 — 开机自动启动
-	connect(ui->autoStartCheckBox, &QCheckBox::toggled,
-	        this, &SettingsDialog::onAutoStartChanged);
+	if (m_autoStartMgr)
+		connect(ui->autoStartCheckBox, &QCheckBox::toggled, this, &SettingsDialog::onAutoStartChanged);
 
 	// 常规 — 关闭行为
 	connect(ui->closeToTrayCheckBox, &QCheckBox::toggled,
@@ -99,6 +115,12 @@ void SettingsDialog::setupConnections()
 	// 底部 — 恢复默认值
 	connect(ui->restoreDefaultsBtn, &QPushButton::clicked,
 			this, &SettingsDialog::onRestoreDefaultsClicked);
+	connect(ui->importConfigBtn, &QPushButton::clicked, this, &SettingsDialog::onImportConfig);
+	connect(ui->openDataDirectoryBtn, &QPushButton::clicked, this, [this] {
+		const auto directory = m_settings->dataDirectory();
+		if (!QFileInfo(directory).isDir() || !QDesktopServices::openUrl(QUrl::fromLocalFile(directory)))
+			QMessageBox::warning(this, tr("打开数据目录"), tr("无法打开数据目录。"));
+	});
 }
 
 void SettingsDialog::updateLocalizedControls()
@@ -121,9 +143,9 @@ void SettingsDialog::loadSettings()
 {
 	// 常规 — 开机自启动：以 OS 实际状态为准
 	const bool configAutoStart = m_settings->getBool("General/startWithSystem", false);
-	const bool osAutoStart = m_autoStartMgr->isAutoStartEnabled();
+	const bool osAutoStart = m_autoStartMgr && m_autoStartMgr->isAutoStartEnabled();
 
-	if (configAutoStart != osAutoStart) {
+	if (m_autoStartMgr && configAutoStart != osAutoStart) {
 		// 配置与 OS 不一致 → 以 OS 为准，修正配置
 		m_settings->setBool("General/startWithSystem", osAutoStart);
 		if (configAutoStart && !osAutoStart) {
@@ -175,6 +197,7 @@ void SettingsDialog::onLanguageChanged(int index)
 
 void SettingsDialog::onAutoStartChanged(bool checked)
 {
+	if (!m_autoStartMgr) return;
 	// 先调用 OS API 注册/注销自启动，成功后再持久化配置
 	if (!m_autoStartMgr->setAutoStart(checked)) {
 		qCWarning(lcUISettingsDialog) << "开机自启动注册失败:"
@@ -242,8 +265,10 @@ void SettingsDialog::onRestoreDefaultsClicked()
 	ui->autoStartCheckBox->blockSignals(true);
 	ui->autoStartCheckBox->setChecked(false);
 	ui->autoStartCheckBox->blockSignals(false);
-	m_settings->setBool("General/startWithSystem", false);
-	static_cast<void>(m_autoStartMgr->setAutoStart(false));
+	if (m_autoStartMgr) {
+		m_settings->setBool("General/startWithSystem", false);
+		static_cast<void>(m_autoStartMgr->setAutoStart(false));
+	}
 
 	ui->closeToTrayCheckBox->setChecked(false);
 	onCloseToTrayChanged(false);
@@ -261,6 +286,57 @@ void SettingsDialog::onRestoreDefaultsClicked()
 #endif
 
 	qCDebug(lcUISettingsDialog) << "SettingsDialog: restored to defaults";
+}
+
+void SettingsDialog::onImportConfig()
+{
+	const auto title = tr("导入旧配置");
+	const auto file = QFileDialog::getOpenFileName(this, title, {}, tr("JSON 配置文件 (*.json)"));
+	if (file.isEmpty()) return;
+
+	QDialog dialog(this);
+	dialog.setWindowTitle(title);
+	QVBoxLayout layout(&dialog);
+	QLabel notice(tr("保留已有连接。导入前自动备份当前配置。\n不导入本机识别码、证书、授权和开机启动设置。"));
+	QCheckBox history(tr("合并连接历史"));
+	history.setChecked(true);
+	QCheckBox codes(tr("同时导入可解密且有效的远端识别码"));
+	QCheckBox preferences(tr("语言、主题和关闭行为"));
+	preferences.setChecked(true);
+	QCheckBox port(tr("监听端口（可能中断连接）"));
+	QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+	buttons.button(QDialogButtonBox::Ok)->setText(tr("导入"));
+	buttons.button(QDialogButtonBox::Cancel)->setText(tr("取消"));
+	layout.addWidget(&notice);
+	layout.addWidget(&history);
+	layout.addWidget(&codes);
+	layout.addWidget(&preferences);
+	layout.addWidget(&port);
+	layout.addWidget(&buttons);
+	connect(&history, &QCheckBox::toggled, &codes, &QCheckBox::setEnabled);
+	connect(&buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+	connect(&buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+	if (dialog.exec() != QDialog::Accepted) return;
+
+	const auto result = m_settings->importConfig(file, {history.isChecked(), history.isChecked() && codes.isChecked(),
+	                                                    preferences.isChecked(), port.isChecked()});
+	if (!result) {
+		QMessageBox::warning(this, title, tr("导入失败。请检查源文件、数据目录权限和备份空间。当前配置未被覆盖。"));
+		return;
+	}
+	if (result->backup.isEmpty()) {
+		QMessageBox::information(this, title, tr("没有可合并的新记录或偏好变更。"));
+		return;
+	}
+	const int previousPort = m_savedPort;
+	updateLocalizedControls();
+	if (preferences.isChecked()) onLanguageChanged(ui->languageComboBox->currentIndex());
+	loadSettings();
+	emit settingsImported();
+	if (m_savedPort != previousPort) emit listenPortChanged();
+	QMessageBox::information(this, title,
+		tr("新增 %1 条连接，导入 %2 个远端识别码，跳过 %3 条重复或无效记录。\n备份文件位于数据目录中，文件名为 %4。")
+			.arg(result->added).arg(result->codes).arg(result->skipped).arg(QFileInfo(result->backup).fileName()));
 }
 
 void SettingsDialog::onPresetDebugClicked()

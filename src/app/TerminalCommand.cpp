@@ -13,7 +13,9 @@
 #endif
 
 #include "BuildVersion.h"
+#include "common/config/AppPaths.h"
 #include "common/config/LocalAccessCode.h"
+#include "common/config/RuntimeProfile.h"
 #ifdef Q_OS_WIN
 #include "TerminalServiceStatus.h"
 #endif
@@ -179,8 +181,13 @@ int run(int argc, char* argv[], const QString& configPath, const QString& codePa
     }
 #ifdef Q_OS_WIN
     if (arg == ServiceStatus) {
+        if (RuntimeProfile::temporary()) {
+            return fail(8, QCoreApplication::translate("TerminalCommand", "当前版本使用临时被控，不使用系统服务。"));
+        }
+        if (configPath.isEmpty() && !AppPaths::checkDataDirectory(false))
+            return fail(5, QCoreApplication::translate("TerminalCommand", "无法安全读取当前版本的数据目录。"));
         QString output;
-        const auto status = serviceStatus(configPath.isEmpty() ? app.applicationDirPath() + "/config.json" : configPath,
+        const auto status = serviceStatus(configPath.isEmpty() ? AppPaths::configFile() : configPath,
                                           output);
         return writeLine(output) ? status : 7;
     }
@@ -191,9 +198,9 @@ int run(int argc, char* argv[], const QString& configPath, const QString& codePa
     if (!configPath.isEmpty()) return showCode(configPath, codePath);
     const auto userFile = LocalAccessCode::userFile();
 #ifdef Q_OS_WIN
-    if (userFile.isEmpty())
-        return fail(5, QCoreApplication::translate("TerminalCommand", "无法确定当前用户的本地数据目录。"));
+    if (userFile.isEmpty() || !AppPaths::checkDataDirectory(false))
+        return fail(5, QCoreApplication::translate("TerminalCommand", "无法安全读取当前版本的数据目录。"));
 #endif
-    return showCode(app.applicationDirPath() + "/config.json", userFile);
+    return showCode(AppPaths::configFile(), userFile);
 }
 } // namespace TerminalCommand

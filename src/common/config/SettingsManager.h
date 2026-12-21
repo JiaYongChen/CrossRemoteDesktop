@@ -17,7 +17,7 @@ namespace LocalAccessCode { struct Result; }
 /**
  * @brief 应用程序设置管理器（JSON 文件持久化，DI 注入）
  *
- * 统一所有平台的配置文件格式为 JSON，存放于可执行文件同目录。
+ * 统一所有平台的配置文件格式为 JSON，默认路径由 AppPaths 提供。
  * 构造时可选指定文件路径（默认 config.json），调用 load() 加载
  * 或自动从旧 QSettings 迁移数据。
  */
@@ -27,7 +27,7 @@ class SettingsManager : public QObject
 
 public:
     /**
-     * @param filePath JSON 配置文件路径，为空则使用 applicationDirPath()/config.json
+     * @param filePath JSON 配置文件路径，为空则使用当前运行模式的数据目录。
      * @param parent   父 QObject
      */
     explicit SettingsManager(const QString &filePath = QString(),
@@ -51,6 +51,22 @@ public:
 
     QJsonArray connectionHistory() const;
     void setConnectionHistory(const QJsonArray &entries);
+
+    struct ImportOptions {
+        bool history = true;
+        bool remoteCodes = false;
+        bool preferences = true;
+        bool listenPort = false;
+    };
+    struct ImportResult {
+        int added = 0;
+        int codes = 0;
+        int skipped = 0;
+        QString backup;
+    };
+    /// 仅合并明确选择的可迁移字段。无变更时 backup 为空，失败不会覆盖原配置。
+    [[nodiscard]] std::optional<ImportResult> importConfig(const QString& source, const ImportOptions& options);
+    [[nodiscard]] QString dataDirectory() const;
 
     // ---- 按端点保存的服务端证书（PEM）----
 

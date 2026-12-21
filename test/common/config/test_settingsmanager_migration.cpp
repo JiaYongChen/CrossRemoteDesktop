@@ -10,6 +10,7 @@
 
 #include <QtCore/QDir>
 #include <QtCore/QFile>
+#include <QtCore/QFileInfo>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
@@ -26,6 +27,7 @@
 #include <windows.h>
 #endif
 
+#include "common/config/AppPaths.h"
 #include "common/config/ConnectionHistory.h"
 #include "common/config/LocalAccessCode.h"
 #include "common/config/RemoteAccessSettings.h"
@@ -79,6 +81,9 @@ private slots:
     void testLegacyCredentialConversionFailure();
     void testRemoteAccessChangedOnlyAfterCommit();
     void testInitializationIsIdempotent();
+    void testDataDirectoryLayout();
+    void testImportAllowlistAndBackup();
+    void testImportCodesAndInvalidInput();
 
 private:
     /// 向 INI QSettings 写入一条完整的旧格式记录
@@ -98,6 +103,134 @@ void SettingsManagerMigrationTest::init()
     // 每个测试函数用独立 INI 文件，避免 QSettings 同路径缓存干扰
     m_iniPath = m_dir.filePath(QStringLiteral("legacy_%1.ini")
                                    .arg(QLatin1String(QTest::currentTestFunction())));
+}
+
+void SettingsManagerMigrationTest::testDataDirectoryLayout()
+{
+    const auto app = m_dir.filePath("copy with spaces");
+    QCOMPARE(AppPaths::profileDirectory(app, {}, false, false), app + "/Data");
+    QCOMPARE(AppPaths::profileDirectory(app, "S-1-5-21-1", false, true), app + "/Data/users/S-1-5-21-1");
+    QCOMPARE(AppPaths::profileDirectory(app, {}, true, true), app + "/Data/service");
+    QVERIFY(AppPaths::profileDirectory(app, {}, false, true).isEmpty());
+    QVERIFY(AppPaths::profileDirectory(app, "S-1-5/../../", false, true).isEmpty());
+    QVERIFY(!QFileInfo::exists(app)); // 只读查询不应创建目录。
+}
+
+void SettingsManagerMigrationTest::testImportAllowlistAndBackup()
+{
+    SettingsManager current(m_iniPath);
+    QVERIFY(current.load());
+    QVERIFY(current.initializeAccessCode());
+    const auto local = current.accessCode();
+    QVERIFY(local);
+    current.setInt("Server/listenPort", 6000);
+    current.setString("Server/tlsKeyPem", "keep-private");
+    current.setValue("trusted_certs", QVariantMap{{"host:6100", "keep-trust"}});
+    current.setConnectionHistory({QJsonObject{{"host", "HOST"}, {"port", 6100}, {"hostname", "current"}}});
+    QVERIFY(current.save());
+    QFile before(m_iniPath);
+    QVERIFY(before.open(QIODevice::ReadOnly));
+    const auto previous = before.readAll();
+    before.close();
+
+    const QJsonObject candidate{
+        {"UI", QJsonObject{{"theme", "light"}, {"closeToTray", true}}},
+        {"General", QJsonObject{{"language", "en_US"}, {"startWithSystem", true}}},
+        {"Server", QJsonObject{{"listenPort", 7000}, {"accessCode", "do-not-copy"},
+                               {"tlsKeyPem", "do-not-copy"}, {"unattended", true}}},
+        {"trusted_certs", QJsonObject{{"host:6100", "do-not-copy"}}},
+        {"ConnectionHistory", QJsonArray{
+             QJsonObject{{"host", "host"}, {"port", 6100}, {"hostname", "override"}},
+             QJsonObject{{"host", "new"}, {"port", 6200}, {"password", ValidCode}, {"extra", "do-not-copy"},
+                         {"hostname", "<img src='untrusted'>"}, {"colorDepth", -1}},
+             QJsonObject{{"host", "bad"}, {"port", 0}}}}
+    };
+    QFile source(m_iniPath + ".json");
+    QVERIFY(source.open(QIODevice::WriteOnly));
+    QVERIFY(source.write(QJsonDocument(candidate).toJson()) > 0);
+    source.close();
+    const auto result = current.importConfig(source.fileName(), {});
+    QVERIFY(result);
+    QCOMPARE(result->added, 1);
+    QCOMPARE(result->skipped, 2);
+    QCOMPARE(result->codes, 0);
+    QFile backup(result->backup);
+    QVERIFY(backup.open(QIODevice::ReadOnly));
+    QCOMPARE(backup.readAll(), previous);
+    QVERIFY(current.load());
+    QVERIFY(current.accessCode() == local);
+    QCOMPARE(current.getInt("Server/listenPort"), 6000);
+    QCOMPARE(current.getString("Server/tlsKeyPem"), QStringLiteral("keep-private"));
+    QCOMPARE(current.trustedCertificatePem("host:6100").toString(), QStringLiteral("keep-trust"));
+    QVERIFY(!current.value("Server/unattended").isValid());
+    QVERIFY(!current.getBool("General/startWithSystem"));
+    QCOMPARE(current.getString("General/language"), QStringLiteral("en_US"));
+    QCOMPARE(current.getString("UI/theme"), QStringLiteral("light"));
+    QVERIFY(current.getBool("UI/closeToTray"));
+    const auto entries = current.connectionHistory();
+    QCOMPARE(entries.size(), 2);
+    QCOMPARE(entries.first().toObject().value("hostname").toString(), QStringLiteral("current"));
+    QCOMPARE(entries.last().toObject().value("hostname").toString(), QStringLiteral("new"));
+    QCOMPARE(entries.last().toObject().value("colorDepth").toInt(), 32);
+    QVERIFY(!entries.last().toObject().value("rememberAccessCode").toBool());
+    QVERIFY(!entries.last().toObject().contains("password"));
+    QVERIFY(!entries.last().toObject().contains("extra"));
+    const auto again = current.importConfig(source.fileName(), {});
+    QVERIFY(again && again->backup.isEmpty() && !again->added);
+    // An external save while the import dialog is open must not be overwritten.
+    SettingsManager other(m_iniPath);
+    QVERIFY(other.load());
+    other.setInt("Server/listenPort", 6800);
+    QVERIFY(other.save());
+    QVERIFY(!current.importConfig(source.fileName(), {false, false, false, true}));
+    QVERIFY(current.load());
+    QCOMPARE(current.getInt("Server/listenPort"), 6800);
+}
+
+void SettingsManagerMigrationTest::testImportCodesAndInvalidInput()
+{
+    SettingsManager current(m_iniPath);
+    QVERIFY(current.load());
+    QVERIFY(current.initializeAccessCode());
+    const auto local = current.accessCode();
+    QFile source(m_iniPath + ".json");
+    QJsonObject candidate{
+        {"UI", QJsonObject{{"theme", "light"}}},
+        {"Server", QJsonObject{{"listenPort", 6100}}},
+        {"ConnectionHistory", QJsonArray{
+             QJsonObject{{"host", "one"}, {"password", ValidCode}},
+             QJsonObject{{"host", "two"}, {"password", "ABCDEF234567"}},
+             QJsonObject{{"host", "three"}, {"accessCode", "broken"}, {"rememberAccessCode", true}}}}
+    };
+    const auto write = [&](const QByteArray& bytes) {
+        QVERIFY(source.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QCOMPARE(source.write(bytes), bytes.size());
+        source.close();
+    };
+    const SettingsManager::ImportOptions selected{true, true, false, true};
+    write(QJsonDocument(candidate).toJson());
+    const auto result = current.importConfig(source.fileName(), selected);
+    QVERIFY(result && result->codes == 1 && result->added == 3);
+    QVERIFY(current.load());
+    QVERIFY(current.accessCode() == local);
+    QCOMPARE(current.getInt("Server/listenPort"), 6100);
+    QVERIFY(current.getString("UI/theme").isEmpty());
+    const auto entries = current.connectionHistory();
+    QVERIFY(!QJsonDocument(entries).toJson().contains(ValidCode.toUtf8()));
+    ConnectionHistory decoded;
+    decoded.load(entries);
+    QVERIFY(decoded.entries().first().params.accessCode == ValidCode);
+    QVERIFY(!entries.at(1).toObject().contains("accessCode"));
+    QVERIFY(!entries.at(2).toObject().contains("accessCode"));
+    write("not JSON");
+    QVERIFY(!current.importConfig(source.fileName(), selected));
+    QVERIFY(!current.importConfig(m_iniPath, selected));
+    candidate.insert("Server", QJsonObject{{"listenPort", 65536}});
+    write(QJsonDocument(candidate).toJson());
+    QVERIFY(!current.importConfig(source.fileName(), selected));
+    QVERIFY(current.load());
+    QCOMPARE(current.connectionHistory(), entries);
+    QCOMPARE(current.getInt("Server/listenPort"), 6100);
 }
 
 void SettingsManagerMigrationTest::writeLegacyEntry(QSettings &s,

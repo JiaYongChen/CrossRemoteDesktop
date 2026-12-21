@@ -57,6 +57,8 @@ Linux x64 缓存使用 `x64-linux` triplet 构建，包含 OpenSSL 3.6.2（Debug
 | 仅配置 | `--configure-only` | `-configure-only` |
 | 跳过配置 | `--skip-configure` | `-skip-configure` |
 | 重建当前配置 | `--rebuild` | `-rebuild` |
+| 生成 Windows x64 发布包 | — | `-package Installer`、`-package Portable`、`-package All` |
+| 部署或移除开发服务 | — | `-deploy`、`-undeploy` |
 | CMake 生成器 | `-G, --generator` | `-G, -generator` |
 | Qt SDK 根目录 | `--qt-root` | `-qt-root` |
 | 额外 CMake 前缀 | `--prefix-path` | `-prefix-path` |
@@ -140,6 +142,42 @@ cmake -P test/scripts/test_nvjpeg_runtime.cmake
 ```powershell
 ./test/scripts/test_build_cleanup.ps1 -QtRoot C:\Qt\6.9.3\msvc2022_64
 ```
+
+#### Windows 发布包
+
+普通 `./build.ps1` 和 `./build.ps1 -configuration Release` 生成的是开发版。需要分发时，在项目根目录按需选择一条打包命令。
+
+```powershell
+./build.ps1 -package All
+./build.ps1 -package Installer
+./build.ps1 -package Portable
+```
+
+打包使用 Release 配置，要求 x64 Visual Studio 工具链、对应的可再发行运行库、Windows SDK 和含 `lrelease`、`qtbase_zh_CN.qm` 的 Qt SDK。MSI 使用系统的 Windows Installer 接口和 `makecab.exe` 生成。打包本身不安装程序，也不部署服务。每次打包都在构建根目录下的 `packages` 中写入所选包及其 `SHA256SUMS.txt`。例如，`-B out/build -package All` 输出到 `out/build/packages`。
+
+| 默认输出 | 用途 |
+| --- | --- |
+| `build/packages/UltraDesktop-1.0.0-Windows-x64.msi` | 安装、升级和修复。包括主程序、系统服务、Agent、只读登录预览组件和 `uninstall.exe` |
+| `build/packages/UltraDesktop-1.0.0-Windows-x64-Portable.zip` | 解压到可写目录使用。仅包含便携版主程序和运行依赖，无安装、服务或卸载工具 |
+
+[WindowsPackages.cmake](../cmake/WindowsPackages.cmake) 分别构建安装版和便携版主程序。[打包脚本](../windows/installer/Package.ps1) 按清单复制运行库、插件和翻译，不收集用户的 `Data`、旧配置、日志或调试文件。请勿直接压缩开发目录作为发布包。可使用 `Get-FileHash -Algorithm SHA256 .\build\packages\*.msi` 或同样的 ZIP 文件命令比对校验清单。安装目录、旧服务迁移及卸载时的数据选择详见 [Windows 使用说明](WINDOWS_LOCK_SCREEN.md#安装升级和修复)。
+
+#### 开发服务
+
+默认开发版只在当前已解锁的用户桌面临时接受连接。若需要测试无人值守、物理控制台或原生登录预览，可在专用测试机上显式部署。部署和移除都会请求管理员授权，涉及真实的 Windows 服务、登录预览组件及注册信息。
+
+```powershell
+# 二选一，构建并部署指定配置的开发服务
+./build.ps1 -configuration Debug -deploy
+./build.ps1 -configuration Release -deploy
+
+# 测试结束后移除开发服务，无需先构建
+./build.ps1 -undeploy
+```
+
+- 开发服务部署到 `%ProgramFiles%\UltraDesktop Development`，使用独立授权和身份。它与正式服务共用同一服务名和登录组件注册位置。已有正式、旧版或归属不明的服务时，开发脚本拒绝接管。仅需测试临时被控时可直接运行开发版，并为它选择未占用的端口。
+- 部署后重新启动对应配置的 `UltraDesktop.exe`，在已解锁的本地控制台完成授权。只有路径匹配的开发程序使用该开发服务。重新编译导致程序或组件摘要改变时，需重新执行 `-deploy`。普通启动不会自动部署或更新服务。移除开发服务后，重新启动开发程序将恢复临时被控。
+- `-package`、`-deploy`、`-undeploy` 三者互斥，均不可与 `-target`、`-configure-only` 或 `-run-tests` 合用。打包不接受非 Release 配置。部署和移除只接受 Debug、Release，移除还不能组合 `-rebuild` 或 `-skip-configure`。
 
 ### macOS
 
@@ -258,7 +296,11 @@ ctest -C Debug --output-on-failure --no-tests=error -L integration # 仅集成�
 ctest -C Debug --no-tests=error -R ThreadManagerTest               # 按名称运行
 ```
 
-当前共有 46 个测试目标定义，其中 `test_nvjpegdecoder` 仅在 Windows 注册；在 `lrelease` 和 `qtbase_zh_CN.qm` 可用的完整 Qt SDK 环境中，Windows 应注册 46 个，Linux/macOS 应注册 45 个。Linux 已实测 45/45 通过；macOS 的数量是补齐缓存后的预期值，当前尚无法执行。
+测试清单随平台、Qt 翻译工具及 SDK 可用性而变化。可用 `ctest --test-dir build/debug -C Debug -N` 列出当前配置实际注册的测试。Windows 下可单独验证临时被控和服务维护流程。以下测试使用环回连接、模拟桌面或模拟系统接口，真实安装和登录行为另见[实机验收建议](WINDOWS_LOCK_SCREEN.md#验收建议)。
+
+```powershell
+ctest --test-dir build/debug -C Debug --output-on-failure --no-tests=error -R '^(TemporaryServerTest|ServiceLifecycleTest)$'
+```
 
 ## IDE 配置
 

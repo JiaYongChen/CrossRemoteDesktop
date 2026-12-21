@@ -473,14 +473,6 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>服务器状态</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>服务器已经在运行中。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>需要辅助功能权限</source>
         <translation type="unfinished"></translation>
     </message>
@@ -565,11 +557,23 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>登录组件将在下次重启电脑时替换，无需立即重启。</source>
+        <source>&lt;h2&gt;%1&lt;/h2&gt;&lt;p&gt;发布版本 %2 · 内部版本 %3&lt;/p&gt;&lt;p&gt;基于 Qt %4 构建的跨平台远程桌面应用程序。&lt;/p&gt;&lt;p&gt;支持 Windows、macOS 和 Linux 系统之间的远程连接与控制。&lt;/p&gt;&lt;hr&gt;&lt;p&gt;本软件遵循 &lt;b&gt;MIT License&lt;/b&gt; 开源发布。&lt;/p&gt;&lt;p&gt;详情请见程序目录下的 LICENSE 文件。&lt;/p&gt;</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>&lt;h2&gt;%1&lt;/h2&gt;&lt;p&gt;发布版本 %2 · 内部版本 %3&lt;/p&gt;&lt;p&gt;基于 Qt %4 构建的跨平台远程桌面应用程序。&lt;/p&gt;&lt;p&gt;支持 Windows、macOS 和 Linux 系统之间的远程连接与控制。&lt;/p&gt;&lt;hr&gt;&lt;p&gt;本软件遵循 &lt;b&gt;MIT License&lt;/b&gt; 开源发布。&lt;/p&gt;&lt;p&gt;详情请见程序目录下的 LICENSE 文件。&lt;/p&gt;</source>
+        <source>极域桌面 · 便携版</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>极域桌面 · 开发版</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>临时被控：%1（退出后停止）</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>临时被控：等待桌面解锁</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
@@ -604,6 +608,10 @@
     </message>
     <message>
         <source>发生未知错误，应用程序将退出。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法安全访问数据目录或迁移旧版身份。请检查目录权限和原身份文件。</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
@@ -1031,6 +1039,64 @@
         <source>English</source>
         <translation type="unfinished"></translation>
     </message>
+    <message>
+        <source>打开数据目录</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>导入旧配置</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法打开数据目录。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>JSON 配置文件 (*.json)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>保留已有连接。导入前自动备份当前配置。
+不导入本机识别码、证书、授权和开机启动设置。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>合并连接历史</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>同时导入可解密且有效的远端识别码</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>语言、主题和关闭行为</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>监听端口（可能中断连接）</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>导入</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>取消</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>导入失败。请检查源文件、数据目录权限和备份空间。当前配置未被覆盖。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>没有可合并的新记录或偏好变更。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>新增 %1 条连接，导入 %2 个远端识别码，跳过 %3 条重复或无效记录。
+备份文件位于数据目录中，文件名为 %4。</source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 <context>
     <name>TcpClient</name>
@@ -1089,8 +1155,15 @@
         <source>TCP服务器未初始化</source>
         <translation type="unfinished"></translation>
     </message>
+</context>
+<context>
+    <name>TcpServer</name>
     <message>
-        <source>服务器启动失败</source>
+        <source>端口 %1 已被占用，请在通信设置中更换端口。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法监听端口 %1（%2）</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
@@ -1130,10 +1203,6 @@
     </message>
     <message>
         <source>仅显示当前用户的本机识别码并退出。请单独使用，注意保护终端输出。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>无法确定当前用户的本地数据目录。</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -1240,6 +1309,14 @@
         <source>运行中的服务技术版本：%1</source>
         <translation type="unfinished"></translation>
     </message>
+    <message>
+        <source>当前版本使用临时被控，不使用系统服务。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法安全读取当前版本的数据目录。</source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 <context>
     <name>UnattendedController</name>
@@ -1264,10 +1341,6 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>已安装的服务版本较新，已阻止降级。请使用对应版本的应用。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>远程访问设置未生效</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1284,18 +1357,6 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>服务组件与当前构建的摘要不一致。请使用同一构建的完整程序包。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>应用目录中的组件缺失、无法读取或路径不受信任。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>无法校验当前主程序。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>服务仍在切换状态或已暂停，请稍后重试。</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1309,18 +1370,6 @@
     </message>
     <message>
         <source>已安装的组件缺失、无法读取或路径不受信任。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>更新脚本的路径、大小或摘要与当前构建不符，请使用配套脚本。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>无法定位 Windows 系统目录。</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <source>已取消管理员授权。仍可连接其他电脑。</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -1348,7 +1397,23 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>无法确认登录组件的待重启更新。请检查更新日志。</source>
+        <source>应用程序与登记的服务不匹配，请使用安装程序修复或重新部署开发服务。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法核验已登记的主程序。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>请使用 build.ps1 -deploy 显式部署当前开发版本。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>请使用安装程序修复或升级服务。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无人值守服务不可用</source>
         <translation type="unfinished"></translation>
     </message>
 </context>

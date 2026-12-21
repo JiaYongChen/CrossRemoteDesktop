@@ -13,7 +13,6 @@
 #include <QtCore/QJsonDocument>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QSet>
-#include <QtCore/QStandardPaths>
 #include <QtCore/QUuid>
 #include <QtGui/QTextCursor>
 #include <QtWidgets/QDialog>
@@ -28,6 +27,7 @@
 
 #include "BuildVersion.h"
 #include "Console.h"
+#include "common/config/AppPaths.h"
 
 namespace {
 constexpr int MaxLogSize = 1024 * 1024;
@@ -74,8 +74,7 @@ ServiceUpdateDiagnostics::ServiceUpdateDiagnostics(Operation operation, const QS
 {
     auto directory = logDirectory;
     if (directory.isEmpty()) {
-        const auto base = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-        if (!base.isEmpty()) directory = QDir(base).filePath(QStringLiteral("logs"));
+        directory = AppPaths::logDirectory();
     }
     if (!directory.isEmpty() && QDir().mkpath(directory)) {
         m_path = QDir(directory).filePath(QStringLiteral("service-update.log"));

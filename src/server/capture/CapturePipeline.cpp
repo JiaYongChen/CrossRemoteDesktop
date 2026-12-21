@@ -55,8 +55,9 @@ void CapturePipeline::subscribe(ServerSession* session) {
     if (m_captureActive) {
         auto* captureWorker = qobject_cast<ScreenCaptureWorker*>(
             m_threadManager->getWorker(QStringLiteral("ScreenCaptureWorker")));
-        QMetaObject::invokeMethod(session, "wireCursorUpdates", Qt::QueuedConnection,
-                                  Q_ARG(ScreenCaptureWorker*, captureWorker));
+        if (captureWorker)
+            connect(captureWorker, &ScreenCaptureWorker::cursorUpdateReady,
+                    session, &ServerSession::cursorUpdateReady, Qt::UniqueConnection);
     }
     qCDebug(lcServerCapture) << "CapturePipeline::subscribe() — session:" << session;
 }
@@ -64,6 +65,13 @@ void CapturePipeline::subscribe(ServerSession* session) {
 void CapturePipeline::unsubscribe(ServerSession* session) {
     if (!m_broadcaster || !session) return;
     m_broadcaster->removeSubscriber(session);
+    if (m_captureActive) {
+        auto* captureWorker = qobject_cast<ScreenCaptureWorker*>(
+            m_threadManager->getWorker(QStringLiteral("ScreenCaptureWorker")));
+        if (captureWorker)
+            disconnect(captureWorker, &ScreenCaptureWorker::cursorUpdateReady,
+                       session, &ServerSession::cursorUpdateReady);
+    }
     qCDebug(lcServerCapture) << "CapturePipeline::unsubscribe() — session:" << session;
 }
 
@@ -96,8 +104,8 @@ void CapturePipeline::startCapture() {
 
         // 桥接光标更新信号到所有已订阅 session
         for (auto* session : m_broadcaster->subscribers()) {
-            QMetaObject::invokeMethod(session, "wireCursorUpdates", Qt::QueuedConnection,
-                                      Q_ARG(ScreenCaptureWorker*, captureWorker));
+            connect(captureWorker, &ScreenCaptureWorker::cursorUpdateReady,
+                    session, &ServerSession::cursorUpdateReady, Qt::UniqueConnection);
         }
     } else {
         qCWarning(lcServerCapture) << "CapturePipeline::startCapture() - "

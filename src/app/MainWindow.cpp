@@ -33,25 +33,24 @@
 #include "client/network/ServerTrustStore.h"
 #include "client/session/RemoteDesktopSession.h"
 #include "common/config/NetworkConstants.h"
+#include "common/config/ProcessingConstants.h"
 #include "common/config/RemoteAccessSettings.h"
+#include "common/config/RuntimeProfile.h"
 #include "common/config/SettingsManager.h"
 #include "common/logging/LoggingCategories.h"
+#include "common/platform/AutoStartManager.h"
 #include "common/theme/IconThemeProvider.h"
 #include "common/theme/TitleBarTheme.h"
+#include "common/threading/ThreadManager.h"
+#include "server/dataflow/QueueManager.h"
+#include "server/service/ServerService.h"
 #include "ConnectionDialog.h"
 #include "ConnectionPanel.h"
 #include "NavPanel.h"
 #include "SettingsDialog.h"
 #ifdef Q_OS_WIN
 #include "UnattendedController.h"
-#include "common/platform/LoopbackIdentity.h"
-#else
-#include "common/config/ProcessingConstants.h"
-#include "common/threading/ThreadManager.h"
-#include "server/dataflow/QueueManager.h"
-#include "server/service/ServerService.h"
 #endif
-#include "common/platform/AutoStartManager.h"
 
 
 MainWindow::MainWindow(SettingsManager *settings, QWidget *parent)
@@ -82,20 +81,6 @@ MainWindow::MainWindow(SettingsManager *settings, QWidget *parent)
     createStatusBar();  // 必须在 setupUi 之后调用 — statusBar() 需要返回 .ui 中创建的状态栏
     createSystemTrayIcon();
 
-#ifndef Q_OS_WIN
-    m_threadManager = new ThreadManager(this);
-    auto* queues = new QueueManager(this);
-    queues->initialize(ProcessingConstants::MaxQueueSize);
-    m_serverService = new ServerService(m_threadManager, queues, m_settings, this);
-    connect(m_serverService, &ServerService::listenerStatusChanged, this, &MainWindow::setServerStatus);
-    connect(m_serverService, &ServerService::clientConnected,
-            this, &MainWindow::onClientConnected);
-    connect(m_serverService, &ServerService::clientDisconnected,
-            this, &MainWindow::onClientDisconnected);
-    connect(m_serverService, &ServerService::clientAuthenticated,
-            this, &MainWindow::onClientAuthenticated);
-#endif
-
     // 设置连接
     setupConnections();
 
@@ -105,12 +90,14 @@ MainWindow::MainWindow(SettingsManager *settings, QWidget *parent)
     m_settingsDialog = new SettingsDialog(m_settings, autoStartMgr, this);
     m_settingsDialog->hide();
     setupLocalAccess();
-#ifndef Q_OS_WIN
-    connect(m_settingsDialog, &SettingsDialog::listenPortChanged, this, [this] {
-        if (!m_isShuttingDown && m_serverState == ServerState::Failed && !m_serverService->isRunning())
-            startServer();
+    connect(m_settingsDialog, &SettingsDialog::settingsImported, this, [this] {
+        loadSettings();
+        const auto theme = m_settings->getString("UI/theme", "dark");
+        if (theme != m_themeMode) {
+            m_themeMode = theme;
+            applyTheme();
+        }
     });
-#endif
 
     // 加载设置
     loadSettings();
@@ -133,19 +120,33 @@ MainWindow::MainWindow(SettingsManager *settings, QWidget *parent)
 
     // 延迟启动服务器
 #ifdef Q_OS_WIN
-    auto* unattended = new UnattendedController(this, m_settings, m_settingsDialog);
-    connect(unattended, &UnattendedController::listenerStatusChanged, this, &MainWindow::setServerStatus);
-    connect(unattended, &UnattendedController::providerUpdateScheduled, this, [this] {
-        const auto notice = tr("登录组件将在下次重启电脑时替换，无需立即重启。");
-        if (!isVisible() && m_trayIcon && m_trayIcon->isVisible() && QSystemTrayIcon::supportsMessages())
-            m_trayIcon->showMessage(windowTitle(), notice, QSystemTrayIcon::Information);
-        else
-            statusBar()->showMessage(notice, 15000);
-    });
-    QTimer::singleShot(0, unattended, &UnattendedController::start);
-#else
-    QTimer::singleShot(500, this, &MainWindow::startServer);
+    if (RuntimeProfile::usesService()) {
+        auto* unattended = new UnattendedController(this, m_settings, m_settingsDialog);
+        connect(unattended, &UnattendedController::listenerStatusChanged, this, &MainWindow::setServerStatus);
+        QTimer::singleShot(0, unattended, &UnattendedController::start);
+    } else
 #endif
+    {
+        m_threadManager = new ThreadManager(this);
+        auto* queues = new QueueManager(this);
+        queues->initialize(ProcessingConstants::MaxQueueSize);
+        m_serverService = new ServerService(m_threadManager, queues, m_settings, this);
+        connect(m_serverService, &ServerService::listenerStatusChanged, this, &MainWindow::setServerStatus);
+        connect(m_serverService, &ServerService::clientConnected, this, &MainWindow::onClientConnected);
+        connect(m_serverService, &ServerService::clientDisconnected, this, &MainWindow::onClientDisconnected);
+        connect(m_serverService, &ServerService::clientAuthenticated, this, &MainWindow::onClientAuthenticated);
+        connect(m_serverService, &ServerService::errorOccurred, this, [this](const RdError& error) {
+            if (m_serverState != ServerState::Failed) return;
+            m_serverError = error.message;
+            updateServerStatus();
+        });
+        connect(m_settingsDialog, &SettingsDialog::listenPortChanged, this, [this] {
+            if (m_isShuttingDown) return;
+            m_serverService->stop();
+            startServer();
+        });
+        QTimer::singleShot(500, this, &MainWindow::startServer);
+    }
     connect(m_connectionPanel, &ConnectionPanel::entryDeleted, this, [this](const QString& host, int port) {
         const auto targetPort = static_cast<quint16>(port);
         ServerTrustStore trust(*m_settings);
@@ -159,6 +160,13 @@ MainWindow::~MainWindow() {
 
     // 在析构函数中进行最后的资源清理
     // 注意：此时不应该再调用可能触发信号的方法
+
+    // 异常退出时也要在 ThreadManager 析构前停止进程内服务。
+    if (m_serverService) {
+        disconnect(m_serverService, nullptr, this, nullptr);
+        delete m_serverService;
+        m_serverService = nullptr;
+    }
 
     // 1. 断开所有信号连接，防止在析构过程中触发信号
     delete ui;
@@ -330,6 +338,10 @@ void MainWindow::retranslateUi() {
 
     // UIC 生成的重翻译（覆盖 titleLabel 等 .ui 文件定义的所有静态文本）
     ui->retranslateUi(this);
+#ifdef Q_OS_WIN
+    if (RuntimeProfile::portable()) setWindowTitle(tr("极域桌面 · 便携版"));
+    else if (RuntimeProfile::development()) setWindowTitle(tr("极域桌面 · 开发版"));
+#endif
     refreshLocalAccessCode();
 
     // 手动重翻译（动态创建的控件 + 运行时设置的文本）
@@ -365,13 +377,8 @@ void MainWindow::newConnection() {
 }
 
 
-#ifndef Q_OS_WIN
 void MainWindow::startServer() {
-    if (m_serverService->isRunning()) {
-        QMessageBox::information(this, tr("服务器状态"),
-                                 tr("服务器已经在运行中。"));
-        return;
-    }
+    if (m_isShuttingDown || !m_serverService || m_serverService->isRunning()) return;
 
 #ifdef Q_OS_MACOS
     // macOS 平台：检查辅助功能权限
@@ -401,8 +408,6 @@ void MainWindow::startServer() {
         setServerStatus(ServerState::Failed);
     }
 }
-
-#endif
 
 void MainWindow::showSettings() {
 	m_settingsDialog->show();
@@ -503,19 +508,9 @@ void MainWindow::showAbout() {
 }
 
 void MainWindow::exitApplication() {
-    // 断开所有客户端连接（先断开 finished 信号，防止 close() 触发 removeOne 修改容器）
-    for (auto* session : m_clientSessions) {
-        disconnect(session, &RemoteDesktopSession::finished, this, nullptr);
-        session->close();
-    }
-    qDeleteAll(m_clientSessions);
-    m_clientSessions.clear();
-
-    // 保存设置
+    m_isShuttingDown = true;
     saveSettings();
-
-    // 退出应用程序
-    QApplication::quit();
+    gracefulShutdown();
 }
 
 // ===== 性能信息更新 =====
@@ -680,7 +675,6 @@ void MainWindow::gracefulShutdown() {
         m_clientSessions.clear();
     }
 
-#ifndef Q_OS_WIN
     // 只有进程内的服务端随主窗口退出。
     if (m_serverService) {
         m_serverService->stop();
@@ -692,7 +686,6 @@ void MainWindow::gracefulShutdown() {
         qCInfo(lcUIMainWindow) << "MainWindow::gracefulShutdown() - All threads destroyed";
     }
 
-#endif
     // 隐藏系统托盘图标——std::_Exit 跳过 ~MainWindow() 析构，
     // 必须在此显式调用 hide() 以发送 NIM_DELETE 通知 Windows 移除图标，
     // 否则每次退出都会残留一个孤儿托盘图标，多次启动后累积成多个。
@@ -753,7 +746,8 @@ void MainWindow::connectToHostDirectly(const ConnectionParams& params) {
 void MainWindow::startSession(const ConnectionParams& params, const QString& oldHost, int oldPort) {
     QString connectionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     auto* session = new RemoteDesktopSession(params, connectionId, *m_settings, this);
-    session->setLocalServiceIdentity(m_localServicePort, m_localServiceIdentity);
+    if (!m_serverService)
+        session->setLocalServiceIdentity(m_localServicePort, m_localServiceIdentity);
 
     connect(session, &RemoteDesktopSession::finished, this, [this, session](const QString& id) {
         Q_UNUSED(id);
@@ -802,7 +796,6 @@ void MainWindow::startSession(const ConnectionParams& params, const QString& old
     session->start();
 }
 
-#ifndef Q_OS_WIN
 void MainWindow::onClientConnected(const QString& clientId) {
     qCInfo(lcApp) << "MainWindow::onClientConnected() called with clientId:" << clientId;
     updateConnectionStatus(tr("客户端已连接: %1").arg(clientId));
@@ -817,8 +810,6 @@ void MainWindow::onClientAuthenticated(const QString& clientId) {
     qCInfo(lcApp) << "MainWindow::onClientAuthenticated() called with clientId:" << clientId;
     updateConnectionStatus(tr("客户端已认证: %1").arg(clientId));
 }
-
-#endif
 
 void MainWindow::iconActivated(QSystemTrayIcon::ActivationReason reason) {
     switch ( reason ) {
@@ -847,8 +838,11 @@ void MainWindow::setServerStatus(ServerState state, quint16 port, const QByteArr
     m_serverState = state;
     m_localServicePort = activePort;
     m_localServiceIdentity = activeIdentity;
-    for (auto* session : m_clientSessions)
-        session->setLocalServiceIdentity(activePort, activeIdentity);
+    if (state != ServerState::Failed) m_serverError.clear();
+    if (!m_serverService) {
+        for (auto* session : m_clientSessions)
+            session->setLocalServiceIdentity(activePort, activeIdentity);
+    }
     updateServerStatus();
 }
 
@@ -865,7 +859,17 @@ void MainWindow::updateServerStatus() {
     case State::Failed: message = tr("服务器：异常"); break;
     case State::Unknown: message = tr("服务器：状态未知"); break;
     }
+    if (m_serverState == State::Failed && !m_serverError.isEmpty()) message = m_serverError;
+#ifdef Q_OS_WIN
+    if (RuntimeProfile::temporary()) {
+        if (m_serverState == State::Listening)
+            message = tr("临时被控：%1（退出后停止）").arg(m_localServicePort);
+        else if (m_serverState == State::Stopped && !m_isShuttingDown)
+            message = tr("临时被控：等待桌面解锁");
+    }
+#endif
     m_serverStatusLabel->setText(message);
+    m_serverStatusLabel->setToolTip(message);
 }
 
 void MainWindow::updateConnectionStatus(const QString& message) {

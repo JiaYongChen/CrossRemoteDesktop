@@ -1,0 +1,27 @@
+#pragma code_page(65001)
+#include <windows.h>
+
+201 DIALOGEX 0, 0, 300, 139
+STYLE DS_CENTER | DS_SETFONT | DS_MODALFRAME | WS_CAPTION | WS_SYSMENU | WS_POPUP
+CAPTION "安装极域桌面"
+FONT 10, "Microsoft YaHei UI"
+BEGIN
+    LTEXT "选择安装目录", 101, 13, 12, 274, 15
+    EDITTEXT 102, 13, 33, 223, 18, ES_AUTOHSCROLL
+    PUSHBUTTON "浏览…", 103, 240, 33, 47, 18
+    LTEXT "请选择本地固定磁盘上的独立目录。安装将部署无人值守服务和 Windows 登录画面只读预览。", 104, 13, 61, 273, 33
+    DEFPUSHBUTTON "安装", IDOK, 161, 108, 60, 20
+    PUSHBUTTON "取消", IDCANCEL, 227, 108, 60, 20
+END
+
+202 DIALOGEX 0, 0, 288, 125
+STYLE DS_CENTER | DS_SETFONT | DS_MODALFRAME | WS_CAPTION | WS_SYSMENU | WS_POPUP
+CAPTION "卸载极域桌面"
+FONT 10, "Microsoft YaHei UI"
+BEGIN
+    LTEXT "确定要卸载极域桌面吗？", -1, 14, 13, 258, 15
+    AUTOCHECKBOX "同时删除个人数据", 105, 14, 37, 258, 15
+    LTEXT "勾选后，将删除当前用户的极域桌面设置、连接历史和本地保存的识别码。此操作无法撤销。", -1, 14, 56, 258, 30
+    DEFPUSHBUTTON "卸载", IDOK, 146, 93, 60, 20
+    PUSHBUTTON "取消", IDCANCEL, 212, 93, 60, 20
+END

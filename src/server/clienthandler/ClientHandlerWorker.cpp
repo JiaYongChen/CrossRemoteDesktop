@@ -13,6 +13,7 @@
 #endif
 
 #include <cstring>
+#include <utility>
 
 #include <QtConcurrent/QtConcurrent>
 #include <QtCore/QBuffer>
@@ -27,21 +28,37 @@
 #include <QtCore/QTimer>
 #include <QtNetwork/QSslConfiguration>
 #include <QtNetwork/QSslSocket>
+#include <QtNetwork/QTcpSocket>
 
 #include "common/config/NetworkConstants.h"
 #include "common/config/ProcessingConstants.h"
 #include "common/config/ProtocolConstants.h"
+#include "common/config/RuntimeProfile.h"
 #include "common/error/ErrorCode.h"
 #include "common/error/RdError.h"
 #include "common/logging/LoggingCategories.h"
 #include "common/network/AccessProof.h"
 #include "common/network/Protocol.h"
+#include "common/platform/LoopbackIdentity.h"
 #include "common/threading/ThreadSafeQueue.h"
-#include "server/capture/ScreenCaptureWorker.h"
 #include "server/clienthandler/AuthHandler.h"
 #include "server/dataflow/DataFlowStructures.h"
 #include "server/simulator/InputSimulator.h"
 
+
+namespace {
+// 主线程定期核对 WTS 会话和账户。每次收发再确认输入桌面，阻止切入
+// 锁屏或 UAC 后已排队的键鼠、画面和剪贴板消息继续传递。
+bool desktopAvailable() {
+#if defined(Q_OS_WIN) && defined(UD_TEST_TEMPORARY_DESKTOP)
+    return LocalDesktop::temporaryDesktopAvailable();
+#elif defined(Q_OS_WIN)
+    return !RuntimeProfile::temporary() || LocalDesktop::onInputDesktop();
+#else
+    return true;
+#endif
+}
+}
 
 ClientHandlerWorker::ClientHandlerWorker(qintptr socketDescriptor,
                                          ThreadSafeQueue<ProcessedData>* processedQueue,
@@ -74,20 +91,12 @@ ClientHandlerWorker::ClientHandlerWorker(qintptr socketDescriptor,
 ClientHandlerWorker::~ClientHandlerWorker() {
     qCDebug(lcServerClientHandler) << "ClientHandlerWorker 析构函数";
 
-    qCDebug(lcServerClientHandler) << "ClientHandlerWorker 析构完成";
-}
-
-void ClientHandlerWorker::setScreenCaptureWorker(ScreenCaptureWorker* worker) {
-    m_screenCaptureWorker = worker;
-    if (m_screenCaptureWorker) {
-        connect(m_screenCaptureWorker, &ScreenCaptureWorker::cursorUpdateReady,
-                this, [this](const CursorMessage& cursor) {
-            QByteArray msgData = Protocol::createMessage(MessageType::CURSOR_SHAPE, cursor);
-            if (!msgData.isEmpty()) {
-                sendEncodedMessage(msgData);
-            }
-        });
+    if (m_socketDescriptor != -1) {
+        QTcpSocket pending;
+        if (pending.setSocketDescriptor(m_socketDescriptor)) pending.abort();
     }
+
+    qCDebug(lcServerClientHandler) << "ClientHandlerWorker 析构完成";
 }
 
 bool ClientHandlerWorker::initialize() {
@@ -97,7 +106,7 @@ bool ClientHandlerWorker::initialize() {
     m_socket = new QSslSocket(this);
 
     // 使用套接字描述符初始化socket
-    if ( !m_socket->setSocketDescriptor(m_socketDescriptor) ) {
+    if ( !m_socket->setSocketDescriptor(std::exchange(m_socketDescriptor, -1)) ) {
         qCCritical(lcServerClientHandler) << "无法设置套接字描述符:" << m_socket->errorString();
         delete m_socket;
         m_socket = nullptr;
@@ -207,9 +216,13 @@ void ClientHandlerWorker::cleanup() {
     // QSslSocket 内部的 QSocketNotifier 清理（unregisterSocketNotifier）在错误线程中
     // 会调用 sendEvent，必须在工作线程内完成删除。
     if ( m_socket ) {
-        m_socket->disconnectFromHost();
-        if ( m_socket->state() != QAbstractSocket::UnconnectedState ) {
-            m_socket->waitForDisconnected(3000);
+        if (RuntimeProfile::temporary()) {
+            // 锁屏和退出时立即丢弃排队的画面，不等待未完成握手的对端响应。
+            m_socket->abort();
+        } else {
+            m_socket->disconnectFromHost();
+            if (m_socket->state() != QAbstractSocket::UnconnectedState)
+                m_socket->waitForDisconnected(3000);
         }
         delete m_socket;
         m_socket = nullptr;
@@ -377,6 +390,10 @@ void ClientHandlerWorker::sendMessage(MessageType type, const IMessageCodec& mes
 }
 
 void ClientHandlerWorker::sendEncodedMessage(const QByteArray& messageData) {
+    if (!desktopAvailable()) {
+        forceDisconnect();
+        return;
+    }
     if (!m_socket || !m_socket->isEncrypted() || m_socket->state() != QAbstractSocket::ConnectedState) {
         qCWarning(lcServerClientHandler) << "套接字未连接，无法发送消息";
         return;
@@ -450,7 +467,8 @@ void ClientHandlerWorker::forceDisconnect() {
     m_receiveBuffer.clear();
 
     if ( m_socket ) {
-        m_socket->disconnectFromHost();
+        if (RuntimeProfile::temporary() && !desktopAvailable()) m_socket->abort();
+        else m_socket->disconnectFromHost();
         qCDebug(lcServerClientHandler) << "Socket已断开,等待disconnected信号触发清理";
     } else {
         // 如果socket为空,直接发送disconnected信号（使用标志避免重复）
@@ -624,6 +642,10 @@ void ClientHandlerWorker::checkHeartbeat() {
 
 void ClientHandlerWorker::processMessage(const MessageHeader& header, const QByteArray& payload) {
     if (!isConnected() || !m_socket || !m_socket->isEncrypted()) return;
+    if (!desktopAvailable()) {
+        forceDisconnect();
+        return;
+    }
     if (!m_isAuthenticated && header.type != MessageType::VERSION_EXCHANGE
         && header.type != MessageType::AUTHENTICATION_REQUEST) {
         forceDisconnect();
@@ -921,22 +943,12 @@ void ClientHandlerWorker::handleKeyboardEvent(const QByteArray& data) {
         return;
     }
 
-    // KeyboardEvent结构: eventType(1) + keyCode(4) + modifiers(4) + text(8) = 17字节
-    if ( data.size() < 17 ) {
-        qCWarning(lcServerClientHandler) << "键盘事件数据不完整，期望至少17字节，实际: " << data.size();
-        return;
-    }
-
-    // 使用 KeyboardEvent 的 decode 方法解析
+    // 文本采用长度前缀，功能键可无文本，单字母也不足 17 字节。由协议解码器检查完整性。
     KeyboardEvent keyEvent;
     if ( !keyEvent.decode(data) ) {
         qCWarning(lcServerClientHandler) << "键盘事件数据解析失败";
         return;
     }
-
-    qCDebug(lcServerClientHandler) << "键盘事件: eventType=" << static_cast<int>(keyEvent.eventType)
-        << "keyCode=" << keyEvent.keyCode << "modifiers=" << keyEvent.modifiers
-        << "text=" << keyEvent.text;
 
     // Qt 键盘事件的 key() 和 modifiers() 是分离的
     // key() 返回纯键码（不包含 KeypadModifier）

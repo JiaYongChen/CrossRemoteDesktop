@@ -6,6 +6,7 @@
 #include <QtCore/QDateTime>
 #include <QtCore/QFile>
 #include <QtCore/QRandomGenerator>
+#include <QtCore/QStandardPaths>
 #include <QtCore/QString>
 #include <QtCore/QTimer>
 #include <QtNetwork/QNetworkProxy>
@@ -487,6 +488,9 @@ class Service final : public QObject {
     }
 public:
     bool start() {
+        const auto deployment = UpdatePolicy::registeredDeployment();
+        if (!deployment.valid() || deployment.service.compare(
+                QCoreApplication::applicationFilePath(), Qt::CaseInsensitive) != 0) return false;
         if (!local.start()) return false;
         awaitingUpdate = UpdatePolicy::awaitingUpdate(QDir(QCoreApplication::applicationDirPath()));
         AccessSettings saved;
@@ -498,6 +502,13 @@ public:
         }
         QSslCertificate cert;
         QSslKey key;
+        // Only the verified legacy migration may import LocalSystem's previous identity.
+        // Keep the old copy intact for rollback, and never rotate a damaged identity.
+        if (deployment.migrateLegacy && !QFile::exists(identityPath())) {
+            const auto old = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+                + QStringLiteral("/UltraDesktop/identity.bin");
+            if (!loadIdentity(cert, key, old) || !saveIdentity(cert, key)) return false;
+        }
         if (!loadIdentity(cert, key)) {
             if (QFile::exists(identityPath()) || !listener.generateSelfSignedCertificate()
                 || !saveIdentity(listener.sslCertificate(), listener.sslPrivateKey())) return false;

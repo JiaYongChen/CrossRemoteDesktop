@@ -12,6 +12,7 @@
 
 #include "common/platform/DeviceIdentity.h"
 #include "LocalProtocol.h"
+#include "UpdatePolicy.h"
 
 #include <shlobj.h>
 #include <winver.h>
@@ -35,14 +36,9 @@ FileState installedVersion(SC_HANDLE manager, QString& version) {
     if (!QueryServiceConfigW(service.get(), config, sizeof(buffer), &size)) return fileError(GetLastError());
     if (!config->lpBinaryPathName) return FileState::Unavailable;
 
-    PWSTR folder{};
-    const auto result = SHGetKnownFolderPath(FOLDERID_ProgramFiles, KF_FLAG_DONT_VERIFY, nullptr, &folder);
-    if (FAILED(result) || !folder) {
-        CoTaskMemFree(folder);
-        return result == E_ACCESSDENIED ? FileState::Denied : FileState::Unavailable;
-    }
-    const auto path = QString::fromWCharArray(folder) + QStringLiteral("\\UltraDesktop Unattended\\UltraDesktopService.exe");
-    CoTaskMemFree(folder);
+    const auto deployment = Unattended::UpdatePolicy::registeredDeployment();
+    if (!deployment.valid()) return FileState::Unavailable;
+    const auto path = QDir::toNativeSeparators(deployment.service);
     if (QString::fromWCharArray(config->lpBinaryPathName).compare('"' + path + '"', Qt::CaseInsensitive) != 0)
         return FileState::Unavailable;
     return readVersion(path, version);

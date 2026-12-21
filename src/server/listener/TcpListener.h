@@ -3,6 +3,7 @@
 
 #include <QtCore/QMutex>
 #include <QtCore/QObject>
+#include <QtCore/QSet>
 #include <QtCore/QTimer>
 #include <QtNetwork/QSslCertificate>
 #include <QtNetwork/QSslKey>
@@ -33,6 +34,8 @@ public:
     quint16 port() const;
     QSslCertificate sslCertificate() const;
     QSslKey sslPrivateKey() const;
+    /// 将已接受的 socket 移交给会话。关闭监听器时会释放尚未移交的连接。
+    [[nodiscard]] bool takeConnection(qintptr descriptor);
 
 signals:
     void listening(quint16 port);
@@ -59,6 +62,7 @@ private:
     SettingsManager* m_settings = nullptr;   ///< 证书持久化入口（透传给 TcpServer，可为空）
 
     mutable QMutex m_serverMutex;
+    QSet<qintptr> m_pendingConnections;
     bool m_isRunning = false;
     quint16 m_currentPort = 0;
 };

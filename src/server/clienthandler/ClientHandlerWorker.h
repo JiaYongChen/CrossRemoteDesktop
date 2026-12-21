@@ -19,7 +19,6 @@
 
 class InputSimulator;
 class IMessageCodec;
-class ScreenCaptureWorker;
 struct ProcessedData;
 template<typename T>
 class ThreadSafeQueue;
@@ -95,12 +94,6 @@ public:
      * @brief 强制断开连接
      */
     Q_INVOKABLE void forceDisconnect();
-
-    /**
-     * @brief 设置 ScreenCaptureWorker 并连接光标更新信号
-     * @param worker ScreenCaptureWorker 指针
-     */
-    void setScreenCaptureWorker(ScreenCaptureWorker* worker);
 
 signals:
     /**
@@ -352,9 +345,6 @@ private:
     QDateTime m_lastHeartbeat;            ///< 最后心跳时间
     QTimer* m_heartbeatSendTimer;         ///< 心跳发送定时器
     QTimer* m_heartbeatCheckTimer;        ///< 心跳检查定时器
-
-    // 光标位置发送
-    ScreenCaptureWorker* m_screenCaptureWorker{ nullptr };  ///< 屏幕捕获工作线程（非拥有指针）
 
     // 连接状态（线程安全，用于跨线程查询替代直接访问 QSslSocket::state()）
     std::atomic<bool> m_isConnectedAtomic{ false };

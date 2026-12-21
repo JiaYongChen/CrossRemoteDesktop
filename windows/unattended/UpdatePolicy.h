@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <string>
 
 #include <windows.h>
 
@@ -14,6 +15,60 @@
 
 namespace Unattended::UpdatePolicy {
 
+inline constexpr auto ServiceKey = LR"(SYSTEM\CurrentControlSet\Services\UltraDesktopService)";
+
+struct Deployment {
+    QString kind;
+    QString frontend;
+    QString service;
+    bool migrateLegacy = false;
+
+    [[nodiscard]] bool development() const { return kind == QStringLiteral("Development"); }
+    [[nodiscard]] bool valid() const {
+        if ((!development() && kind != QStringLiteral("Installed")) || (development() && migrateLegacy))
+            return false;
+        const auto validFile = [](const QString& path, const QString& name) {
+            return path.size() > 3 && path[0].isLetter() && path.mid(1, 2) == ":/"
+                && !path.contains(QChar::Null) && path.indexOf(':', 2) < 0
+                && QDir::cleanPath(path) == path
+                && QFileInfo(path).fileName().compare(name, Qt::CaseInsensitive) == 0;
+        };
+        return validFile(frontend, QStringLiteral("UltraDesktop.exe"))
+            && validFile(service, QStringLiteral("UltraDesktopService.exe"))
+            && (development() || QFileInfo(frontend).absolutePath().compare(
+                QFileInfo(service).absolutePath(), Qt::CaseInsensitive) == 0);
+    }
+
+    [[nodiscard]] bool matchesFrontend(const QString& path) const {
+        return valid() && frontend.compare(QDir::fromNativeSeparators(path), Qt::CaseInsensitive) == 0;
+    }
+    [[nodiscard]] QString userData(const std::wstring& sid) const {
+        if (!valid() || sid.empty()) return {};
+        const auto base = QFileInfo(frontend).absolutePath() + QStringLiteral("/Data");
+        return development() ? base : base + QStringLiteral("/users/") + QString::fromStdWString(sid);
+    }
+};
+
+// Only the service's administrator-controlled registration binds an executable.
+// The UI profile and files beside a portable executable confer no privileges.
+inline Deployment registeredDeployment() {
+    const auto read = [](const wchar_t* field, DWORD type) {
+        wchar_t value[32768]{};
+        DWORD bytes = sizeof(value);
+        if (RegGetValueW(HKEY_LOCAL_MACHINE, ServiceKey, field, type | RRF_NOEXPAND, nullptr, value, &bytes)
+                != ERROR_SUCCESS || bytes < sizeof(wchar_t) || bytes % sizeof(wchar_t)) return QString{};
+        return QString::fromWCharArray(value, bytes / sizeof(wchar_t) - 1);
+    };
+    const auto image = read(L"ImagePath", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ);
+    if (image.size() < 3 || !image.startsWith('"') || !image.endsWith('"')) return {};
+    DWORD legacy{}, bytes = sizeof(legacy);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, ServiceKey, L"MigrateLegacyUserData", RRF_RT_REG_DWORD,
+                     nullptr, &legacy, &bytes) != ERROR_SUCCESS || legacy > 1) return {};
+    return {read(L"DeploymentKind", RRF_RT_REG_SZ),
+            QDir::fromNativeSeparators(read(L"FrontendPath", RRF_RT_REG_SZ)),
+            QDir::fromNativeSeparators(image.mid(1, image.size() - 2)), legacy == 1};
+}
+
 enum class Decision {
     Unchanged, Install, Start, Update, PendingReboot, InvalidPending, InvalidPackage, InvalidInstallation, NewerInstalled
 };
@@ -21,10 +76,9 @@ enum class Registration { Missing, Stopped, Running, Invalid };
 
 // 由管理员批准的安装/更新写入服务项。校验目标进程的实际映像，不能信任管道请求自报的摘要。
 inline QByteArray registeredFrontend() {
-    constexpr auto serviceKey = LR"(SYSTEM\CurrentControlSet\Services\UltraDesktopService)";
     wchar_t text[65]{};
     DWORD length = sizeof(text);
-    if (RegGetValueW(HKEY_LOCAL_MACHINE, serviceKey, L"FrontendSHA256", RRF_RT_REG_SZ,
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, ServiceKey, L"FrontendSHA256", RRF_RT_REG_SZ,
                      nullptr, text, &length) != ERROR_SUCCESS || length != sizeof(text)) return {};
     const auto digest = QByteArray::fromHex(QString::fromWCharArray(text, 64).toLatin1());
     return digest.size() == 32 ? digest : QByteArray{};

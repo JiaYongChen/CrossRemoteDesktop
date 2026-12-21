@@ -1,4 +1,4 @@
-# 独立构建服务组件。应用通过 Windows UAC 授权执行安装和更新。
+# 系统组件由 MSI 或显式的开发部署管理。
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
 include_directories("${PROJECT_SOURCE_DIR}/src")
 add_compile_definitions(UNICODE _UNICODE)
@@ -35,6 +35,7 @@ add_executable(UltraDesktopAgent Agent.cpp
     ${root}/server/simulator/windows/MouseSimulatorWindows.cpp)
 target_include_directories(UltraDesktopAgent PRIVATE "${TURBOJPEG_INCLUDE_DIR}")
 target_link_libraries(UltraDesktopAgent PRIVATE ud_wire LibJpegTurbo::turbojpeg Qt6::Gui wtsapi32 gdi32 user32 advapi32)
+target_compile_definitions(UltraDesktopAgent PRIVATE UD_SERVICE_PROCESS)
 
 add_library(UltraDesktopCredentialProvider SHARED Provider.cpp Provider.def)
 set_target_properties(UltraDesktopCredentialProvider PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
@@ -42,7 +43,8 @@ target_link_libraries(UltraDesktopCredentialProvider PRIVATE advapi32 ole32 user
 set_property(TARGET UltraDesktopCredentialProvider PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 add_executable(UltraDesktopService Service.cpp Vault.cpp)
-target_compile_definitions(UltraDesktopService PRIVATE APP_VERSION_STR="${PROJECT_VERSION}")
+target_compile_definitions(UltraDesktopService PRIVATE APP_VERSION_STR="${PROJECT_VERSION}" UD_SERVICE_PROCESS)
+target_compile_definitions(ud_tls PRIVATE UD_SERVICE_PROCESS)
 target_include_directories(UltraDesktopService PRIVATE "${TURBOJPEG_INCLUDE_DIR}")
 target_link_libraries(UltraDesktopService PRIVATE ud_tls LibJpegTurbo::turbojpeg wtsapi32 userenv iphlpapi shell32 ole32 uuid)
 

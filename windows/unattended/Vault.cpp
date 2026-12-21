@@ -13,10 +13,12 @@
 #include <wincrypt.h>
 
 #include "common/config/RemoteAccessSettings.h"
+#include "UpdatePolicy.h"
 
 namespace Unattended {
 namespace {
 constexpr wchar_t Record[] = L"Access2";
+constexpr wchar_t DevelopmentRegistry[] = LR"(SOFTWARE\UltraDesktop\Development)";
 template<size_t N>
 bool validField(const wchar_t (&field)[N], bool allowEmpty = false) {
     const auto end = std::find(std::begin(field), std::end(field), wchar_t{});
@@ -126,6 +128,8 @@ DWORD prepareAccess(const AccessSettings& current, const Request& request, Acces
 }
 
 DWORD saveSettings(const AccessSettings& value) {
+    const auto deployment = UpdatePolicy::registeredDeployment();
+    if (!deployment.valid()) return ERROR_ACCESS_DENIED;
     if (!validSettings(value) || value.mode != Mode::AccessCode) return ERROR_INVALID_PARAMETER;
     DATA_BLOB plain{sizeof(value), reinterpret_cast<BYTE*>(const_cast<AccessSettings*>(&value))};
     DATA_BLOB encrypted{};
@@ -137,7 +141,7 @@ DWORD saveSettings(const AccessSettings& value) {
             L"D:P(A;;KA;;;SY)(A;;KA;;;BA)", SDDL_REVISION_1, &descriptor, nullptr)) {
         SECURITY_ATTRIBUTES security{sizeof(security), descriptor, FALSE};
         HKEY key{};
-        error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, Registry, 0, nullptr, 0,
+        error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, deployment.development() ? DevelopmentRegistry : Registry, 0, nullptr, 0,
                                 KEY_SET_VALUE | KEY_WOW64_64KEY, &security, &key, nullptr);
         if (error == ERROR_SUCCESS) {
             error = RegSetValueExW(key, Record, 0, REG_BINARY, encrypted.pbData, encrypted.cbData);
@@ -150,10 +154,12 @@ DWORD saveSettings(const AccessSettings& value) {
 }
 
 DWORD readSettings(AccessSettings& value, LegacyDesktopGrant& grant) {
+    const auto deployment = UpdatePolicy::registeredDeployment();
+    if (!deployment.valid()) return ERROR_ACCESS_DENIED;
     grant = {};
     BYTE buffer[16384]{};
     DWORD count = sizeof(buffer);
-    DWORD result = RegGetValueW(HKEY_LOCAL_MACHINE, Registry, Record, RRF_RT_REG_BINARY,
+    DWORD result = RegGetValueW(HKEY_LOCAL_MACHINE, deployment.development() ? DevelopmentRegistry : Registry, Record, RRF_RT_REG_BINARY,
                                 nullptr, buffer, &count);
     if (result != ERROR_SUCCESS) return result;
     DATA_BLOB encrypted{count, buffer}, plain{};

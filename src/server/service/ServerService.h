@@ -18,6 +18,7 @@ class FileTransferManager;
 class IMessageCodec;
 class LoginThrottle;
 class QueueManager;
+class QTimer;
 class ServerSession;
 class SettingsManager;
 class TcpListener;
@@ -55,7 +56,6 @@ signals:
 
 private slots:
     void onTcpListenerListening(quint16 port);
-    void onTcpListenerStopped();
     void onTcpListenerError(const RdError &error);
     void onNewConnection(qintptr socketDescriptor);
     void onSessionAuthenticated(const QString &sessionId);
@@ -65,6 +65,8 @@ private:
     void startCapturePipeline();
     void stopCapturePipeline();
     void cleanupSessions();
+    bool canShare() const;
+    bool canShareFromSession() const;
 
     ThreadManager *m_threadManager;
     QueueManager *m_queueManager;
@@ -76,6 +78,8 @@ private:
     QList<ServerSession *> m_sessions;
     ClipboardManager *m_clipboardManager = nullptr;  ///< 服务端剪贴板（主线程）
     FileTransferManager *m_fileTransferManager = nullptr;  ///< 文件传输管理器（主线程）
+    QTimer *m_desktopMonitor = nullptr;
+    quint64 m_generation = 0;
 
     void broadcastClipboardToAllSessions(const ClipboardMessage& message);
     void onSessionClipboardData(const ClipboardMessage& message);

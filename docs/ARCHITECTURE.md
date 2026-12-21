@@ -2,7 +2,7 @@
 
 ## 概述
 
-UltraDesktop 是基于 Qt 6 的远程桌面应用。各平台共用客户端和 RDCP 协议。Windows 使用独立的无人值守系统服务，Linux 和 macOS 将服务端集成在主程序中。
+UltraDesktop 是基于 Qt 6 的远程桌面应用。各平台共用客户端和 RDCP 协议。Windows 无人值守访问由独立系统服务提供，临时共享使用主程序内的服务端。Linux 和 macOS 也使用进程内服务端。
 
 ## 目录结构
 
@@ -43,7 +43,7 @@ Linux PipeWire/VA-API 当前保留为显式禁用的 fail-closed 占位实现；
 
 ## 依赖注入链
 
-以下列出主程序的客户端与进程内服务端。Windows 的服务端由 `windows/unattended/Service.cpp` 单独启动，`Peer.h` 处理远程握手、认证与消息授权，会话 Agent 负责桌面采集及交互。
+以下列出主程序的客户端与进程内服务端。使用 Windows 无人值守服务时，`MainWindow` 创建 `UnattendedController` 与服务通信，不创建进程内服务端。`windows/unattended/Service.cpp` 独立运行，`Peer.h` 处理远程握手、认证与消息授权，会话 Agent 负责桌面采集及交互。
 
 ```
 MainWindow
@@ -64,6 +64,26 @@ MainWindow
         ├── DecodePipeline（DecodeWorker + TripleBuffer）
         └── ClientRemoteWindow（QWidget + GL 视口）
 ```
+
+## Windows 部署和数据隔离
+
+[RuntimeProfile.h](../src/common/config/RuntimeProfile.h) 依据构建目标选择运行方式。所有版本均可作为控制端。主程序只选择一种被控方式，防止服务异常时意外开启另一条访问路径。
+
+| 构建目标 | 被控方式 | 主程序数据目录 |
+| --- | --- | --- |
+| `ud_Installed` | 使用 MSI 部署的系统服务，检查失败时提示修复或升级 | `Data\users\<SID>` |
+| `ud_Portable` | 进程内临时共享 | 解压目录下的 `Data\` |
+| `CrossRemoteDesktop` | 默认临时共享。仅当受保护的服务登记为开发部署且前端路径与本程序一致时使用开发服务 | 对应构建配置下的 `Data\` |
+
+运行方式本身不授予服务权限。系统服务还会独立核验调用进程、受信任的前端路径与摘要、Windows 用户和会话。服务身份位于受保护的服务目录下的 `Data\service`。开发服务与安装版使用不同目录和授权记录，同一台电脑只能部署其中一种服务。主程序数据路径由 [AppPaths.h](../src/common/config/AppPaths.h) 按程序目录解析。手动导入旧配置仅合并选中的允许项，服务与用户身份迁移通过独立流程完成，详见[数据目录与导入](WINDOWS_LOCK_SCREEN.md#数据目录与导入)。
+
+安装版的系统组件由 Windows Installer 管理。[ServiceLifecycle.ps1](../windows/installer/ServiceLifecycle.ps1) 先核验现有服务、登录组件、版本和文件占用情况，记录原状态后再停止服务。安装新文件后，脚本核对组件摘要、切换注册路径、启动并检查服务。遇到失败时，回滚操作先停用新服务，再配合 Windows Installer 还原文件及原注册状态。旧目录的清理安排在升级提交阶段。正式卸载与升级区分处理，只有正式卸载才撤销无人值守授权。安装目录内的 `uninstall.exe` 通过 MSI 产品系列和已注册组件路径解析当前产品，调用系统卸载流程。
+
+### 临时共享的边界
+
+- [ServerService](../src/server/service/ServerService.cpp) 检查进程所在的交互会话是否活跃、已解锁、当前用户 SID 是否与进程匹配，以及普通输入桌面是否可用。临时共享允许当前活动的 RDP 桌面。它不跨会话跟随物理控制台。
+- 使用 TLS 和识别码双向认证，环回连接也必须提供有效识别码。临时被控不提供系统服务免码自连或 Windows 登录预览。仅查看会话禁止输入、剪贴板同步和文件传输。
+- 锁屏、用户切换或会话断开时，关闭监听、断开会话并停止捕获。桌面再次可用后重新监听，新连接需重新认证。端口冲突保留控制端能力，不改动其他监听者。完全退出时回收临时服务的连接和线程，隐藏到托盘仍保持运行。
 
 ## 数据管线（生产者-消费者）
 
@@ -97,7 +117,7 @@ TcpClient 接收 → ProtocolSession 解码帧 → DecodePipeline → DecodeWork
 | 完整内部版本 | [GenerateBuildVersion.cmake](../cmake/GenerateBuildVersion.cmake) | `5.0.0.N`，用于诊断和 Windows 可执行文件的 `FileVersion`。编译序号 `N` 取自 `git rev-list --count HEAD` |
 | 远程通信 | [Rdcp.h](../src/common/network/Rdcp.h) | 双方使用相同的协议号（当前为 RDCP 4）且满足彼此的必要能力 |
 | Windows 本机 IPC | [LocalProtocol.h](../windows/unattended/LocalProtocol.h) | `Unattended::ProtocolVersion` 保持为 2 |
-| Windows 安装和更新 | [UpdatePolicy.h](../windows/unattended/UpdatePolicy.h)、[ServiceHealth.h](../windows/unattended/ServiceHealth.h) | 按三段技术版本判断降级，另行检查组件摘要和服务健康状态 |
+| Windows 安装和更新 | [UpdatePolicy.h](../windows/unattended/UpdatePolicy.h)、[ServiceHealth.h](../windows/unattended/ServiceHealth.h)、[ServiceLifecycle.ps1](../windows/installer/ServiceLifecycle.ps1) | 服务按三段技术版本判断兼容性，另行检查组件摘要和健康状态。MSI 维护还核验发布版本和四段内部版本，防止降级 |
 
 历史帧头协议曾使用编号 3，后来取消了帧头版本字段。新版将协议号放入握手载荷，使用下一个编号 **4**。UltraDesktop **4.x** 是应用版本，缺少新版协商字段，不能与 RDCP 4 互通。旧格式和畸形握手均拒绝，不回退到旧认证流程。
 
@@ -134,7 +154,7 @@ TcpClient 接收 → ProtocolSession 解码帧 → DecodePipeline → DecodeWork
 
 双向验证通过后，客户端复核当前证书仍与证明绑定的证书一致，再与该地址和端口的历史证书和指纹比对。首次连接保存证书，证书一致时沿用原记录，变更时自动更新。仅建立 TLS 连接或收到成功状态都不足以更新信任。
 
-Windows 控制端为无人值守服务保存证书指纹，切回普通服务时也会同步已有指纹。提交指纹失败时尝试恢复原证书并拒绝连接。控制端不读取或提交旧版保存的 Windows 登录凭据，换证和删除历史也不会移除这些凭据。已解锁的本机环回连接使用独立的[后台身份核验](WINDOWS_LOCK_SCREEN.md)，不适用远程换证逻辑。
+Windows 控制端为无人值守服务保存证书指纹，切回普通服务时也会同步已有指纹。提交指纹失败时尝试恢复原证书并拒绝连接。控制端不读取或提交旧版保存的 Windows 登录凭据，换证和删除历史也不会移除这些凭据。只有使用系统服务的前端在已解锁的本机控制台自连时，才使用独立的[后台身份核验](WINDOWS_LOCK_SCREEN.md#第一次使用)，不适用远程换证逻辑。
 
 ### 识别码校验与迁移
 

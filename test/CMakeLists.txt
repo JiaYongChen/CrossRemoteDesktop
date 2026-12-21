@@ -111,7 +111,7 @@ qt_add_library(common_test_core STATIC
 )
 target_link_libraries(common_test_core PUBLIC Qt6::Core OpenSSL::SSL OpenSSL::Crypto)
 if(WIN32)
-    target_link_libraries(common_test_core PUBLIC crypt32)
+    target_link_libraries(common_test_core PUBLIC crypt32 advapi32 shell32 ole32)
 endif()
 
 qt_add_library(threading_test_core STATIC
@@ -382,6 +382,9 @@ if(WIN32)
     add_test(NAME ServiceUpdateTest COMMAND powershell.exe -NoProfile -NonInteractive
         -File "${CMAKE_CURRENT_SOURCE_DIR}/app/test_service_update.ps1")
     set_tests_properties(ServiceUpdateTest PROPERTIES TIMEOUT 60 LABELS "integration;app;update")
+    add_test(NAME ServiceLifecycleTest COMMAND powershell.exe -NoProfile -NonInteractive
+        -File "${CMAKE_CURRENT_SOURCE_DIR}/app/test_service_lifecycle.ps1")
+    set_tests_properties(ServiceLifecycleTest PROPERTIES TIMEOUT 60 LABELS "integration;app;update")
     add_rd_test(TARGET test_service_update_diagnostics NAME ServiceUpdateDiagnosticsTest
         SOURCES app/test_service_update_diagnostics.cpp
         EXTRA_SOURCES ../src/app/ServiceUpdateDiagnostics.cpp
@@ -488,9 +491,7 @@ add_rd_test(TARGET test_screen_data_flow  NAME ScreenDataFlowTest
     LIBRARIES Qt6::Core Qt6::Test Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Concurrent OpenSSL::SSL OpenSSL::Crypto common_test_core
     TIMEOUT 120  LABELS integration screen data flow network)
 
-add_rd_test(TARGET test_producer_consumer_integration  NAME ProducerConsumerIntegrationTest
-    SOURCES integration/test_producer_consumer_integration.cpp
-    EXTRA_SOURCES
+set(_session_sources
         ../src/server/capture/FrameBroadcaster.cpp
         ../src/server/session/ServerSession.cpp
         ../src/server/dataprocessing/DataProcessingWorker.cpp
@@ -500,10 +501,14 @@ add_rd_test(TARGET test_producer_consumer_integration  NAME ProducerConsumerInte
         ../src/server/clienthandler/AuthHandler.cpp
         ../src/server/service/TcpServer.cpp
         ../src/common/crypto/SelfSignedCertificate.cpp
+        ../src/common/network/AppVersion.cpp)
+
+add_rd_test(TARGET test_producer_consumer_integration  NAME ProducerConsumerIntegrationTest
+    SOURCES integration/test_producer_consumer_integration.cpp
+    EXTRA_SOURCES ${_session_sources}
         ../src/server/simulator/InputSimulator.cpp
         ../src/server/simulator/MouseSimulator.cpp
         ../src/server/simulator/KeyboardSimulator.cpp
-        ../src/common/network/AppVersion.cpp
         ../src/common/network/ProtocolImpl.cpp
         ../src/common/network/MessageCodec.cpp
     LIBRARIES Qt6::Core Qt6::Test Qt6::Gui Qt6::Network Qt6::Concurrent OpenSSL::SSL OpenSSL::Crypto capture_test_core LibJpegTurbo::turbojpeg
@@ -513,6 +518,25 @@ if(WIN32)
     target_sources(test_producer_consumer_integration PRIVATE
         ../src/server/simulator/windows/MouseSimulatorWindows.cpp
         ../src/server/simulator/windows/KeyboardSimulatorWindows.cpp)
+    add_rd_test(TARGET test_temporary_server NAME TemporaryServerTest
+        SOURCES integration/test_temporary_server.cpp
+        EXTRA_SOURCES ${_session_sources}
+            ../src/server/simulator/InputSimulator.h
+            ../src/app/ConnectionDialog.cpp
+            ../src/common/theme/TitleBarTheme.cpp
+            ../src/client/network/ConnectionManager.cpp
+            ../src/client/network/TcpClient.cpp
+            ../src/client/network/ServerTrustStore.cpp
+            ../src/server/service/ServerService.cpp
+            ../src/server/listener/TcpListener.cpp
+            ../src/server/capture/CapturePipeline.cpp
+            ../src/common/clipboard/ClipboardManager.cpp
+            ../src/core/transfer/FileTransferManager.cpp
+        LIBRARIES Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Test Qt6::Network Qt6::Concurrent
+            OpenSSL::SSL OpenSSL::Crypto capture_test_core LibJpegTurbo::turbojpeg dwmapi
+        TIMEOUT 90 LABELS integration server network)
+    target_compile_definitions(test_temporary_server PRIVATE UD_MODE_PORTABLE
+        UD_TEST_TEMPORARY_DESKTOP UD_TEST_IDENTITY UD_TEST_SERVICE_PIPE)
 elseif(APPLE)
     target_sources(test_producer_consumer_integration PRIVATE
         ../src/server/simulator/macos/MouseSimulatorMacOS.cpp
@@ -712,7 +736,7 @@ add_rd_test(TARGET test_connectionmanager_trust  NAME ConnectionManagerTrustTest
 # 直接编译 TcpClient 的 Windows 测试需要本机服务身份核验。
 if(WIN32)
     target_compile_definitions(test_tofu_handshake PRIVATE UD_TEST_IDENTITY UD_TEST_SERVICE_PIPE)
-    foreach(_network_test IN ITEMS test_clientremotewindow test_unattended test_tofu_handshake
+    foreach(_network_test IN ITEMS test_clientremotewindow test_unattended test_tofu_handshake test_temporary_server
             test_protocolsession test_smoke_network test_tcpclient_hostname test_connectionmanager_trust)
         target_include_directories(${_network_test} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../windows/unattended")
         target_link_libraries(${_network_test} PRIVATE iphlpapi advapi32 wtsapi32 user32 Qt6::Concurrent)

@@ -13,6 +13,7 @@
 #include <QtCore/QTextStream>
 #endif
 
+#include "common/config/RuntimeProfile.h"
 #include "common/logging/LoggingCategories.h"
 
 // ============================================================
@@ -46,6 +47,7 @@ QString AutoStartManager::lastError() const
 
 bool AutoStartManager::setAutoStart(bool enable)
 {
+    if (!RuntimeProfile::installed()) return false;
     const QString appPath = applicationPath();
     const QString appName = applicationName();
 
@@ -115,6 +117,7 @@ bool AutoStartManager::setAutoStart(bool enable)
 
 bool AutoStartManager::isAutoStartEnabled() const
 {
+    if (!RuntimeProfile::installed()) return false;
     const QString appName = applicationName();
     const QString currentPath = applicationPath();
 

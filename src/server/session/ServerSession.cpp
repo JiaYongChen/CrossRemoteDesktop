@@ -1,9 +1,13 @@
 // src/server/session/ServerSession.cpp
 #include "server/session/ServerSession.h"
 
+#include <memory>
+#include <utility>
+
 #include <QtCore/QMetaObject>
 #include <QtCore/QThread>
 #include <QtCore/QUuid>
+#include <QtNetwork/QTcpSocket>
 
 #include "common/error/RdError.h"
 #include "common/logging/LoggingCategories.h"
@@ -11,7 +15,6 @@
 #include "common/threading/ThreadManager.h"
 #include "server/clienthandler/ClientHandlerWorker.h"
 #include "server/dataprocessing/DataProcessingWorker.h"
-#include "server/capture/ScreenCaptureWorker.h"
 #include "server/session/SessionQueuePair.h"
 
 ServerSession::ServerSession(qintptr socketDescriptor,
@@ -33,6 +36,11 @@ ServerSession::ServerSession(qintptr socketDescriptor,
 }
 
 ServerSession::~ServerSession() {
+    // 退出时可能只完成了接入，工作线程尚未来得及将描述符交给 ClientHandler。
+    if (!m_queues && m_socketDescriptor != -1) {
+        QTcpSocket pending;
+        if (pending.setSocketDescriptor(m_socketDescriptor)) pending.abort();
+    }
     if (!m_shuttingDown) {
         shutdown();
     }
@@ -46,10 +54,11 @@ bool ServerSession::initialize() {
     m_queues->initialize();
 
     // 2. 创建 ClientHandlerWorker（子线程，暂不启动——启动顺序见步骤 5）
-    m_clientHandler = new ClientHandlerWorker(m_socketDescriptor,
-                                              &m_queues->processedQueue,
-                                              m_accessCode, m_throttle,
-                                              m_cert, m_key);
+    auto client = std::make_unique<ClientHandlerWorker>(m_socketDescriptor,
+                                                        &m_queues->processedQueue,
+                                                        m_accessCode, m_throttle,
+                                                        m_cert, m_key);
+    m_clientHandler = client.get();
     m_accessCode.clear();
 
     // 3. 创建 DataProcessingWorker（子线程，autoStart=false，认证成功后才启动）
@@ -58,6 +67,12 @@ bool ServerSession::initialize() {
     m_dataWorker->setProcessingTimeout(2000);
 
     const QString dataThreadName = QString("DataProc_%1").arg(m_sessionId.left(8));
+
+    // 跨线程只传光标值，锁屏退出时不会再解引用已销毁的捕获对象。
+    connect(this, &ServerSession::cursorUpdateReady, m_clientHandler,
+            [handler = m_clientHandler](const CursorMessage& cursor) {
+        handler->sendMessage(MessageType::CURSOR_SHAPE, cursor);
+    }, Qt::QueuedConnection);
 
     // 4. 所有信号连接必须在任何线程启动之前建立：worker 线程启动后随时可能发射
     // authenticated/disconnected，而连接建立前发射的信号会被 Qt 静默丢弃，
@@ -133,6 +148,8 @@ bool ServerSession::initialize() {
     // ClientHandlerWorker 在收到握手请求时于本线程同步完成。
     if (!m_threadManager->createThread(dataThreadName,
                                        std::unique_ptr<Worker>(m_dataWorker), false, true, 3)) {
+        m_clientHandler = nullptr;
+        m_dataWorker = nullptr;
         qCCritical(lcServer) << "ServerSession: Failed to create DataProcessingWorker thread";
         emit errorOccurred(RdError(ErrorCode::ThreadStartFailed,
                                    QStringLiteral("DataProcessingWorker 线程创建失败"),
@@ -141,8 +158,9 @@ bool ServerSession::initialize() {
     }
 
     m_clientHandlerThreadName = QString("ClientHandler_%1").arg(m_sessionId.left(8));
-    if (!m_threadManager->createThread(m_clientHandlerThreadName,
-                                       std::unique_ptr<Worker>(m_clientHandler), true)) {
+    if (!m_threadManager->createThread(m_clientHandlerThreadName, std::move(client), true)) {
+        m_clientHandlerThreadName.clear();
+        m_clientHandler = nullptr;
         qCCritical(lcServer) << "ServerSession: Failed to create ClientHandlerWorker thread";
         emit errorOccurred(RdError(ErrorCode::ThreadStartFailed,
                                    QStringLiteral("ClientHandlerWorker 线程创建失败"),
@@ -174,7 +192,7 @@ void ServerSession::cleanup() {
 
     // DataProcessingWorker 线程
     const QString dataThreadName = QString("DataProc_%1").arg(m_sessionId.left(8));
-    if (m_threadManager && m_threadManager->hasThread(dataThreadName)) {
+    if (m_dataWorker && m_threadManager && m_threadManager->hasThread(dataThreadName)) {
         (void)m_threadManager->stopThread(dataThreadName, false);
         (void)m_threadManager->destroyThread(dataThreadName);
     }
@@ -198,12 +216,6 @@ void ServerSession::processTask() {
 void ServerSession::enqueueFrame(const CapturedFrame& frame) {
     if (m_shuttingDown || !m_queues) return;
     m_queues->captureQueue.tryEnqueueDrainToLatest(frame);  // Drain-to-Latest
-}
-
-void ServerSession::wireCursorUpdates(ScreenCaptureWorker* worker) {
-    if (m_clientHandler && worker) {
-        m_clientHandler->setScreenCaptureWorker(worker);
-    }
 }
 
 void ServerSession::shutdown() {

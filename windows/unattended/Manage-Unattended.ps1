@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 [CmdletBinding()]
 param(
-    [ValidateSet('Check', 'Install', 'Update', 'Uninstall')]
+    [ValidateSet('Check', 'Deploy', 'Undeploy', 'Library')]
     [string]$Action = 'Check',
     [string]$Source = (Join-Path $PSScriptRoot '..\..\Release'),
     [ValidateSet('Debug', 'Release')]
@@ -452,12 +452,16 @@ function Get-UpdateApproval {
     $key = Get-Item -LiteralPath $serviceKey
     return [pscustomobject]@{
         FrontendSHA256 = $key.GetValue('FrontendSHA256')
+        FrontendPath = $key.GetValue('FrontendPath')
         ProviderBuild = $key.GetValue('ProviderBuild')
     }
 }
 
 function Save-UpdateApproval([string]$ProviderHash, [string]$OldHash) {
     if ((Get-VerifiedFrontend $Source $frontend) -ne $frontend) { throw 'Frontend changed while updating.' }
+    New-ItemProperty -LiteralPath $serviceKey -Name DeploymentKind -PropertyType String -Value 'Development' -Force | Out-Null
+    New-ItemProperty -LiteralPath $serviceKey -Name MigrateLegacyUserData -PropertyType DWord -Value 0 -Force | Out-Null
+    New-ItemProperty -LiteralPath $serviceKey -Name FrontendPath -PropertyType String -Value (Join-Path $Source 'UltraDesktop.exe') -Force | Out-Null
     New-ItemProperty -LiteralPath $serviceKey -Name FrontendSHA256 -PropertyType String -Value $frontend -Force | Out-Null
     if ($ProviderContract) {
         $record = $ProviderContract + ':' + $ProviderHash
@@ -470,7 +474,7 @@ function Save-UpdateApproval([string]$ProviderHash, [string]$OldHash) {
 }
 
 function Restore-UpdateApproval($OldApproval) {
-    foreach ($name in 'FrontendSHA256','ProviderBuild') {
+    foreach ($name in 'FrontendSHA256','FrontendPath','ProviderBuild') {
         if ($null -ne $OldApproval.$name) {
             New-ItemProperty -LiteralPath $serviceKey -Name $name -PropertyType String -Value $OldApproval.$name -Force | Out-Null
         } elseif ($null -ne (Get-Item -LiteralPath $serviceKey).GetValue($name)) {
@@ -772,7 +776,15 @@ function Remove-InstalledFiles {
             Remove-Item -LiteralPath $path -Force
         }
     }
-    foreach ($directory in @((Join-Path $destination 'tls'), (Join-Path $destination 'platforms'), $destination)) {
+    # Only this protected development copy is disposable. Never remove source-tree Data.
+    $data = Join-Path $destination 'Data'
+    $store = Join-Path $data 'service'
+    $identity = Join-Path $store 'identity.bin'
+    foreach ($path in $data,$store,$identity) {
+        if (Test-Path -LiteralPath $path) { Assert-LocalItem $path }
+    }
+    if ([IO.File]::Exists($identity)) { [IO.File]::Delete($identity) }
+    foreach ($directory in @($store,$data,(Join-Path $destination 'tls'), (Join-Path $destination 'platforms'), $destination)) {
         if (Test-Path -LiteralPath $directory) {
             [IO.Directory]::Delete($directory, $false)
         }
@@ -792,6 +804,32 @@ function Remove-ProviderRegistration {
     }
 }
 
+function Get-DevelopmentAction([string]$Requested, [bool]$Registered, [string]$Owner,
+                               [string]$Image, [string]$ExpectedImage, [string]$Account, [int]$Type) {
+    if ($Requested -notin 'Deploy','Undeploy') { throw 'Unsupported development operation.' }
+    if (!$Registered) {
+        if ($Requested -eq 'Undeploy') { throw 'No development service is installed.' }
+        return 'Install'
+    }
+    if ($Owner -cne 'Development' -or $Image -ne $ExpectedImage -or $Account -ne 'LocalSystem' -or $Type -ne 16) {
+        throw 'An installed, legacy or unknown service already exists. Development deployment cannot replace or remove it.'
+    }
+    if ($Requested -eq 'Undeploy') { return 'Uninstall' }
+    return 'Update'
+}
+
+function New-DevelopmentStore {
+    $data = Join-Path $destination 'Data'
+    $store = Join-Path $data 'service'
+    $null = New-Item -Path $data -ItemType Directory
+    $null = New-Item -Path $store -ItemType Directory
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
+    Set-Acl -LiteralPath $store -AclObject $acl
+}
+
+# The MSI lifecycle imports these declarations from its private, verified bundle.
+if ($Action -eq 'Library') { return }
 Initialize-UpdateDiagnostics
 try {
     if (-not [Environment]::Is64BitProcess -or $env:OS -ne 'Windows_NT') {
@@ -802,9 +840,9 @@ try {
     $providerKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\$providerId"
     $classKey = "HKLM:\SOFTWARE\Classes\CLSID\$providerId"
     $serverKey = "$classKey\InprocServer32"
-    $bindingKey = 'HKLM:\SOFTWARE\UltraDesktop\Unattended'
+    $bindingKey = 'HKLM:\SOFTWARE\UltraDesktop\Development'
     $serviceKey = "HKLM:\SYSTEM\CurrentControlSet\Services\$serviceName"
-    $destination = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'UltraDesktop Unattended'
+    $destination = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'UltraDesktop Development'
     $providerFile = Join-Path $destination 'UltraDesktopCredentialProvider.dll'
     $executable = '"' + (Join-Path $destination 'UltraDesktopService.exe') + '"'
     $files = Get-PackageFiles $Configuration
@@ -812,7 +850,7 @@ try {
     if ($ProviderContract -and (!$ExpectedDigest -or !$ExpectedFrontendDigest)) {
         throw 'A provider contract requires both approved package and frontend hashes.'
     }
-    if ($Action -ne 'Uninstall') {
+    if ($Action -ne 'Undeploy') {
         Test-ReleaseFiles
         $frontend = Get-VerifiedFrontend $Source $ExpectedFrontendDigest
     }
@@ -828,13 +866,21 @@ try {
         throw 'Installation, update and removal require an elevated x64 console.'
     }
 
-    if ($Action -eq 'Update' -or $Action -eq 'Install') {
+    $registered = Test-Path -LiteralPath $serviceKey
+    if ($registered) {
+        $registration = Get-Item -LiteralPath $serviceKey
+        $operation = Get-DevelopmentAction $Action $true $registration.GetValue('DeploymentKind') `
+            $registration.GetValue('ImagePath') $executable $registration.GetValue('ObjectName') $registration.GetValue('Type')
+    } else {
+        $operation = Get-DevelopmentAction $Action $false '' '' $executable '' 0
+    }
+    if ($operation -in 'Update','Install') {
         Set-UpdateStage version $files[0]
         $packageInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $Source $files[0]))
         $ExpectedVersion = Get-ServiceTechnicalVersion $packageInfo $ExpectedVersion
     }
 
-    if ($Action -eq 'Update') {
+    if ($operation -eq 'Update') {
         Set-UpdateStage registration
         $service = Get-ItemProperty -LiteralPath $serviceKey
         if ($service.ImagePath -ne $executable -or $service.ObjectName -ne 'LocalSystem' -or $service.Type -ne 16) {
@@ -891,7 +937,7 @@ try {
         return
     }
 
-    if ($Action -eq 'Install') {
+    if ($operation -eq 'Install') {
         Assert-ProviderQueueClear
         Set-UpdateStage registration
         foreach ($path in @($serviceKey, $providerKey, $classKey, $destination)) {
@@ -908,6 +954,7 @@ try {
         Set-UpdateStage install
         New-Item -Path $destination -ItemType Directory | Out-Null
         try {
+            New-DevelopmentStore
             Copy-NewPackage
             Set-UpdateStage install $files[0]
             New-Service -Name $serviceName -BinaryPathName $executable -StartupType Automatic -DisplayName 'UltraDesktop unattended access' | Out-Null
@@ -963,6 +1010,10 @@ try {
         throw 'Unexpected service path.'
     }
     Assert-ProviderQueueClear
+    if ([IO.File]::Exists($providerFile)) {
+        $probe = [IO.File]::Open($providerFile, 'Open', 'ReadWrite', 'None')
+        $probe.Dispose()
+    }
     Set-UpdateStage registration
     if (Test-Path -LiteralPath $serviceKey) { Stop-Service -Name $serviceName }
     Remove-ProviderRegistration

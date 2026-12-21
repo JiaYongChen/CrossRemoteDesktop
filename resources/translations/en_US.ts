@@ -450,10 +450,6 @@ Remote technical version %1, RDCP %2</translation>
 <context>
     <name>MainWindow</name>
     <message>
-        <source>登录组件将在下次重启电脑时替换，无需立即重启。</source>
-        <translation>Windows will replace the sign-in component at the next restart. You can keep working.</translation>
-    </message>
-    <message>
         <source>极域桌面</source>
         <translation>UltraDesktop</translation>
     </message>
@@ -476,14 +472,6 @@ Remote technical version %1, RDCP %2</translation>
     <message>
         <source>就绪</source>
         <translation>Ready</translation>
-    </message>
-    <message>
-        <source>服务器状态</source>
-        <translation>Server Status</translation>
-    </message>
-    <message>
-        <source>服务器已经在运行中。</source>
-        <translation>The server is already running.</translation>
     </message>
     <message>
         <source>需要辅助功能权限</source>
@@ -573,6 +561,22 @@ Remote technical version %1, RDCP %2</translation>
         <source>无法读取本机识别码</source>
         <translation>Cannot read local access code</translation>
     </message>
+    <message>
+        <source>极域桌面 · 便携版</source>
+        <translation>UltraDesktop · Portable</translation>
+    </message>
+    <message>
+        <source>极域桌面 · 开发版</source>
+        <translation>UltraDesktop · Development</translation>
+    </message>
+    <message>
+        <source>临时被控：%1（退出后停止）</source>
+        <translation>Temporary host on %1 (stops on exit)</translation>
+    </message>
+    <message>
+        <source>临时被控：等待桌面解锁</source>
+        <translation>Temporary host waiting for desktop unlock</translation>
+    </message>
 </context>
 <context>
     <name>NavPanel</name>
@@ -606,6 +610,10 @@ Remote technical version %1, RDCP %2</translation>
     <message>
         <source>发生未知错误，应用程序将退出。</source>
         <translation>An unknown error occurred. The application will exit.</translation>
+    </message>
+    <message>
+        <source>无法安全访问数据目录或迁移旧版身份。请检查目录权限和原身份文件。</source>
+        <translation>Could not safely access the data folder or migrate your previous device identity. Check the folder permissions and the original identity files.</translation>
     </message>
 </context>
 <context>
@@ -1032,6 +1040,66 @@ Remote technical version %1, RDCP %2</translation>
         <source>English</source>
         <translation>English</translation>
     </message>
+    <message>
+        <source>打开数据目录</source>
+        <translation>Open data folder</translation>
+    </message>
+    <message>
+        <source>导入旧配置</source>
+        <translation>Import previous settings</translation>
+    </message>
+    <message>
+        <source>无法打开数据目录。</source>
+        <translation>Could not open the data folder.</translation>
+    </message>
+    <message>
+        <source>JSON 配置文件 (*.json)</source>
+        <translation>JSON configuration files (*.json)</translation>
+    </message>
+    <message>
+        <source>保留已有连接。导入前自动备份当前配置。
+不导入本机识别码、证书、授权和开机启动设置。</source>
+        <translation>Existing connections will be kept and current settings backed up before import.
+The local access code, certificates, permissions and startup settings will stay unchanged.</translation>
+    </message>
+    <message>
+        <source>合并连接历史</source>
+        <translation>Merge connection history</translation>
+    </message>
+    <message>
+        <source>同时导入可解密且有效的远端识别码</source>
+        <translation>Include valid remote access codes that can be decrypted</translation>
+    </message>
+    <message>
+        <source>语言、主题和关闭行为</source>
+        <translation>Language, theme and window close behavior</translation>
+    </message>
+    <message>
+        <source>监听端口（可能中断连接）</source>
+        <translation>Listening port (may disconnect active sessions)</translation>
+    </message>
+    <message>
+        <source>导入</source>
+        <translation>Import</translation>
+    </message>
+    <message>
+        <source>取消</source>
+        <translation>Cancel</translation>
+    </message>
+    <message>
+        <source>导入失败。请检查源文件、数据目录权限和备份空间。当前配置未被覆盖。</source>
+        <translation>Import failed. Your current settings are unchanged. Check the selected file, data folder permissions and available space for backups.</translation>
+    </message>
+    <message>
+        <source>没有可合并的新记录或偏好变更。</source>
+        <translation>No new connections or settings to import.</translation>
+    </message>
+    <message>
+        <source>新增 %1 条连接，导入 %2 个远端识别码，跳过 %3 条重复或无效记录。
+备份文件位于数据目录中，文件名为 %4。</source>
+        <translation>Added %1 connections, imported %2 remote access codes and skipped %3 duplicate or invalid records.
+The backup is saved as %4 in the data folder.</translation>
+    </message>
 </context>
 <context>
     <name>TcpClient</name>
@@ -1090,9 +1158,16 @@ Remote technical version %1, RDCP %2</translation>
         <source>TCP服务器未初始化</source>
         <translation>TCP server not initialized</translation>
     </message>
+</context>
+<context>
+    <name>TcpServer</name>
     <message>
-        <source>服务器启动失败</source>
-        <translation>Failed to start server</translation>
+        <source>端口 %1 已被占用，请在通信设置中更换端口。</source>
+        <translation>Port %1 is in use. Choose another port in Communication settings.</translation>
+    </message>
+    <message>
+        <source>无法监听端口 %1（%2）</source>
+        <translation>Unable to listen on port %1 (%2)</translation>
     </message>
 </context>
 <context>
@@ -1136,10 +1211,6 @@ Remote technical version %1, RDCP %2</translation>
     <message>
         <source>仅显示当前用户的本机识别码并退出。请单独使用，注意保护终端输出。</source>
         <translation>Print the current user&apos;s local access code and exit. Use this option alone and keep the output private.</translation>
-    </message>
-    <message>
-        <source>无法确定当前用户的本地数据目录。</source>
-        <translation>Cannot determine the current user&apos;s local data directory.</translation>
     </message>
     <message>
         <source>只读查询本机 Windows 服务状态、版本和实际监听端口。</source>
@@ -1241,6 +1312,14 @@ Remote technical version %1, RDCP %2</translation>
         <source>服务：%1</source>
         <translation>Service: %1</translation>
     </message>
+    <message>
+        <source>当前版本使用临时被控，不使用系统服务。</source>
+        <translation>This copy hosts temporary sessions without a Windows service.</translation>
+    </message>
+    <message>
+        <source>无法安全读取当前版本的数据目录。</source>
+        <translation>Could not safely read the data folder for this copy of UltraDesktop.</translation>
+    </message>
 </context>
 <context>
     <name>UnattendedController</name>
@@ -1269,10 +1348,6 @@ Remote technical version %1, RDCP %2</translation>
         <translation>The sign-in component is pending restart, but the service status or application authorization check failed. Restart your computer and try again.</translation>
     </message>
     <message>
-        <source>无法确认登录组件的待重启更新。请检查更新日志。</source>
-        <translation>Could not verify the sign-in component update pending restart. Check the update log.</translation>
-    </message>
-    <message>
         <source>配置读取失败</source>
         <translation>Unable to read settings</translation>
     </message>
@@ -1293,10 +1368,6 @@ Remote technical version %1, RDCP %2</translation>
         <translation>Close</translation>
     </message>
     <message>
-        <source>已安装的服务版本较新，已阻止降级。请使用对应版本的应用。</source>
-        <translation>The installed service is newer, so the downgrade was blocked. Use the app version that matches the installed service.</translation>
-    </message>
-    <message>
         <source>远程访问设置未生效</source>
         <translation>Remote access settings not applied</translation>
     </message>
@@ -1311,18 +1382,6 @@ Remote technical version %1, RDCP %2</translation>
     <message>
         <source>无法监听端口 %1，已恢复端口 %2。当前识别码仍然有效。</source>
         <translation>Could not listen on port %1. Restored port %2. The current access code is still valid.</translation>
-    </message>
-    <message>
-        <source>服务组件与当前构建的摘要不一致。请使用同一构建的完整程序包。</source>
-        <translation>The service components do not match this build. Use the complete package from the same build.</translation>
-    </message>
-    <message>
-        <source>应用目录中的组件缺失、无法读取或路径不受信任。</source>
-        <translation>An application component is missing, unreadable or in an untrusted location.</translation>
-    </message>
-    <message>
-        <source>无法校验当前主程序。</source>
-        <translation>Could not verify the running application.</translation>
     </message>
     <message>
         <source>服务仍在切换状态或已暂停，请稍后重试。</source>
@@ -1341,16 +1400,24 @@ Remote technical version %1, RDCP %2</translation>
         <translation>An installed component is missing, unreadable or in an untrusted location.</translation>
     </message>
     <message>
-        <source>更新脚本的路径、大小或摘要与当前构建不符，请使用配套脚本。</source>
-        <translation>The update script path, size or digest is invalid. Use the script supplied with this build.</translation>
+        <source>应用程序与登记的服务不匹配，请使用安装程序修复或重新部署开发服务。</source>
+        <translation>This application does not match the registered service. Repair the installation or redeploy the development service.</translation>
     </message>
     <message>
-        <source>无法定位 Windows 系统目录。</source>
-        <translation>Could not locate the Windows system directory.</translation>
+        <source>无法核验已登记的主程序。</source>
+        <translation>Could not verify the registered application.</translation>
     </message>
     <message>
-        <source>已取消管理员授权。仍可连接其他电脑。</source>
-        <translation>Administrator approval was cancelled. You can still connect to other computers.</translation>
+        <source>请使用 build.ps1 -deploy 显式部署当前开发版本。</source>
+        <translation>Run build.ps1 -deploy to deploy this development build.</translation>
+    </message>
+    <message>
+        <source>请使用安装程序修复或升级服务。</source>
+        <translation>Run the installer to repair or upgrade the service.</translation>
+    </message>
+    <message>
+        <source>无人值守服务不可用</source>
+        <translation>Unattended service is unavailable</translation>
     </message>
 </context>
 </TS>

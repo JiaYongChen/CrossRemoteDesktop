@@ -5,7 +5,7 @@
 
 #include <QtCore/QCommandLineParser>
 #include <QtCore/QDir>
-#include <QtCore/QStandardPaths>
+#include <QtCore/QSettings>
 #include <QtCore/QThreadPool>
 #include <QtCore/QTimer>
 #include <QtWidgets/QApplication>
@@ -17,14 +17,19 @@
 #include "app/ConnectionDialog.h"
 #include "app/MainWindow.h"
 #include "app/TerminalCommand.h"
+#include "common/config/AppPaths.h"
 #include "common/config/NetworkConstants.h"
 #include "common/config/ProtocolConstants.h"
+#include "common/config/RuntimeProfile.h"
 #include "common/config/SettingsManager.h"
 #include "common/config/TranslationUtils.h"
 #include "common/data/ConnectionParams.h"
 #include "common/error/RdError.h"
 #include "common/logging/LoggingCategories.h"
 #include "common/network/Protocol.h"
+#if defined(Q_OS_WIN) && defined(UD_MODE_INSTALLED)
+#include "common/platform/DeviceIdentity.h"
+#endif
 
 // 应用程序信息
 const QString APP_VERSION(QString::fromLatin1(APP_VERSION_STR));  // 协议和服务校验继续使用三段技术版本。
@@ -158,8 +163,8 @@ void customMessageHandler(QtMsgType type, const QMessageLogContext& context, con
 // 初始化日志系统
 void initializeLogging(SettingsManager &settings) {
     // 创建日志目录
-    QString logDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/logs";
-    QDir().mkpath(logDir);
+    const auto logDir = AppPaths::logDirectory();
+    if (!logDir.isEmpty()) QDir().mkpath(logDir);
 
     // 获取项目根目录（用于计算相对路径）
     s_projectRoot = QDir::currentPath();
@@ -222,6 +227,22 @@ void applyStyles(QApplication& app) {
     app.setStyleSheet(QString());
 }
 
+static bool prepareUserData() {
+    if (!AppPaths::checkDataDirectory(true)) return false;
+#if defined(Q_OS_WIN) && defined(UD_MODE_INSTALLED)
+    const QSettings deployment(
+        QStringLiteral("HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\UltraDesktopService"),
+        QSettings::NativeFormat);
+    if (deployment.value("DeploymentKind").toString() == "Installed"
+        && deployment.value("MigrateLegacyUserData").toUInt() == 1
+        && QDir::fromNativeSeparators(deployment.value("FrontendPath").toString())
+               .compare(QCoreApplication::applicationFilePath(), Qt::CaseInsensitive) == 0) {
+        return Unattended::migrateUserData(AppPaths::legacyDirectory(), AppPaths::dataDirectory());
+    }
+#endif
+    return true;
+}
+
 int main(int argc, char* argv[]) {
     // 查询和帮助必须在图形平台、日志、配置迁移以及服务管理之前退出。
     if (TerminalCommand::requested(argc, argv)) return TerminalCommand::run(argc, argv);
@@ -246,7 +267,12 @@ int main(int argc, char* argv[]) {
 
         try {
             // 1. 创建 SettingsManager（最先——后续所有组件依赖它）
-            SettingsManager settings(QCoreApplication::applicationDirPath() + "/config.json");
+            if (!prepareUserData()) {
+                QMessageBox::critical(nullptr, APP_NAME,
+                    QObject::tr("无法安全访问数据目录或迁移旧版身份。请检查目录权限和原身份文件。"));
+                return 1;
+            }
+            SettingsManager settings;
             const bool configLoaded = settings.load() && settings.initializeAccessCode();
 
             // 2. 初始化日志（读取 Logging/level, Logging/rules）
@@ -265,7 +291,8 @@ int main(int argc, char* argv[]) {
             installSignalHandlers();
 
             // 开机自启动：跳过显示主窗口，直接进入托盘模式
-            if (!settings.getBool("General/startWithSystem", false)
+            if (RuntimeProfile::portable() || RuntimeProfile::development()
+                || !settings.getBool("General/startWithSystem", false)
                 || !QSystemTrayIcon::isSystemTrayAvailable()) {
                 window.show();
             }

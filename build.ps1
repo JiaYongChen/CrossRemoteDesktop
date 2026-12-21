@@ -62,6 +62,11 @@ param(
 
     [switch]$rebuild,
 
+    [ValidateSet('Installer','Portable','All')]
+    [string]$package,
+    [switch]$deploy,
+    [switch]$undeploy,
+
     [Alias('G')]
     [string]$generator,
 
@@ -102,6 +107,9 @@ function Show-Help {
       -skip-configure         跳过配置，直接使用对应配置的已有构建目录
       -rebuild                清理当前配置的构建树，重新配置并构建
                               不能与 -skip-configure 或 -configure-only 合用
+      -package <类型>          Installer、Portable、All（默认使用 Release，输出至构建根目录/packages）
+      -deploy                 构建后显式部署开发服务，需要管理员权限
+      -undeploy               仅移除可验证的开发服务，需要管理员权限，不执行编译
   -G, -generator <生成器>     指定 CMake 生成器；默认检测支持 C++20 的 Visual Studio
       -qt-root <目录>         Qt SDK 根目录；相对路径以调用目录为基准
       -prefix-path <目录[]>   额外 CMAKE_PREFIX_PATH；多个值使用逗号分隔
@@ -112,6 +120,8 @@ function Show-Help {
   ./build.ps1
   ./build.ps1 -configuration Release -target CrossRemoteDesktop -jobs 8
   ./build.ps1 -rebuild -configuration Release
+  ./build.ps1 -package All
+  ./build.ps1 -configuration Debug -deploy
   ./build.ps1 -run-tests
   ./build.ps1 -target test_passwordcrypto -run-tests -test-regex PasswordCryptoTest
   ./build.ps1 -qt-root C:\Qt\6.9.3\msvc2022_64
@@ -332,6 +342,30 @@ if ($help) {
     return
 }
 
+if (($deploy -and $undeploy) -or ($package -and ($deploy -or $undeploy))) {
+    throw '-package、-deploy、-undeploy 不能同时使用。'
+}
+if (($package -or $deploy -or $undeploy) -and ($configureOnly -or $target.Count -or $runTests)) {
+    throw '打包或部署不能和 -configure-only、-target 或 -run-tests 同时使用。'
+}
+if ($package) {
+    if ($PSBoundParameters.ContainsKey('configuration') -and $configuration -ne 'Release') {
+        throw '发布包只支持 Release。'
+    }
+    $configuration = 'Release'
+    $target = switch ($package) {
+        'Installer' { 'ud_installer_files' }
+        'Portable' { 'ud_Portable' }
+        'All' { 'ud_installer_files'; 'ud_Portable' }
+    }
+}
+if ($deploy -or $undeploy) {
+    if ($configuration -notin 'Debug','Release') { throw '开发部署仅支持 Debug 和 Release。' }
+    if ($undeploy -and ($rebuild -or $skipConfigure)) { throw '-undeploy 不接受构建选项。' }
+    if (-not [Environment]::Is64BitProcess -or $env:OS -ne 'Windows_NT') { throw '请使用 Windows x64 PowerShell。' }
+    $target = @('CrossRemoteDesktop')
+}
+
 $configuration = switch ($configuration.ToLowerInvariant()) {
     'debug' { 'Debug' }
     'release' { 'Release' }
@@ -372,6 +406,10 @@ foreach ($argument in $cMakeArgument) {
 
 $invocationDirectory = [System.IO.Path]::GetFullPath((Get-Location).Path)
 $projectRoot = [System.IO.Path]::GetFullPath($PSScriptRoot)
+if ($undeploy) {
+    & (Join-Path $projectRoot 'windows/installer/DeployDevelopment.ps1') -Configuration $configuration -Action Undeploy
+    return
+}
 $configurationDirectory = $configuration.ToLowerInvariant()
 $buildRootPath = Resolve-BuildRoot -path $buildDirectory -baseDirectory $projectRoot
 if ($buildRootPath -eq $projectRoot -or $buildRootPath -eq [System.IO.Path]::GetPathRoot($buildRootPath)) {
@@ -544,6 +582,14 @@ if ($jobs -gt 0) {
 }
 
 Invoke-CheckedCommand -command $cmake -argumentList $buildArguments
+
+if ($package) {
+    & (Join-Path $projectRoot 'windows/installer/Package.ps1') -BuildPath $buildPath -Kind $package -VSInstance $instance
+    return
+}
+if ($deploy) {
+    & (Join-Path $projectRoot 'windows/installer/DeployDevelopment.ps1') -Configuration $configuration -Action Deploy -BuildPath $buildPath
+}
 
 if ($runTests) {
     if ($target.Count -gt 0) {

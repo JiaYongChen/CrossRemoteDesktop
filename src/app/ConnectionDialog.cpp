@@ -3,6 +3,7 @@
 #include "ui_ConnectionDialog.h"
 #include "common/config/NetworkConstants.h"
 #include "common/config/RemoteAccessSettings.h"
+#include "common/config/RuntimeProfile.h"
 #include "common/platform/LoopbackIdentity.h"
 #include "common/theme/IconThemeProvider.h"
 #include "common/theme/TitleBarTheme.h"
@@ -185,7 +186,7 @@ void ConnectionDialog::setDefaultPort(int port)
 bool ConnectionDialog::requiresAccessCode(const QString& host)
 {
 #ifdef Q_OS_WIN
-	return !LocalDesktop::isSelfHost(host);
+	return !RuntimeProfile::usesService() || !LocalDesktop::isSelfHost(host);
 #else
 	Q_UNUSED(host)
 	return true;

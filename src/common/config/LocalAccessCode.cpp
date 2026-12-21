@@ -6,7 +6,6 @@
 #include <QtCore/QJsonDocument>
 #include <QtCore/QMessageAuthenticationCode>
 #include <QtCore/QScopeGuard>
-#include <QtCore/QStandardPaths>
 #ifdef Q_OS_WIN
 #include <windows.h>
 #else
@@ -16,6 +15,7 @@
 #include <unistd.h>
 #endif
 
+#include "AppPaths.h"
 #include "RemoteAccessSettings.h"
 #include "SecurityConstants.h"
 #include "common/crypto/PasswordCrypto.h"
@@ -66,10 +66,10 @@ State readExisting(const QString& path, qsizetype limit, QByteArray& bytes, Stat
 QString userFile()
 {
 #ifdef Q_OS_WIN
-    const auto base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
-    if (!base.isEmpty()) return base + QStringLiteral("/UltraDesktop/access-code.bin");
-#endif
+    return AppPaths::accessCodeFile();
+#else
     return {};
+#endif
 }
 
 QByteArray migrationProof(const QString& previous, const QString& replacement)

@@ -109,10 +109,10 @@ inline bool onInputDesktop() {
     return matches;
 }
 
-inline bool currentDesktopUnlocked() {
+inline bool sessionUnlocked(bool requireConsole) {
     DWORD session{};
     if (!ProcessIdToSessionId(GetCurrentProcessId(), &session) || !session
-        || session != WTSGetActiveConsoleSessionId() || !onInputDesktop()) return false;
+        || (requireConsole && session != WTSGetActiveConsoleSessionId()) || !onInputDesktop()) return false;
     LPWSTR raw{};
     DWORD bytes{};
     if (!WTSQuerySessionInformationW(nullptr, session, WTSSessionInfoEx, &raw, &bytes)) return false;
@@ -141,5 +141,18 @@ inline bool currentDesktopUnlocked() {
     CloseHandle(token);
     return matches;
 }
+
+inline bool currentDesktopUnlocked() {
+    return sessionUnlocked(true);
+}
+
+// 临时被控只共享本进程所在的、当前已解锁的桌面，不能借用其他会话。
+#ifdef UD_TEST_TEMPORARY_DESKTOP
+bool temporaryDesktopAvailable();
+#else
+inline bool temporaryDesktopAvailable() {
+    return sessionUnlocked(false);
+}
+#endif
 } // namespace LocalDesktop
 #endif

@@ -6,7 +6,9 @@
 #include <QtCore/QTimer>
 #include <QtNetwork/QHostAddress>
 
+#include "common/config/RuntimeProfile.h"
 #include "common/config/SettingsManager.h"
+#include "common/crypto/PasswordCrypto.h"
 #include "common/crypto/SelfSignedCertificate.h"
 #include "common/error/RdError.h"
 #include "common/logging/LoggingCategories.h"
@@ -14,6 +16,10 @@
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/x509.h>
+
+namespace {
+const QByteArray TemporaryKeyPurpose = QByteArrayLiteral("UltraDesktop/temporary-tls-key/v1");
+}
 
 TcpServer::TcpServer(QObject* parent, SettingsManager* settings)
     : QTcpServer(parent)
@@ -67,13 +73,12 @@ bool TcpServer::startServer(quint16 port, const QHostAddress& address) {
 
     m_serverAddress = address;
 
-    // 设置socket选项：允许地址重用（Windows下重要）
-    // 这样可以避免TIME_WAIT状态导致的端口占用问题
-    setSocketDescriptor(-1); // 重置socket描述符
-
     if ( !listen(address, port) ) {
         qCWarning(lcServer) << "Failed to start server:" << errorString();
-        emit errorOccurred(RdError(ErrorCode::TcpListenerError, errorString(), "TcpServer"));
+        const auto reason = serverError() == QAbstractSocket::AddressInUseError
+            ? tr("端口 %1 已被占用，请在通信设置中更换端口。").arg(port)
+            : tr("无法监听端口 %1（%2）").arg(port).arg(errorString());
+        emit errorOccurred(RdError(ErrorCode::TcpListenerError, reason, "TcpServer"));
         return false;
     }
 
@@ -157,7 +162,9 @@ bool TcpServer::generateSelfSignedCertificate() {
 
 bool TcpServer::loadPersistedCertificate() {
     const QByteArray certPem = m_settings->getString("Server/tlsCertPem").toUtf8();
-    const QByteArray keyPem  = m_settings->getString("Server/tlsKeyPem").toUtf8();
+    const QByteArray keyPem = RuntimeProfile::temporary()
+        ? PasswordCrypto::unseal(TemporaryKeyPurpose, m_settings->getString("Server/protectedTlsKey")).toUtf8()
+        : m_settings->getString("Server/tlsKeyPem").toUtf8();
     if ( certPem.isEmpty() || keyPem.isEmpty() ) {
         return false;
     }
@@ -217,8 +224,18 @@ bool TcpServer::loadPersistedCertificate() {
 }
 
 void TcpServer::persistCertificate() {
+    const auto key = QString::fromUtf8(m_sslPrivateKey.toPem());
+    if (RuntimeProfile::temporary()) {
+        const auto protectedKey = PasswordCrypto::seal(TemporaryKeyPurpose, key);
+        if (protectedKey.isEmpty()) {
+            qCWarning(lcServer) << "Could not protect the temporary TLS key, using memory only";
+            return;
+        }
+        m_settings->setValue("Server/protectedTlsKey", protectedKey);
+    } else {
+        m_settings->setValue("Server/tlsKeyPem", key);
+    }
     m_settings->setValue("Server/tlsCertPem", QString::fromUtf8(m_sslCertificate.toPem()));
-    m_settings->setValue("Server/tlsKeyPem", QString::fromUtf8(m_sslPrivateKey.toPem()));
     // 立即持久化，避免应用在去抖定时器触发前退出，导致下次启动时重新生成证书。
     if ( !m_settings->save() ) {
         qCWarning(lcServer) << "TLS certificate write-through failed, kept in memory only"

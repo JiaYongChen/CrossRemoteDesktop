@@ -15,7 +15,6 @@
 class ClientHandlerWorker;
 class DataProcessingWorker;
 class LoginThrottle;
-class ScreenCaptureWorker;
 class ThreadManager;
 
 /**
@@ -41,7 +40,6 @@ public:
 
     // ── Q_INVOKABLE（跨线程调用）──
     Q_INVOKABLE void enqueueFrame(const CapturedFrame& frame);
-    Q_INVOKABLE void wireCursorUpdates(ScreenCaptureWorker* worker);
     Q_INVOKABLE void shutdown();
 
     /**
@@ -64,6 +62,7 @@ public:
     qintptr socketDescriptor() const { return m_socketDescriptor; }
 
 signals:
+    void cursorUpdateReady(const CursorMessage& cursor);
     void authenticated(const QString& sessionId);
     void disconnected(const QString& sessionId);
     /**

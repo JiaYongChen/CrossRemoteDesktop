@@ -74,6 +74,7 @@ public:
 #ifdef UD_TEST_IDENTITY
         const auto& approved = testDigest;
 #else
+        if (!UpdatePolicy::registeredDeployment().matchesFrontend(QString::fromStdWString(path))) return false;
         const auto approved = UpdatePolicy::registeredFrontend();
 #endif
         if (approved.size() != 32 || UpdatePolicy::frontendDigest(QString::fromStdWString(path)) != approved

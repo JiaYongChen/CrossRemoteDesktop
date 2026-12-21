@@ -1,13 +1,10 @@
 #pragma once
 
-#include <memory>
-
 #include <QtCore/QByteArray>
 #include <QtCore/QObject>
 #include <QtCore/QTimer>
 
 #ifdef Q_OS_WIN
-#include "ServiceUpdateDiagnostics.h"
 #include "common/network/ServerState.h"
 
 class SettingsDialog;
@@ -23,14 +20,8 @@ public:
 
 signals:
     void listenerStatusChanged(ServerState state, quint16 port, const QByteArray& digest);
-    void providerUpdateScheduled();
 
 private:
-    using Operation = ServiceUpdateDiagnostics::Operation;
-    void inspect(bool verifySchedule);
-    void runManagement(Operation operation);
-    void failManagement(const QString& stage, const QString& reason, unsigned long code, const QString& file = {});
-    void finishManagement(unsigned long code, bool scriptResult = true);
     void syncSettings(bool portChanged);
     void pollStatus();
     void handlePoll(const Unattended::Reply& reply);
@@ -38,7 +29,6 @@ private:
     QWidget* m_window;
     SettingsManager* m_settings;
     SettingsDialog* m_dialog;
-    std::unique_ptr<ServiceUpdateDiagnostics> m_diagnostics;
     QTimer m_poll;
     quint64 m_generation = 0;
     bool m_portChanged = false;

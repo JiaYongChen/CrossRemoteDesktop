@@ -1,10 +1,13 @@
 // src/server/listener/TcpListener.cpp
 #include "server/listener/TcpListener.h"
 
+#include <utility>
+
 #include <QtCore/QCoreApplication>
 #include <QtCore/QMutexLocker>
 #include <QtCore/QThread>
 #include <QtCore/QTimer>
+#include <QtNetwork/QTcpSocket>
 
 #include "common/error/ErrorCode.h"
 #include "common/error/RdError.h"
@@ -60,6 +63,11 @@ void TcpListener::cleanup() {
         m_tcpServer->deleteLater();
         m_tcpServer = nullptr;
     }
+    for (const qintptr descriptor : std::as_const(m_pendingConnections)) {
+        QTcpSocket pending;
+        if (pending.setSocketDescriptor(descriptor)) pending.abort();
+    }
+    m_pendingConnections.clear();
 
     qCInfo(lcServer) << "TcpListener cleaned up";
 }
@@ -86,15 +94,18 @@ void TcpListener::startListening(quint16 port) {
         return;
     }
 
-    bool result = m_tcpServer->startServer(port);
+#ifdef UD_TEST_TEMPORARY_DESKTOP
+    const bool result = m_tcpServer->startServer(port, QHostAddress::LocalHost);
+#else
+    const bool result = m_tcpServer->startServer(port);
+#endif
     if (result) {
         m_currentPort = m_tcpServer->serverPort();
         m_isRunning = true;
         emit listening(m_currentPort);
         qCInfo(lcServer) << "TcpListener listening on port:" << m_currentPort;
     } else {
-        emit errorOccurred(RdError(ErrorCode::ServerStartFailed,
-                                   tr("服务器启动失败"), "TcpListener"));
+        // TcpServer::errorOccurred 会传递具体原因，不能先用通用错误覆盖它。
         qCWarning(lcServer) << "TcpListener start failed";
     }
 }
@@ -146,7 +157,7 @@ QSslKey TcpListener::sslPrivateKey() const {
 void TcpListener::setupServerConnections() {
     if (!m_tcpServer) return;
     connect(m_tcpServer, &TcpServer::newClientConnection,
-            this, &TcpListener::onNewConnection, Qt::QueuedConnection);
+            this, &TcpListener::onNewConnection);
     connect(m_tcpServer, &TcpServer::serverStopped,
             this, &TcpListener::onServerStopped, Qt::QueuedConnection);
     connect(m_tcpServer, &TcpServer::errorOccurred,
@@ -161,7 +172,16 @@ void TcpListener::disconnectServerSignals() {
 
 void TcpListener::onNewConnection(qintptr socketDescriptor) {
     qCInfo(lcServer) << "TcpListener: new connection, descriptor:" << socketDescriptor;
+    {
+        QMutexLocker locker(&m_serverMutex);
+        m_pendingConnections.insert(socketDescriptor);
+    }
     emit newConnection(socketDescriptor);
+}
+
+bool TcpListener::takeConnection(qintptr descriptor) {
+    QMutexLocker locker(&m_serverMutex);
+    return m_pendingConnections.remove(descriptor);
 }
 
 void TcpListener::onServerStopped() {
@@ -174,7 +194,7 @@ void TcpListener::onServerStopped() {
 
 void TcpListener::onServerError(const RdError& error) {
     qCWarning(lcServer) << "TcpListener: TCP server error:" << error.logLabel();
-    emit errorOccurred(RdError(ErrorCode::TcpListenerError, error.logLabel(), "TcpListener"));
+    emit errorOccurred(error);
 }
 
 void TcpListener::onStopTimeout() {

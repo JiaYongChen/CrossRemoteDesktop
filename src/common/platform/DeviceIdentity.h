@@ -1,11 +1,16 @@
 #pragma once
+
+#include <utility>
+
 #include <QtCore/QByteArray>
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QDir>
-#include <QtCore/QFileInfo>
 #include <QtCore/QFile>
+#include <QtCore/QFileInfo>
+#include <QtCore/QLockFile>
+#include <QtCore/QRegularExpression>
 #include <QtCore/QSaveFile>
-#include <QtCore/QStandardPaths>
+#include <QtCore/QStringList>
 #include <QtNetwork/QSslCertificate>
 #include <QtNetwork/QSslKey>
 
@@ -15,24 +20,34 @@
 #include <windows.h>
 #include <wincrypt.h>
 
+#include "common/config/AppPaths.h"
+#include "common/config/LocalAccessCode.h"
+
 namespace Unattended {
 #ifdef UD_TEST_IDENTITY
 QString identityPath();
 #else
 inline QString identityPath() {
-    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
-        + QStringLiteral("/UltraDesktop/identity.bin");
+#ifdef UD_SERVICE_PROCESS
+    return QDir(AppPaths::profileDirectory(QCoreApplication::applicationDirPath(), {}, true, false))
+        .filePath(QStringLiteral("identity.bin"));
+#else
+    return AppPaths::identityFile();
+#endif
 }
 #endif
 
 inline QString pinFile(const QString& host, quint16 port) {
     const auto name = (host.trimmed().toLower() + ":" + QString::number(port)).toUtf8();
-    return QFileInfo(identityPath()).absolutePath() + "/"
+    const auto identity = identityPath();
+    if (identity.isEmpty()) return {};
+    return QFileInfo(identity).absolutePath() + "/"
         + QString::fromLatin1(QCryptographicHash::hash(name, QCryptographicHash::Sha256).toHex()) + ".pin";
 }
 
 inline QByteArray serverPin(const QString& host, quint16 port) {
     QFile file(pinFile(host, port));
+    if (file.fileName().isEmpty() || AppPaths::linked(file.fileName())) return QByteArray("invalid");
     if (!file.exists()) return {};
     if (!file.open(QIODevice::ReadOnly) || file.size() != 32) return QByteArray("invalid");
     const auto bytes = file.readAll();
@@ -41,7 +56,7 @@ inline QByteArray serverPin(const QString& host, quint16 port) {
 
 inline bool saveIdentity(const QSslCertificate& certificate, const QSslKey& key,
                          const QString& path = identityPath()) {
-    if (certificate.isNull() || key.isNull()) return false;
+    if (certificate.isNull() || key.isNull() || path.isEmpty() || AppPaths::linked(path)) return false;
     if (!QDir().mkpath(QFileInfo(path).absolutePath())) return false;
     auto pem = certificate.toPem() + key.toPem();
     DATA_BLOB clear{static_cast<DWORD>(pem.size()), reinterpret_cast<BYTE*>(pem.data())}, encrypted{};
@@ -61,6 +76,7 @@ inline bool loadIdentity(QSslCertificate& certificate, QSslKey& key,
                          const QString& path = identityPath()) {
     certificate.clear();
     key.clear();
+    if (path.isEmpty() || AppPaths::linked(path)) return false;
     QFile source(path);
     if (!source.open(QIODevice::ReadOnly) || source.size() > 32768) return false;
     auto data = source.readAll();
@@ -78,5 +94,48 @@ inline bool loadIdentity(QSslCertificate& certificate, QSslKey& key,
     SecureZeroMemory(clear.pbData, clear.cbData);
     LocalFree(clear.pbData);
     return !certificate.isNull() && !key.isNull();
+}
+
+// Called only for a verified upgrade. The old files remain in place. Do not
+// copy configuration, service grants or data belonging to a different SID.
+inline bool migrateUserData(const QString& legacy, const QString& destination)
+{
+    if (legacy.isEmpty() || destination.isEmpty() || AppPaths::linked(destination)) return false;
+    const QDir source(legacy), target(destination);
+    const auto done = target.filePath("user-migration.done");
+    if (QFileInfo::exists(done)) return !AppPaths::linked(done) && QFileInfo(done).isFile();
+    QLockFile lock(done + ".lock");
+    if (!lock.tryLock(2000) || AppPaths::linked(legacy)) return false;
+    if (QFileInfo::exists(done)) return !AppPaths::linked(done) && QFileInfo(done).isFile();
+    const auto write = [](const QString& path, const QByteArray& bytes) {
+        QSaveFile out(path);
+        return out.open(QIODevice::WriteOnly) && out.write(bytes) == bytes.size() && out.commit();
+    };
+    const auto identity = QStringLiteral("identity.bin");
+    const auto code = QStringLiteral("access-code.bin");
+    QStringList names{identity, code};
+    const QRegularExpression pin(QStringLiteral("^[a-f0-9]{64}\\.pin$"));
+    for (const auto& name : source.entryList({"*.pin"}, QDir::Files)) {
+        if (pin.match(name).hasMatch()) names << name;
+    }
+    for (const auto& name : std::as_const(names)) {
+        const auto from = source.filePath(name);
+        const auto to = target.filePath(name);
+        if (AppPaths::linked(from) || AppPaths::linked(to)) return false;
+        if (!QFileInfo::exists(from) || QFileInfo::exists(to)) continue;
+        QFile input(from);
+        if (!input.open(QIODevice::ReadOnly) || input.size() > 32768) return false;
+        const auto bytes = input.read(32769);
+        if (bytes.size() != input.size() || input.error() != QFileDevice::NoError) return false;
+        if (name == identity) {
+            QSslCertificate certificate;
+            QSslKey key;
+            if (!loadIdentity(certificate, key, from)) return false;
+        } else if (name == code) {
+            if (LocalAccessCode::readRecord({}, from).state != LocalAccessCode::State::Available) return false;
+        } else if (bytes.size() != 32) return false;
+        if (!write(to, bytes)) return false;
+    }
+    return write(done, QByteArrayLiteral("1\n"));
 }
 }

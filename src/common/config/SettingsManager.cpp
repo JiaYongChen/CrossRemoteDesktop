@@ -1,6 +1,7 @@
 #include "SettingsManager.h"
 
 #include <memory>
+#include <utility>
 
 #include <QtCore/QByteArray>
 #include <QtCore/QCoreApplication>
@@ -15,15 +16,20 @@
 #include <QtCore/QLockFile>
 #include <QtCore/QMetaType>
 #include <QtCore/QMutexLocker>
+#include <QtCore/QRegularExpression>
 #include <QtCore/QSaveFile>
+#include <QtCore/QSet>
 #include <QtCore/QSettings>
 #include <QtCore/QStringList>
 #include <QtCore/QThread>
 #include <QtCore/QTimer>
+#include <QtCore/QUuid>
 #include <QtCore/QVariant>
 
+#include "common/config/AppPaths.h"
 #include "common/config/ConnectionHistory.h"
-#include "LocalAccessCode.h"
+#include "common/config/LocalAccessCode.h"
+#include "common/config/NetworkConstants.h"
 #include "common/config/RemoteAccessSettings.h"
 #include "common/crypto/PasswordCrypto.h"
 #include "common/logging/LoggingCategories.h"
@@ -79,15 +85,11 @@ std::optional<QString> legacyCode(const QJsonObject& server)
 SettingsManager::SettingsManager(const QString &filePath, QObject *parent)
     : QObject(parent)
 {
-    if (filePath.isEmpty()) {
-        m_filePath = QCoreApplication::applicationDirPath() + "/config.json";
-    } else {
-        m_filePath = filePath;
-    }
+    m_filePath = filePath.isEmpty() ? AppPaths::configFile() : filePath;
 
 #ifdef Q_OS_WIN
-    // Debug、Release 和移动后的程序共用当前用户的识别码。显式指定其他配置时保持隔离。
-    if (m_filePath == QCoreApplication::applicationDirPath() + "/config.json") {
+    // 仅本次运行的配置使用其独立识别码。自定义路径（例如测试）继续使用内嵌记录。
+    if (m_filePath == AppPaths::configFile()) {
         m_codeFile = LocalAccessCode::userFile();
     }
 #endif
@@ -113,6 +115,10 @@ SettingsManager::~SettingsManager()
 bool SettingsManager::load()
 {
     QMutexLocker locker(&m_mutex);
+    if (m_filePath.isEmpty()) {
+        m_loadFailed = true;
+        return false;
+    }
 
     QFileInfo fi(m_filePath);
     if (!fi.exists()) {
@@ -120,8 +126,7 @@ bool SettingsManager::load()
         // JSON 不存在：仅默认配置路径执行一次性遗留迁移（生产首跑的设计内行为）。
         // 任意其他路径（测试夹具等）绝不触碰宿主机全局遗留存储——
         // 迁移成功落盘会武装 clearLegacyQSettings()，永久擦除宿主机真实遗留设置
-        const bool isDefaultPath =
-            (m_filePath == QCoreApplication::applicationDirPath() + "/config.json");
+        const bool isDefaultPath = !AppPaths::besideExecutable && m_filePath == AppPaths::configFile();
         bool migrated = false;
         if (isDefaultPath) {
             // 迁移路径沿用旧组织名和应用名，不能随品牌变化。
@@ -482,6 +487,138 @@ void SettingsManager::setConnectionHistory(const QJsonArray &entries)
     m_root["ConnectionHistory"] = entries;
     m_isModified = true;
     scheduleSave();
+}
+
+// ============================================================
+// 显式导入配置，只合并选中的用户偏好和远端连接
+// ============================================================
+
+QString SettingsManager::dataDirectory() const
+{
+    return QFileInfo(m_filePath).absolutePath();
+}
+
+std::optional<SettingsManager::ImportResult> SettingsManager::importConfig(
+    const QString& source, const ImportOptions& options)
+{
+    constexpr qint64 maxSize = 16 * 1024 * 1024;
+    QFile file(source);
+    if (!QFileInfo(source).isFile() || QFileInfo(source) == QFileInfo(m_filePath)
+        || AppPaths::linked(source) || !file.open(QIODevice::ReadOnly) || file.size() > maxSize)
+        return std::nullopt;
+    const auto bytes = file.read(maxSize + 1);
+    if (bytes.size() > maxSize || file.error() != QFileDevice::NoError) return std::nullopt;
+    const auto document = QJsonDocument::fromJson(bytes);
+    if (!document.isObject()) return std::nullopt;
+    const auto incoming = document.object();
+
+    QMutexLocker lock(&m_mutex);
+    if (m_loadFailed || AppPaths::linked(m_filePath)) return std::nullopt;
+    QLockFile guard(m_filePath + QStringLiteral(".lock"));
+    if (!guard.tryLock(500)) return std::nullopt;
+    auto candidate = m_root;
+    ImportResult result;
+    if (options.history && incoming.contains("ConnectionHistory")) {
+        const auto list = incoming.value("ConnectionHistory");
+        if (!list.isArray() || list.toArray().size() > 4096) return std::nullopt;
+        auto merged = m_root.value("ConnectionHistory").toArray();
+        const auto endpoint = [](const QString& host, int port) {
+            return QString::number(port) + '/' + host.trimmed().toLower();
+        };
+        QSet<QString> seen;
+        for (const auto& row : std::as_const(merged)) {
+            const auto obj = row.toObject();
+            seen.insert(endpoint(obj.value("host").toString(),
+                                 obj.value("port").toInt(NetworkConstants::DefaultServerPort)));
+        }
+        const QRegularExpression validHost(QStringLiteral("^[\\p{L}\\p{N}_.:%-]{1,253}\\z"));
+        const QRegularExpression unsafeName(QStringLiteral("[<>\\p{Cc}\\p{Cf}]"));
+        for (auto row : list.toArray()) {
+            auto obj = row.toObject();
+            const auto host = obj.value("host").toString();
+            const auto port = obj.value("port").toInt(obj.contains("port") ? 0 : NetworkConstants::DefaultServerPort);
+            const auto key = endpoint(host, port);
+            if (!validHost.match(host).hasMatch() || port < 1 || port > 65535 || seen.contains(key)) {
+                ++result.skipped;
+                continue;
+            }
+            if (!options.remoteCodes) {
+                obj.remove("password");
+                obj.remove("username");
+                obj.remove("rememberAccessCode");
+                obj.remove("accessCode");
+            }
+            ConnectionHistory entry;
+            entry.load({obj});
+            if (entry.entries().isEmpty()) {
+                ++result.skipped;
+                continue;
+            }
+            auto record = entry.entries().first();
+            auto& p = record.params;
+            p.hostname = p.hostname.left(256);
+            if (unsafeName.match(p.hostname).hasMatch()) p.hostname = host;
+            p.windowWidth = qBound(320, p.windowWidth, 16384);
+            p.windowHeight = qBound(200, p.windowHeight, 16384);
+            if (p.colorDepth != 16 && p.colorDepth != 24) p.colorDepth = 32;
+            p.imageQuality = qBound(1, p.imageQuality, 100);
+            p.connectionTimeout = qBound(1000, p.connectionTimeout, 300000);
+            p.reconnectInterval = qBound(1000, p.reconnectInterval, 300000);
+            // Re-encode known fields only. The load/write-back fallback for an
+            // undecryptable foreign credential must never cross profiles.
+            if (p.rememberAccessCode) ++result.codes;
+            entry.addOrUpdate(record);
+            const auto encoded = entry.saveChecked();
+            if (!encoded || encoded->size() != 1) return std::nullopt;
+            merged.append(encoded->first());
+            seen.insert(key);
+            ++result.added;
+        }
+        if (result.added) candidate["ConnectionHistory"] = merged;
+    }
+    const auto copy = [&](const QString& section, const QString& key, QJsonValue value) {
+        auto group = candidate.value(section).toObject();
+        group.insert(key, value);
+        candidate.insert(section, group);
+    };
+    if (options.preferences) {
+        const auto language = incoming.value("General").toObject().value("language").toString();
+        const auto ui = incoming.value("UI").toObject();
+        const auto theme = ui.value("theme").toString();
+        if (language == "zh_CN" || language == "en_US") copy("General", "language", language);
+        if (theme == "dark" || theme == "light") copy("UI", "theme", theme);
+        if (ui.value("closeToTray").isBool()) copy("UI", "closeToTray", ui.value("closeToTray"));
+    }
+    if (options.listenPort) {
+        const auto port = incoming.value("Server").toObject().value("listenPort");
+        if (!port.isUndefined()) {
+            if (port.toInt() < 1 || port.toInt() > 65535) return std::nullopt;
+            copy("Server", "listenPort", port);
+        }
+    }
+    if (candidate == m_root) return result;
+    // Refuse a stale snapshot if another process has modified the file.
+    // Preserve exact file bytes when there are no pending in-memory changes.
+    QByteArray backupBytes;
+    if (m_isModified) {
+        backupBytes = QJsonDocument(m_root).toJson();
+    } else {
+        QFile live(m_filePath);
+        if (!live.open(QIODevice::ReadOnly)) return std::nullopt;
+        backupBytes = live.readAll();
+        const auto previous = QJsonDocument::fromJson(backupBytes);
+        if (live.error() != QFileDevice::NoError || !previous.isObject() || previous.object() != m_root)
+            return std::nullopt;
+    }
+    result.backup = QDir(dataDirectory()).filePath(QStringLiteral("config.before-import-%1-%2.json")
+        .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-hhmmss")),
+             QUuid::createUuid().toString(QUuid::Id128).left(10)));
+    if (!writeAtomically(result.backup, backupBytes)
+        || !writeAtomically(m_filePath, QJsonDocument(candidate).toJson())) return std::nullopt;
+    m_root = candidate;
+    m_isModified = false;
+    m_saveTimer->stop();
+    return result;
 }
 
 // ============================================================
