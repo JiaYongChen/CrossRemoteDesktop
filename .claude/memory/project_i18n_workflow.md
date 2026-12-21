@@ -1,6 +1,6 @@
 ---
 name: 翻译系统维护规范
-description: 翻译机制（.ts 持久跟踪 git 含译文；编译只 lrelease 生成 .qm 到 build/<配置>/；lupdate 手动）
+description: 翻译机制（.ts 由 git 跟踪，lrelease 将 .qm 生成到 build/<平台>/translations/<配置>/，lupdate 手动执行）
 metadata: 
   node_type: memory
   type: project
@@ -17,16 +17,16 @@ metadata:
 resources/translations/*.ts   ← 持久翻译源（含人工译文，跟踪 git）
    │  编译时自动 lrelease（release_translations ALL 目标）——不跑 lupdate
    ▼
-build/<配置>/translations/*.qm ← 编译产物（如 build/debug；build/ 已忽略，不进 git）
-   │  运行时文件加载（路径由编译期注入 RD_TRANSLATIONS_DIR）
+build/<平台>/translations/<配置>/*.qm ← 编译产物，build/ 已忽略
+   │  构建时复制到程序的 translations/ 目录
    ▼
-QTranslator::load(locale.qm, RD_TRANSLATIONS_DIR)
+运行时优先加载程序自带的翻译，开发版可回退到 RD_TRANSLATIONS_DIR
 ```
 
 - **编译时只跑 `lrelease`**（`.ts → .qm`），**不跑 lupdate**——避免重建 `.ts` 冲掉已填译文。
 - **`.ts` 跟踪 git**（在 `resources/translations/`）：译文须跨编译/跨机器持久，故 `.ts` 是源而非产物。这是对早期"全部动态生成不进 git"的修正——译文要持久就必须进 git。
 - **lupdate 手动**：源码 `tr()` 变更后跑 `update_translations` 刷新 `.ts`（保留已有译文，`-no-obsolete` 删废弃条目）。
-- **qtbase 翻译**运行时从 Qt 安装目录加载（`QLibraryInfo::path(TranslationsPath)`），无需拷贝。
+- **qtbase 翻译**随程序部署到 `translations/` 目录，找不到时再从 Qt 安装目录加载（`QLibraryInfo::path(TranslationsPath)`）。
 - `cmake/BootstrapTranslations.cmake` 已删除。
 
 ## 语言行为

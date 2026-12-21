@@ -10,7 +10,7 @@
 #include <QtNetwork/QSslKey>
 
 #include "common/platform/DeviceIdentity.h"
-#include "LocalProtocol.h"
+#include "unattended/windows/LocalProtocol.h"
 
 namespace LocalServiceClient {
 

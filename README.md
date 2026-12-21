@@ -104,13 +104,17 @@ Windows 无人值守服务允许已解锁的本地控制台用 `127.0.0.1`、`lo
 ./build.ps1 -package All
 ```
 
+只支持 Debug 和 Release，默认 Debug。每个平台共用一份多配置工程和缓存，位于 `build/<平台>/`。Windows 使用 Visual Studio，Linux 使用 Ninja Multi-Config，macOS 使用 Xcode。开发程序和数据按配置放在 `bin/<配置小写>/<平台>/`。Windows 默认运行 `.\bin\debug\windows\UltraDesktop.exe`，Release 运行 `.\bin\release\windows\UltraDesktop.exe`。Release 调试符号单独保存在 `build/<平台>/symbols/release/`，不包含在发布包内。
+
+`-package All` 将 MSI、便携 ZIP 和 `SHA256SUMS.txt` 写入项目根目录下的 `distribute/windows/`。从旧版源码升级时，参见[构建目录与迁移](docs/BUILD.md#构建目录与迁移)。
+
 `build.sh` 的命令行与路径处理兼容 macOS/Bash 3.2；当前仍需先补齐对应架构的第三方缓存，才能在 macOS 上完成构建和验证。
 
 详见 [docs/BUILD.md](docs/BUILD.md)。
 
 ## 架构
 
-详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+源码按功能模块组织，平台实现放在相应模块下。Windows [无人值守组件](src/unattended/windows/)独立编译，[安装与打包工具](packaging/windows/)负责生成 MSI 和便携 ZIP。对应的测试位于 [test/unattended/windows/](test/unattended/windows/) 和 [test/packaging/windows/](test/packaging/windows/)。详见[架构文档](docs/ARCHITECTURE.md)。
 
 ## 变更日志
 

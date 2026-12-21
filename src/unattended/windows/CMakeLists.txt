@@ -69,13 +69,16 @@ add_custom_target(ud_unattended_script
     VERBATIM)
 add_dependencies(UltraDesktopService ud_unattended_script)
 
-# 自动安装和升级仅使用本配置构建时固定的服务组件和管理脚本。
+# 安装程序和前端必须读取与当前配置的服务二进制对应的清单。
+set(ud_manifest_dir "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
+set(ud_manifest_dir "${ud_manifest_dir}" PARENT_SCOPE)
 add_custom_target(ud_update_manifest
     COMMAND "${CMAKE_COMMAND}" "-Dconfig=$<CONFIG>" "-Dout=$<TARGET_FILE_DIR:UltraDesktopService>"
         "-Dqt=${QT6_ROOT_DIR}" "-Dopenssl=${OPENSSL_TP_BIN}" "-Djpeg=${TURBOJPEG_TP_BIN}"
-        "-Dheader=${CMAKE_CURRENT_BINARY_DIR}/UpdateManifest.h"
+        "-Dheader=${ud_manifest_dir}/UpdateManifest.h"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/BuildUpdateManifest.cmake"
+    BYPRODUCTS "${ud_manifest_dir}/UpdateManifest.h"
     VERBATIM)
 add_dependencies(ud_update_manifest UltraDesktopService UltraDesktopAgent UltraDesktopCredentialProvider)
 add_dependencies(CrossRemoteDesktop ud_update_manifest)
-target_include_directories(CrossRemoteDesktop PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_include_directories(CrossRemoteDesktop PRIVATE "${ud_manifest_dir}")

@@ -11,6 +11,7 @@
 | nvJPEG / CUDA Runtime | CUDA 12.x（仅 Windows） | `third_party/` 缓存；完整 Toolkit 仅用于维护缓存 |
 | CMake | 3.21+ | [cmake.org](https://cmake.org/download/) |
 | C++ 编译器 | C++20 支持 | MSVC 2022+ / GCC 13+ / Clang 16+ |
+| 多配置生成器 | Windows 使用 Visual Studio，Linux 使用 Ninja Multi-Config，macOS 使用 Xcode | 见下文各平台要求 |
 
 ## 获取源码
 
@@ -21,7 +22,7 @@ cd CrossRemoteDesktop
 
 ### 编译版本
 
-[Version.cmake](../Version.cmake) 配置对外发布版本和三段内部技术版本。构建应用或 Windows 服务组件时，`ud_build_version` 读取 `git rev-list --count HEAD`，将编译序号作为内部版本第四段，写入构建目录的 `generated/BuildVersion.h`。同一提交的 Debug、Release 及重复构建使用相同序号。未提交的改动不影响计数。切换 HEAD 后正常执行增量构建即可，头文件内容不变时保留时间戳。
+[Version.cmake](../Version.cmake) 配置对外发布版本和三段内部技术版本。构建应用或 Windows 服务组件时，`ud_build_version` 读取 `git rev-list --count HEAD`，将编译序号作为内部版本第四段，分别写入工程目录的 `generated/Debug/BuildVersion.h` 或 `generated/Release/BuildVersion.h`。同一提交的 Debug、Release 及重复构建使用相同序号。未提交的改动不影响计数。切换 HEAD 后正常执行增量构建即可，头文件内容不变时保留时间戳。
 
 构建需要 Git 和完整历史，请在 CI 中检出完整仓库。浅克隆、缺少 Git 历史、无有效提交或编译序号超过 Windows 版本字段的 65535 上限时，构建会明确报错。不同分支的提交计数可能相同，精确定位提交仍需 Git 哈希。
 
@@ -40,6 +41,30 @@ Linux x64 缓存使用 `x64-linux` triplet 构建，包含 OpenSSL 3.6.2（Debug
 开发者首次设置：Windows 运行 `.claude\scripts\setup-symlinks.bat`；macOS/Linux 运行 `chmod +x .claude/scripts/setup-symlinks.sh && ./.claude/scripts/setup-symlinks.sh`。
 
 ## 构建
+
+只支持 **Debug** 和 **Release**，默认构建 Debug。每个平台在同一架构和工具链下共用一个多配置工程和一份 `CMakeCache.txt`。配置工程一次后即可来回切换，以下示例都从仓库根目录执行。
+
+```powershell
+# Windows
+./build.ps1
+./build.ps1 -configuration Release -skip-configure
+./build.ps1 -configuration Debug -skip-configure
+```
+
+```bash
+# Linux / macOS
+./build.sh
+./build.sh --configuration Release --skip-configure
+./build.sh --configuration Debug --skip-configure
+```
+
+平台脚本选择对应的生成器。手动调用 CMake 时也必须使用以下生成器，指定其他生成器会报错。用 `cmake --build ... --config Debug` 或 `--config Release` 选择构建配置，运行 CTest 时传入对应的 `-C`。请勿设置 `CMAKE_BUILD_TYPE`、覆盖配置列表或启用跨配置构建。
+
+| 平台 | 生成器 | 工具要求 |
+| --- | --- | --- |
+| Windows | Visual Studio | C++ 桌面工具、Windows SDK、MSVC 版 Qt |
+| Linux | `Ninja Multi-Config` | Ninja、C++20 工具链、`objcopy` 或 `llvm-objcopy` |
+| macOS | `Xcode` | 完整 Xcode、对应架构的 Qt 与第三方缓存 |
 
 ### 跨平台参数约定
 
@@ -67,17 +92,42 @@ Linux x64 缓存使用 `x64-linux` triplet 构建，包含 OpenSSL 3.6.2（Debug
 
 PowerShell 参数不区分大小写，原有的 `-RunTests`、`-BuildDirectory`、`-QtRoot` 等写法继续兼容；新文档统一使用上表形式。Bash 的目标、前缀和 CMake 参数可通过重复选项传入多个值；PowerShell 在交互式会话中使用逗号数组，例如 `-target target_a,target_b`。从其他 Shell 通过 `powershell.exe -File` 或 `pwsh -File` 调用时，公共用法建议一次只传一个数组值。
 
-`build-directory` 表示构建根目录，脚本会按配置自动选择独立子目录：
+### 构建目录与迁移
+
+平台脚本的 `-B`（`build-directory`）指定构建根目录，默认为 `build/`。脚本自动追加平台名，按需创建共享工程。开发程序、运行依赖和各自的 `Data/` 按配置和平台分开存放。根目录的 `cmake/` 是受版本控制的构建模块源码，请勿清理。
 
 ```text
 build/
+├── windows/             # Visual Studio 工程、缓存、中间文件和测试
+├── linux/               # Ninja Multi-Config 工程
+└── macos/               # Xcode 工程
+bin/
 ├── debug/
-├── release/
-├── relwithdebinfo/
-└── minsizerel/
+│   ├── windows/         # UltraDesktop.exe
+│   ├── linux/           # UltraDesktop
+│   └── macos/           # UltraDesktop.app
+└── release/             # 同样按平台分开
+distribute/
+├── windows/             # MSI、便携 ZIP 和 SHA256SUMS.txt
+├── linux/               # 预留
+└── macos/               # 预留
 ```
 
-因此默认 Debug 构建使用 `build/debug`，Release 构建使用 `build/release`。直接调用 CMake 时也应使用相同布局，不能让不同配置共用同一个 CMake 缓存。
+| 位置 | 默认构建根 | 自定义 `-B out/build` |
+| --- | --- | --- |
+| CMake 工程 | `build/<平台>/` | `out/build/<平台>/` |
+| 开发程序 | `bin/<配置小写>/<平台>/` | `out/build/bin/<配置小写>/<平台>/` |
+| Release 符号 | `build/<平台>/symbols/release/<目标>/` | `out/build/<平台>/symbols/release/<目标>/` |
+| Windows 发布包 | `distribute/windows/` | `distribute/windows/` |
+
+例如，`./build.ps1 -B out/build -configuration Release` 使用 `out/build/windows/`，主程序位于 `out/build/bin/release/windows/UltraDesktop.exe`。切回 Debug 时继续传入相同的 `-B out/build`。直接调用 CMake 时，`-B` 应指定包含小写平台名的完整工程目录，例如 `-B out/build/windows`。更换生成器、架构、编译器或工具链时，请另选构建根目录。
+
+当脚本检测到旧的 `debug/cmake/CMakeCache.txt`、`release/cmake/CMakeCache.txt` 或旧运行目录时，会停止并提示迁移。若要暂时保留原目录，可先用新的 `-B` 路径构建。要切换到默认布局，请按以下步骤迁移。
+
+1. 退出开发程序和正在使用旧工程的 IDE，备份旧平台目录及其两份缓存。例如，将原有的 `build/windows/` 整体移到单独的备份位置，给新工程留出空目录。分别核对旧的 `debug/bin/` 和 `release/bin/` 中的 `Data/`、身份数据、历史记录、`config.json` 和日志。更早的版本还可能使用 `build/bin/Debug/`、`build/bin/Release/` 或仓库根目录的 `Debug/`、`Release/`。
+2. 将个人数据按配置迁到新运行目录，Windows 默认使用 `bin/debug/windows/` 和 `bin/release/windows/`。遇到同名文件先核对并备份，避免覆盖已有数据或混用身份。保留 `distribute/` 和历史发布包。
+3. 首次运行平台脚本时省略 `-skip-configure` 或 `--skip-configure`，在新位置生成一份共享工程。旧缓存记录了绝对路径，请勿直接复制为新缓存。分别构建并核对两个配置的程序、数据和日志后再处理旧备份。
+4. Windows 开发版可通过「应用程序设置 → 导入旧配置」[导入旧版配置](WINDOWS_LOCK_SCREEN.md#数据目录与导入)。已部署的开发服务绑定程序路径，迁移后如仍需该服务，请[重新部署](#开发服务)。
 
 ### 增量构建与完整重建
 
@@ -85,7 +135,7 @@ build/
 
 若选择跳过配置且检测到失效依赖，脚本会在清理前停止。去掉 `-skip-configure` 或 `--skip-configure` 再运行一次即可。直接调用 `cmake --build` 不会运行脚本的检查。
 
-需要从头编译时，以下命令会清空对应的 **Release 构建目录** 并重新配置和构建。示例中的自定义根目录只影响 `out/build/release`。
+需要从头编译时，以下命令会重新配置共享工程，再调用生成器清理并重建当前平台的 **Release 产物**。重建不会删除共享缓存、另一配置的程序、用户数据或已生成的发布包。
 
 ```powershell
 ./build.ps1 -configuration Release -rebuild
@@ -97,14 +147,14 @@ build/
 ./build.sh -B out/build --configuration Release --rebuild --target CrossRemoteDesktop
 ```
 
-- 重建可与指定目标和运行测试合用。即使只指定一个目标，仍会先清空当前配置的整个构建目录，随后只构建所选目标和依赖。请勿在构建目录存放个人文件。需要的自定义 CMake 参数应随重建命令重新传入。
-- 重建与跳过配置、仅配置互斥。脚本核对缓存记录的源码和构建路径，拒绝清理来源不明的非空目录、移动过的缓存、包含链接的待清理目录以及项目根目录下的 `Debug/`、`Release/`。其他配置不会被清空。程序输出目录只按正常构建流程更新二进制和运行时依赖，保留用户配置及数据。
+- 重建可以和指定目标、运行测试合用。指定目标时，生成器先清理所选配置，随后只构建指定目标和依赖。运行测试前确认所需测试目标已经构建。
+- 重建与跳过配置、仅配置互斥。脚本会拒绝重建没有可核验缓存的非空工程目录，也会拒绝指向源码、程序输出、发布包或经过符号链接的危险路径。遇到不兼容的工具链或来源不明的缓存时，请使用新的 `-B` 目录。手动删除自定义构建根目录会连同其下的 `bin/` 和用户数据一起删除。
 
 Linux 和 macOS 可运行 `bash test/scripts/test_build_cleanup.sh`。该测试在临时目录创建独立 CMake 工程，无需 Qt，覆盖依赖失效、重建、跳过配置以及符号链接和用户文件保护。
 
 ### Windows
 
-Windows 需要 CMake 3.21+。PowerShell 构建脚本使用 Visual Studio Installer 自带的 `vswhere` 检测已安装的 C++ 工具，选择当前 CMake 支持的最新 Visual Studio，最低支持 VS 2019 16.11，推荐 VS 2022 或更新版本；默认显式指定 x64。检测同时支持独立 Build Tools 和预览版，不依赖 CMake 的默认生成器或 `CMAKE_GENERATOR` 环境变量。脚本兼容 Windows PowerShell 5.1 和 PowerShell 7：
+Windows 需要 CMake 3.21+。脚本兼容 Windows PowerShell 5.1 和 PowerShell 7。首次配置时，脚本使用 Visual Studio Installer 自带的 `vswhere` 检测已安装的 C++ 工具，选择当前 CMake 支持的最新 Visual Studio。工具链检测最低支持 VS 2019 16.11，推荐 VS 2022 或更新版本。默认目标为 x64。检测支持独立 Build Tools 和预览版，不依赖 CMake 的默认生成器或 `CMAKE_GENERATOR` 环境变量。
 
 使用 **VS 2026 时需要 CMake 4.2+**，因为 `Visual Studio 18 2026` 生成器从该版本才开始提供（见 [CMake 官方说明](https://cmake.org/cmake/help/latest/generator/Visual%20Studio%2018%202026.html)）。如果已经安装 VS 2026，但 PATH 中仍是 CMake 3.x，需升级 CMake，并使用 `Get-Command cmake -All` 确认脚本实际调用的路径和 `cmake --version` 的版本。脚本会区分“缺少 C++20 工具链”和“已安装工具链，但 CMake 不支持其生成器”。
 
@@ -118,16 +168,25 @@ Qt SDK 会自动从各盘符根目录、`Program Files`、`Program Files (x86)` 
 ./build.ps1 -help
 ```
 
-在其他 Shell 中可改用 `powershell.exe -File ./build.ps1` 或 `pwsh -File ./build.ps1`。可用 `-generator 'Visual Studio 17 2022'` 指定已安装的版本，或用 `-cmake-argument '-A','ARM64'` 显式选择架构（仍需对应平台依赖缓存）。兼容的缓存会复用原 Visual Studio 实例；如果缓存绑定了 VS 2013、x86 或其他不兼容配置，脚本会先确认可用的新工具链，再自动删除当前配置目录中的 `CMakeCache.txt` 和 `CMakeFiles` 并重新配置，保留其他文件及其他配置目录。未找到可用工具链时不会清理缓存。使用 `-skip-configure` 时不执行清理，遇到不兼容缓存需去掉该选项后重试。也可直接调用 CMake：
+在其他 Shell 中可改用 `powershell.exe -File ./build.ps1` 或 `pwsh -File ./build.ps1`。可用 `-generator 'Visual Studio 17 2022'` 指定已安装的版本，或用 `-cmake-argument '-A','ARM64'` 显式选择架构（仍需对应平台依赖缓存）。
+
+后续构建复用缓存中的 Visual Studio 实例。若该实例已移除，或生成器、架构、工具链与缓存不匹配，脚本会停止并保留共享工程。需要切换工具链时请另选 `-B` 目录。直接调用 CMake 时可用以下命令生成一份 VS 2022 工程并构建两种配置。
 
 ```powershell
-cmake -S . -B build/debug -DCMAKE_BUILD_TYPE=Debug -G "Visual Studio 17 2022" -A x64
-cmake --build build/debug --config Debug
+cmake -S . -B build/windows -G "Visual Studio 17 2022" -A x64
+cmake --build build/windows --config Debug
+cmake --build build/windows --config Release
 ```
 
-必须使用 VS 生成器（非 Ninja），需要 `/FS` 避免 PDB 锁冲突。
+[无人值守模块](../src/unattended/windows/CMakeLists.txt) 独立构建服务、会话 Agent 和登录预览 DLL。Release 下的开发版、安装版和便携版共用 [Windows 应用清单](../resources/windows/UltraDesktop.manifest)。默认工程按 `Debug`、`Release` 隔离以下生成文件，使用自定义构建根时将 `build/` 换成对应路径。
 
-可用隔离的模拟安装验证脚本的工具链选择、缓存迁移和其他配置保留行为：
+| 文件 | 位置 |
+| --- | --- |
+| 服务组件摘要 | `build/windows/unattended/<配置>/UpdateManifest.h` |
+| 安装器输入 | `build/windows/packaging/<配置>/ActionInputs.h` 和同目录的 `Actions.rc` |
+| 编译后的翻译 | `build/windows/translations/<配置>/` |
+
+可用以下脚本模拟 Visual Studio 安装环境，验证工具链选择和共享缓存保护。
 
 ```powershell
 pwsh -NoProfile -File test/scripts/test_buildscript.ps1
@@ -153,18 +212,20 @@ cmake -P test/scripts/test_nvjpeg_runtime.cmake
 ./build.ps1 -package Portable
 ```
 
-打包使用 Release 配置，要求 x64 Visual Studio 工具链、对应的可再发行运行库、Windows SDK 和含 `lrelease`、`qtbase_zh_CN.qm` 的 Qt SDK。MSI 使用系统的 Windows Installer 接口和 `makecab.exe` 生成。打包本身不安装程序，也不部署服务。每次打包都在构建根目录下的 `packages` 中写入所选包及其 `SHA256SUMS.txt`。例如，`-B out/build -package All` 输出到 `out/build/packages`。
+打包使用 Release 配置，要求 x64 Visual Studio 工具链、对应的可再发行运行库、Windows SDK 和含 `lrelease`、`qtbase_zh_CN.qm` 的 Qt SDK。MSI 使用系统的 Windows Installer 接口和 `makecab.exe` 生成。打包本身不安装程序，也不部署服务。每次打包都在项目根目录下的 `distribute/windows/` 中写入所选包及其 `SHA256SUMS.txt`。使用 `-B out/build -package All` 时，打包中间文件位于 `out/build/windows/distribution/`，发布包仍写入 `distribute/windows/`。如需保留旧包，请在重新打包前单独归档。目前只有 Windows 提供打包命令。
 
 | 默认输出 | 用途 |
 | --- | --- |
-| `build/packages/UltraDesktop-1.0.0-Windows-x64.msi` | 安装、升级和修复。包括主程序、系统服务、Agent、只读登录预览组件和 `uninstall.exe` |
-| `build/packages/UltraDesktop-1.0.0-Windows-x64-Portable.zip` | 解压到可写目录使用。仅包含便携版主程序和运行依赖，无安装、服务或卸载工具 |
+| `distribute/windows/UltraDesktop-1.0.0-Windows-x64.msi` | 安装、升级和修复。包括主程序、系统服务、Agent、只读登录预览组件和 `uninstall.exe` |
+| `distribute/windows/UltraDesktop-1.0.0-Windows-x64-Portable.zip` | 解压到可写目录使用。仅包含便携版主程序和运行依赖，无安装、服务或卸载工具 |
 
-[WindowsPackages.cmake](../cmake/WindowsPackages.cmake) 分别构建安装版和便携版主程序。[打包脚本](../windows/installer/Package.ps1) 按清单复制运行库、插件和翻译，不收集用户的 `Data`、旧配置、日志或调试文件。请勿直接压缩开发目录作为发布包。可使用 `Get-FileHash -Algorithm SHA256 .\build\packages\*.msi` 或同样的 ZIP 文件命令比对校验清单。安装目录、旧服务迁移及卸载时的数据选择详见 [Windows 使用说明](WINDOWS_LOCK_SCREEN.md#安装升级和修复)。
+[WindowsPackages.cmake](../cmake/WindowsPackages.cmake) 分别构建安装版和便携版主程序。[打包脚本](../packaging/windows/Package.ps1) 按清单复制运行库、插件和翻译，不收集用户的 `Data`、旧配置、日志或调试文件。请勿直接压缩开发目录作为发布包。可使用 `Get-FileHash -Algorithm SHA256 .\distribute\windows\*.msi` 或同样的 ZIP 文件命令比对校验清单。安装目录、旧服务迁移及卸载时的数据选择详见 [Windows 使用说明](WINDOWS_LOCK_SCREEN.md#安装升级和修复)。
+
+[WriteMsi.ps1](../packaging/windows/WriteMsi.ps1) 和 [卸载器](../packaging/windows/uninstaller/Uninstall.cpp) 共用 [Products.h](../packaging/windows/Products.h) 中的产品标识。安装器的[资源生成脚本](../packaging/windows/installer/BuildActions.cmake) 将维护、服务生命周期和无人值守管理脚本嵌入 MSI 自定义操作 DLL。修改这些脚本后需重新打包并执行[离线检查](#release-调试符号)。
 
 #### 开发服务
 
-默认开发版只在当前已解锁的用户桌面临时接受连接。若需要测试无人值守、物理控制台或原生登录预览，可在专用测试机上显式部署。部署和移除都会请求管理员授权，涉及真实的 Windows 服务、登录预览组件及注册信息。
+默认开发版只在当前已解锁的用户桌面临时接受连接。若需要测试无人值守、物理控制台或原生登录预览，可在专用测试机上显式部署。构建脚本通过 [DeployDevelopment.ps1](../packaging/windows/DeployDevelopment.ps1) 调用 [Manage-Unattended.ps1](../src/unattended/windows/Manage-Unattended.ps1)。部署和移除都会请求管理员授权，涉及真实的 Windows 服务、登录预览组件及注册信息。
 
 ```powershell
 # 二选一，构建并部署指定配置的开发服务
@@ -180,6 +241,8 @@ cmake -P test/scripts/test_nvjpeg_runtime.cmake
 - `-package`、`-deploy`、`-undeploy` 三者互斥，均不可与 `-target`、`-configure-only` 或 `-run-tests` 合用。打包不接受非 Release 配置。部署和移除只接受 Debug、Release，移除还不能组合 `-rebuild` 或 `-skip-configure`。
 
 ### macOS
+
+需要完整的 Xcode 和对应架构的依赖。用 `xcode-select -p` 和 `xcodebuild -version` 确认当前开发目录指向 Xcode。仅安装 Command Line Tools 无法生成 Xcode 工程。
 
 macOS 的 Objective-C++ 平台实现和 CMake 接入已完成：Apple 构建会启用 `OBJCXX`、收集 `.mm` 源文件，并在目标创建后链接 ScreenCaptureKit、ImageIO/CoreGraphics 等框架。应用以 `.app` bundle 生成，`Info.plist` 含屏幕录制用途说明；首次捕获会触发系统授权。ScreenCaptureKit 初始化失败时回退 Qt QScreen；ImageIO/CoreGraphics 解码失败时由工作线程回退 TurboJPEG。
 
@@ -205,16 +268,18 @@ uvx --from aqtinstall==3.3.0 aqt install-qt \
 脚本和 CMake 当前按宿主机架构选择依赖缓存，仅计划支持原生单架构构建，不支持 Apple Silicon 上的 x86_64 交叉构建或 Universal 构建。补齐缓存后，需要直接排障时也可调用 CMake：
 
 ```bash
-cmake -S . -B build/debug -DCMAKE_BUILD_TYPE=Debug
-cmake --build build/debug --config Debug
+cmake -S . -B build/macos -G Xcode \
+  -DCMAKE_PREFIX_PATH="$HOME/Qt/6.9.3/macos"
+cmake --build build/macos --config Debug
+cmake --build build/macos --config Release
 ```
 
 ### Linux
 
-以 Ubuntu 为例，先安装编译器和平台开发头：
+以 Ubuntu 为例，先安装编译器、Ninja、符号工具和平台开发头。
 
 ```bash
-sudo apt install build-essential cmake pkg-config libgl1-mesa-dev libx11-dev libxtst-dev
+sudo apt install build-essential cmake ninja-build binutils pkg-config libgl1-mesa-dev libx11-dev libxtst-dev
 cmake --version
 ```
 
@@ -231,7 +296,7 @@ uvx --from aqtinstall==3.3.0 aqt install-qt \
   --modules qtimageformats
 ```
 
-推荐使用仓库根目录的 `build.sh`；当前已验证平台为 Linux。脚本也兼容 Darwin，但 macOS 缓存缺口见上节。在其他目录可通过脚本实际路径调用：
+推荐使用仓库根目录的 `build.sh`。在其他目录可通过脚本实际路径调用。
 
 ```bash
 ./build.sh
@@ -244,9 +309,10 @@ uvx --from aqtinstall==3.3.0 aqt install-qt \
 使用 `./build.sh --help` 可查看目标、测试筛选、生成器及额外 CMake 参数等完整选项。也可直接调用 CMake：
 
 ```bash
-cmake -S . -B build/debug -DCMAKE_BUILD_TYPE=Debug \
+cmake -S . -B build/linux -G "Ninja Multi-Config" \
   -DCMAKE_PREFIX_PATH="$HOME/Qt/6.9.3/gcc_64"
-cmake --build build/debug --config Debug --parallel
+cmake --build build/linux --config Debug --parallel
+cmake --build build/linux --config Release --parallel
 ```
 
 若无系统包安装权限，可把 OpenGL/X11 开发包解压到用户目录，并通过可重复的 `--prefix-path` 传入额外前缀：
@@ -257,12 +323,43 @@ cmake --build build/debug --config Debug --parallel
   --prefix-path "$HOME/.local/share/crossrd-linux-sdk/usr"
 ```
 
+### Release 调试符号
+
+Release 保留优化并生成独立调试符号，日志设置入口仍只在 Debug 显示。符号目录为 `build/<平台>/symbols/release/<CMake 目标名>/`。请在下次构建前把对应二进制、符号、完整内部版本和 Git 哈希一起归档。重新链接后即使版本号相同，也要重新核验符号。
+
+| 平台 | 开发版主程序符号（相对于 `symbols/release/`） | 验证依据 |
+| --- | --- | --- |
+| Windows | `CrossRemoteDesktop/UltraDesktop.pdb` | PE 的 CodeView 记录与 PDB 的 GUID、Age |
+| Linux | `CrossRemoteDesktop/UltraDesktop.debug` | ELF build ID、`.gnu_debuglink` 和调试信息所在文件 |
+| macOS | `CrossRemoteDesktop/UltraDesktop.app.dSYM` | 可执行文件与 dSYM 的架构和 UUID，DWARF 完整性 |
+
+Windows 的开发版、安装版和便携版主程序都叫 `UltraDesktop.exe`。各自的 `UltraDesktop.pdb` 分别位于 `CrossRemoteDesktop/`、`ud_Installed/` 和 `ud_Portable/`，请保留目标目录。以下命令先生成开发版和两种发布包，再离线核验这三个主程序以及服务、Agent、登录预览 DLL、卸载程序和 MSI 自定义操作 DLL，共 8 对二进制与 PDB。包测试会把载荷解到临时目录，按清单检查 MSI、ZIP 内容，核对服务组件摘要并排除调试文件。测试不安装软件或部署服务。
+
+```powershell
+./build.ps1 -configuration Release
+./build.ps1 -package All
+pwsh -NoProfile -File ./test/scripts/test_release_symbols.ps1 -BuildPath ./build/windows
+pwsh -NoProfile -File ./test/packaging/windows/TestPackages.ps1 -BuildPath ./build/windows
+```
+
+Linux 构建使用 `objcopy` 或 `llvm-objcopy` 分离调试信息，检查脚本需要 `readelf`。macOS 由 Xcode 生成 dSYM，检查时调用 `xcrun dwarfdump`。在对应平台补齐工具和第三方缓存后，先执行 `./build.sh --configuration Release`，再运行相应检查。
+
+```bash
+# Linux
+bash test/scripts/test_release_symbols.sh build/linux
+
+# macOS
+bash test/scripts/test_release_symbols.sh build/macos
+```
+
+这些验证脚本接受完整的工程目录。若平台脚本使用 `-B out/build`，请传入 `out/build/windows`、`out/build/linux` 或 `out/build/macos`。
+
 ### 脚本约定
 
 - 两个脚本都可从任意工作目录通过其实际路径调用。相对的构建根目录以项目根目录为基准；`qt-root` 和 `prefix-path` 均以调用目录为基准。
-- 首次可用 `./build.sh --configure-only` 或 `./build.ps1 -configure-only` 只生成对应配置的构建树；后续用 `--skip-configure` / `-skip-configure` 增量构建。跳过配置要求对应配置目录（如 `build/debug`）中已有 `CMakeCache.txt`。
+- 首次可用 `./build.sh --configure-only` 或 `./build.ps1 -configure-only` 只生成共享工程。后续用 `--skip-configure` / `-skip-configure` 跳过显式配置步骤。此时平台目录（如 `build/windows/`）中必须已有兼容的 `CMakeCache.txt`，两个配置都可以使用它。
 - `configure-only` 不能与 `skip-configure` 或 `run-tests` 同时使用。指定测试目标时，脚本只构建所选目标，不会自动构建筛选条件匹配的其他测试。
-- CMake 构建树位于 `build/<配置小写>/`；最终程序仍输出到项目根目录的 `Debug/` 或 `Release/`，不在 `build/` 中。
+- [构建目录与迁移](#构建目录与迁移)列出了共享缓存、各配置的程序输出位置和旧目录迁移方法。
 - 额外 CMake 选项可通过 `build.sh --cmake-argument '-D...'`（也可放在 `--` 后）或 `build.ps1 -cmake-argument '-D...'` 传入。PowerShell 的稳定接口是显式参数，不提供 `--` 透传。
 - `qt-root` 会作为 `CMAKE_PREFIX_PATH` 第一项，之后依次追加 `prefix-path`；Windows 现与 Linux/macOS 使用相同的合并规则。
 - 脚本能够解析平台并编排 CMake 命令，不等同于目标平台的依赖缓存和运行时后端已经完成验证。
@@ -284,33 +381,37 @@ cmake --build build/debug --config Debug --parallel
 ./build.ps1 -run-tests
 ./build.ps1 -run-tests -test-label unit
 ./build.ps1 -target test_threadmanager -run-tests -test-regex ThreadManagerTest
+
+# 单独构建并运行无人值守、Agent 剪贴板和 MSI 产品识别测试
+./build.ps1 -target test_unattended,test_agentclipboard,test_installer_products -run-tests -test-regex '^(UnattendedTest|AgentClipboardTest|InstallerProductsTest)$'
 ```
 
-也可在已有构建目录中直接调用 CTest：
+也可在仓库根目录直接调用 CTest。使用 `--test-dir` 让测试结果写入指定工程的 `Testing/`，`-C` 要与已构建的配置一致。以下示例使用 Linux Debug，其他平台请将 `linux` 换成 `windows` 或 `macos`。
 
 ```bash
-cd build/debug
-ctest -C Debug --output-on-failure               # 全部测试
-ctest -C Debug --output-on-failure --no-tests=error -L unit        # 仅单元测试
-ctest -C Debug --output-on-failure --no-tests=error -L integration # 仅集成测试
-ctest -C Debug --no-tests=error -R ThreadManagerTest               # 按名称运行
+ctest --test-dir build/linux -C Debug --output-on-failure --no-tests=error
+ctest --test-dir build/linux -C Debug --output-on-failure --no-tests=error -L unit
+ctest --test-dir build/linux -C Debug --output-on-failure --no-tests=error -L integration
+ctest --test-dir build/linux -C Debug --output-on-failure --no-tests=error -R ThreadManagerTest
 ```
 
-测试清单随平台、Qt 翻译工具及 SDK 可用性而变化。可用 `ctest --test-dir build/debug -C Debug -N` 列出当前配置实际注册的测试。Windows 下可单独验证临时被控和服务维护流程。以下测试使用环回连接、模拟桌面或模拟系统接口，真实安装和登录行为另见[实机验收建议](WINDOWS_LOCK_SCREEN.md#验收建议)。
+测试清单随平台、Qt 翻译工具及 SDK 可用性而变化。`ctest --test-dir build/windows -C Release -N` 可列出 Windows Release 注册的测试。Windows 下可单独验证临时被控和服务维护流程。以下测试使用环回连接、模拟桌面或模拟系统接口，真实安装和登录行为另见[实机验收建议](WINDOWS_LOCK_SCREEN.md#验收建议)。
 
 ```powershell
-ctest --test-dir build/debug -C Debug --output-on-failure --no-tests=error -R '^(TemporaryServerTest|ServiceLifecycleTest)$'
+ctest --test-dir build/windows -C Debug --output-on-failure --no-tests=error -R '^(TemporaryServerTest|ServiceLifecycleTest)$'
 ```
 
 ## IDE 配置
 
 ### Qt Creator
-1. 打开 `CMakeLists.txt` 作为项目
-2. Kit 选择 Qt 6.9+ 的 Desktop 配置
-3. Debug 构建目录设为 `build/debug`，Release 构建目录设为 `build/release`
+
+1. 打开根目录的 `CMakeLists.txt`，选择 Qt 6.9+ 的 Desktop Kit。
+2. 确认 Kit 的生成器与[平台要求](#构建)一致，并移除单配置的 `CMAKE_BUILD_TYPE` 参数。
+3. 将构建目录设为 `build/<平台>`，例如 `build/windows`。选择 Debug 或 Release 时使用同一目录。
 
 ### Visual Studio
-通过 VS 的「打开 CMake 项目」直接打开 `CMakeLists.txt`
+
+运行 `./build.ps1 -configure-only`，打开 `build/windows/` 中生成的解决方案。在解决方案配置中选择 Debug 或 Release。
 
 ## 常见问题
 
@@ -334,14 +435,14 @@ ctest --test-dir build/debug -C Debug --output-on-failure --no-tests=error -R '^
 
 ```bash
 # Linux
-cmake -S . -B build/debug -DCMAKE_BUILD_TYPE=Debug -DCMAKE_PREFIX_PATH=/path/to/Qt/6.9.3/gcc_64
+cmake -S . -B build/linux -G "Ninja Multi-Config" -DCMAKE_PREFIX_PATH=/path/to/Qt/6.9.3/gcc_64
 
 # macOS（补齐对应架构缓存后）
-cmake -S . -B build/debug -DCMAKE_BUILD_TYPE=Debug -DCMAKE_PREFIX_PATH=/path/to/Qt/6.9.3/macos
+cmake -S . -B build/macos -G Xcode -DCMAKE_PREFIX_PATH=/path/to/Qt/6.9.3/macos
 ```
 
 ### Q: Windows PDB 锁定错误
-确保使用 VS 生成器。如切换过生成器，只删除受影响的配置目录（如 `build/debug`）后重新配置，不要删除包含其他配置的整个 `build/`。
+MSVC 构建已启用 `/FS`。检查是否有调试器占用 PDB、是否同时启动了多个操作同一共享工程的构建。关闭占用的调试会话，等已有构建结束后重试。需要并行维护不同工具链时，请用不同的 `-B` 目录。
 
 ### Q: nvJPEG 链接错误
 nvJPEG 仅在 Windows 构建中启用，使用 `third_party/nvjpeg/` 内缓存的 CUDA 12.x 文件；缓存不完整时 CMake 会停止并列出缺失文件。Linux 固定使用 CPU TurboJPEG，VA-API 当前显式禁用。macOS 的解码状态见 [平台支持](PLATFORM_SUPPORT.md)。
@@ -354,5 +455,8 @@ Windows 程序直接链接 CUDA Runtime 和 nvJPEG，运行目录必须同时包
 
 ### Q: 翻译文件未更新
 ```bash
-cmake --build build/debug --target update_translations
+# Linux 示例，Windows 和 macOS 分别使用 windows 和 macos 平台目录
+cmake --build build/linux --config Debug --target update_translations
 ```
+
+`update_translations` 会刷新受版本控制的 `resources/translations/*.ts`。正常编译使用 `lrelease`，将 `.qm` 生成到 `build/<平台>/translations/Debug/` 或 `build/<平台>/translations/Release/`，再复制到相应的运行目录。

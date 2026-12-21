@@ -37,4 +37,4 @@ AI 按以下规则自动评估内部技术版本的变更，执行前仍遵守�
 
 ## Windows 本地服务
 
-`windows/unattended/LocalProtocol.h` 中的 `Unattended::ProtocolVersion` 只管理本机 IPC。安装和更新读取服务文件版本的前三段来判断技术版本升降，兼容旧三段文件版本。组件摘要、登录组件兼容性、前端授权及服务健康状态继续单独核验。
+`src/unattended/windows/LocalProtocol.h` 中的 `Unattended::ProtocolVersion` 只管理本机 IPC。安装和更新读取服务文件版本的前三段来判断技术版本升降，兼容旧三段文件版本。组件摘要、登录组件兼容性、前端授权及服务健康状态继续单独核验。

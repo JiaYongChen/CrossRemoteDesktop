@@ -85,7 +85,7 @@ function(rd_filter_apple_opengl _target)
     rd_filter_link_property(${_target} INTERFACE_LINK_OPTIONS "${_agl_tokens}")
 
     # 配置特定的属性
-    foreach(_cfg IN ITEMS DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
+    foreach(_cfg IN ITEMS DEBUG RELEASE)
         rd_filter_link_property(${_target} IMPORTED_LINK_INTERFACE_LIBRARIES_${_cfg} "${_agl_tokens}")
         rd_filter_link_property(${_target} IMPORTED_LINK_OPTIONS_${_cfg} "${_agl_tokens}")
     endforeach()

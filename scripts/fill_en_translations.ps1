@@ -28,7 +28,7 @@ $ErrorActionPreference = 'Stop'
 $tsPath = Join-Path $PSScriptRoot '..\resources\translations\en_US.ts'
 
 if (-not (Test-Path $tsPath)) {
-    Write-Error "找不到 $tsPath —— 请先运行 cmake --build build/debug --target update_translations 生成 .ts"
+    Write-Error "找不到 $tsPath，请在项目根目录运行 ./build.ps1 -target update_translations 或 ./build.sh --target update_translations 生成 .ts"
 }
 
 # ============================================================

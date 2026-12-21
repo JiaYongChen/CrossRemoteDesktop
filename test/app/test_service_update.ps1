@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'This test requires Windows file sharing semantics.' }
 
 # Load only these top-level declarations, never the script's parameter block or entry point.
-$managementScript = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\windows\unattended\Manage-Unattended.ps1')).ProviderPath
+$managementScript = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\src\unattended\windows\Manage-Unattended.ps1')).ProviderPath
 $tokens = $null
 $parseErrors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($managementScript, [ref]$tokens, [ref]$parseErrors)

@@ -1,0 +1,15 @@
+file(SHA256 "${frontend}" frontend_hash)
+file(SHA256 "${provider}" provider_hash)
+get_filename_component(actions_dir "${output}" DIRECTORY)
+file(MAKE_DIRECTORY "${actions_dir}")
+set(inputs
+    "#pragma once\ninline constexpr char FrontendHash[] = \"${frontend_hash}\";\ninline constexpr char ProviderHash[] = \"${provider_hash}\";\n")
+file(CONFIGURE OUTPUT "${output}" CONTENT "@inputs@" @ONLY)
+# A script-only change must also rebuild the resource on Visual Studio.
+set(maintenance_script "${CMAKE_CURRENT_LIST_DIR}/Maintenance.ps1")
+set(lifecycle_script "${CMAKE_CURRENT_LIST_DIR}/ServiceLifecycle.ps1")
+file(SHA256 "${maintenance_script}" maintenance)
+file(SHA256 "${lifecycle_script}" lifecycle)
+file(SHA256 "${management_script}" manage)
+set(resources "// ${maintenance} ${lifecycle} ${manage}\n101 RCDATA \"${maintenance_script}\"\n102 RCDATA \"${lifecycle_script}\"\n103 RCDATA \"${management_script}\"\n")
+file(CONFIGURE OUTPUT "${rc}" CONTENT "@resources@" @ONLY)

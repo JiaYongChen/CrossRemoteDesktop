@@ -81,8 +81,6 @@ function(rd_setup_nvjpeg)
             INTERFACE_INCLUDE_DIRECTORIES    "${_INC}"
             IMPORTED_LOCATION_DEBUG          "${_LIB}/cudart.lib"
             IMPORTED_LOCATION_RELEASE        "${_LIB}/cudart.lib"
-            IMPORTED_LOCATION_RELWITHDEBINFO "${_LIB}/cudart.lib"
-            IMPORTED_LOCATION_MINSIZEREL     "${_LIB}/cudart.lib"
         )
     endif()
 
@@ -92,8 +90,6 @@ function(rd_setup_nvjpeg)
             INTERFACE_INCLUDE_DIRECTORIES    "${_INC}"
             IMPORTED_LOCATION_DEBUG          "${_LIB}/nvjpeg.lib"
             IMPORTED_LOCATION_RELEASE        "${_LIB}/nvjpeg.lib"
-            IMPORTED_LOCATION_RELWITHDEBINFO "${_LIB}/nvjpeg.lib"
-            IMPORTED_LOCATION_MINSIZEREL     "${_LIB}/nvjpeg.lib"
         )
     endif()
 endfunction()

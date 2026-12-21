@@ -13,16 +13,34 @@ if (!$VSInstance) { throw 'Run packaging from a Visual Studio x64 environment.' 
 $crt = Get-ChildItem -Path (Join-Path $VSInstance 'VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT') -Directory |
     Sort-Object { [version]$_.Parent.Parent.Name } -Descending | Select-Object -First 1
 if (!$crt) { throw 'No x64 MSVC runtime found.' }
-$release = [IO.Path]::GetFullPath("$PSScriptRoot\..\..\Release")
+$BuildPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BuildPath)
+$platform = [IO.DirectoryInfo]::new($BuildPath)
+if ($platform.Name -ne 'windows') { throw 'Expected the shared Windows build directory.' }
+$root = [IO.Path]::GetFullPath("$PSScriptRoot\..\..")
+$base = $platform.Parent.FullName
+if ($base -eq "$root\build") { $base = $root }
+$release = Join-Path $base 'bin\release\windows'
 $distribution = [IO.Path]::GetFullPath("$BuildPath\distribution")
-$output = [IO.Path]::GetFullPath("$BuildPath\..\packages")
-foreach ($dir in $distribution,$output) {
+$publishRoot = Join-Path $root 'distribute'
+$output = Join-Path $publishRoot 'windows'
+
+function Assert-PackageDirectory([string]$Path) {
+    for ($part = [IO.DirectoryInfo]::new($Path); $part; $part = $part.Parent) {
+        if ([IO.File]::GetAttributes($part.FullName) -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Linked package directory: $($part.FullName)"
+        }
+    }
+}
+
+foreach ($dir in $PSScriptRoot,$release,$distribution) { Assert-PackageDirectory $dir }
+foreach ($dir in $publishRoot,$output) {
     [void][IO.Directory]::CreateDirectory($dir)
-    if ([IO.File]::GetAttributes($dir) -band [IO.FileAttributes]::ReparsePoint) { throw "Linked directory: $dir" }
+    Assert-PackageDirectory $dir
 }
 
 function Copy-Payload([string]$Source, [string]$Name) {
     $path = Join-Path $Source $Name
+    Assert-PackageDirectory ([IO.Path]::GetDirectoryName($path))
     if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) { throw "Linked file: $path" }
     $destination = Join-Path $stage $Name
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
@@ -56,6 +74,9 @@ function New-Payload([string]$Edition) {
     if ($Edition -eq 'Installed') {
         $tools = Join-Path $distribution 'tools\Release'
         Copy-Payload $tools 'uninstall.exe'
+        if ([IO.File]::GetAttributes("$tools\ud_actions.dll") -band [IO.FileAttributes]::ReparsePoint) {
+            throw 'Linked installer actions.'
+        }
         foreach ($file in 'UltraDesktopAgent.exe','UltraDesktopService.exe','UltraDesktopCredentialProvider.dll') {
             Copy-Payload $release $file
         }
@@ -85,12 +106,26 @@ try {
     }
     [IO.File]::WriteAllLines("$workspace\SHA256SUMS.txt", [string[]]$checksums, [Text.Encoding]::ASCII)
     $packages.Add('SHA256SUMS.txt')
+    Assert-PackageDirectory $output
     foreach ($name in $packages) {
         $target = Join-Path $output $name
-        if (Test-Path -LiteralPath $target) {
-            if ([IO.File]::GetAttributes($target) -band [IO.FileAttributes]::ReparsePoint) { throw "Linked package: $target" }
-            [IO.File]::Replace("$workspace\$name",$target,"$workspace\$name.previous")
-        } else { [IO.File]::Move("$workspace\$name",$target) }
+        if ((Test-Path -LiteralPath $target) -and
+            ([IO.File]::GetAttributes($target) -band ([IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Directory))) {
+            throw "Unsafe package destination: $target"
+        }
+    }
+    # A custom build root can be on a different volume. Copy to a unique
+    # sibling first, then publish by same-volume rename, checksums last.
+    foreach ($name in $packages) {
+        $target = Join-Path $output $name
+        $pending = Join-Path $output ('.package-' + [guid]::NewGuid().ToString('N') + '.tmp')
+        [IO.File]::Copy("$workspace\$name",$pending)
+        try {
+            if ([IO.File]::Exists($target)) {
+                [IO.File]::Replace($pending,$target,"$pending.previous")
+                [IO.File]::Delete("$pending.previous")
+            } else { [IO.File]::Move($pending,$target) }
+        } finally { [IO.File]::Delete($pending) }
         Write-Host $target
     }
 } finally {

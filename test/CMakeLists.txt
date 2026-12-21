@@ -50,7 +50,7 @@ include_directories(
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${TURBOJPEG_INCLUDE_DIR}
 )
-set(_TEST_OUTPUT_DIR "$<1:${CMAKE_CURRENT_BINARY_DIR}>")
+set(_TEST_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${_TEST_OUTPUT_DIR}")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${_TEST_OUTPUT_DIR}")
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${_TEST_OUTPUT_DIR}")
@@ -145,27 +145,27 @@ endif()
 include(../cmake/TestHelpers.cmake)
 
 add_custom_target(run_all_tests
-    COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure --no-tests=error
+    COMMAND ${CMAKE_CTEST_COMMAND} --test-dir "${CMAKE_BINARY_DIR}" -C "$<CONFIG>" --output-on-failure --no-tests=error
     COMMENT "Running all tests"
 )
 add_custom_target(run_quick_tests
-    COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure --no-tests=error -L unit -E ScreenCapture
+    COMMAND ${CMAKE_CTEST_COMMAND} --test-dir "${CMAKE_BINARY_DIR}" -C "$<CONFIG>" --output-on-failure --no-tests=error -L unit -E ScreenCapture
     COMMENT "Running quick tests (excluding stress and performance tests)"
 )
 add_custom_target(run_core_tests
-    COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure --no-tests=error -L "unit"
+    COMMAND ${CMAKE_CTEST_COMMAND} --test-dir "${CMAKE_BINARY_DIR}" -C "$<CONFIG>" --output-on-failure --no-tests=error -L "unit"
     COMMENT "Running core component tests"
 )
 add_custom_target(run_threading_tests
-    COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure --no-tests=error -L "threading"
+    COMMAND ${CMAKE_CTEST_COMMAND} --test-dir "${CMAKE_BINARY_DIR}" -C "$<CONFIG>" --output-on-failure --no-tests=error -L "threading"
     COMMENT "Running threading-related tests"
 )
 add_custom_target(run_performance_tests
-    COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure --no-tests=error -L "performance"
+    COMMAND ${CMAKE_CTEST_COMMAND} --test-dir "${CMAKE_BINARY_DIR}" -C "$<CONFIG>" --output-on-failure --no-tests=error -L "performance"
     COMMENT "Running performance-related tests"
 )
 add_custom_target(run_integration_tests
-    COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure --no-tests=error -L "integration"
+    COMMAND ${CMAKE_CTEST_COMMAND} --test-dir "${CMAKE_BINARY_DIR}" -C "$<CONFIG>" --output-on-failure --no-tests=error -L "integration"
     COMMENT "Running integration tests"
 )
 
@@ -362,11 +362,10 @@ if(WIN32)
     qt_add_executable(access_code_cli_fixture
         app/access_code_cli_fixture.cpp ../src/app/TerminalCommand.cpp
         ../src/app/TerminalServiceStatus.cpp ../src/common/network/AppVersion.cpp)
-    target_include_directories(access_code_cli_fixture PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../windows/unattended")
     target_compile_definitions(access_code_cli_fixture PRIVATE APP_VERSION_STR="${CrossRemoteDesktop_VERSION}")
     target_link_libraries(access_code_cli_fixture PRIVATE Qt6::Core common_test_core)
     target_sources(access_code_cli_fixture PRIVATE
-        "$<$<NOT:$<CONFIG:Debug>>:${CMAKE_CURRENT_SOURCE_DIR}/../windows/UltraDesktop.manifest>")
+        "$<$<NOT:$<CONFIG:Debug>>:${CMAKE_CURRENT_SOURCE_DIR}/../resources/windows/UltraDesktop.manifest>")
     add_rd_test(TARGET test_access_code_cli NAME AccessCodeCliTest
         SOURCES app/test_access_code_cli.cpp
         LIBRARIES Qt6::Core Qt6::Test common_test_core advapi32
@@ -390,16 +389,14 @@ if(WIN32)
         EXTRA_SOURCES ../src/app/ServiceUpdateDiagnostics.cpp
         LIBRARIES Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Test advapi32 wtsapi32
         TIMEOUT 60 LABELS integration app update gui)
-    target_include_directories(test_service_update_diagnostics PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/../windows/unattended")
     add_rd_test(TARGET test_agentclipboard NAME AgentClipboardTest
-        SOURCES ../windows/unattended/test_agentclipboard.cpp
+        SOURCES unattended/windows/test_agentclipboard.cpp
         EXTRA_SOURCES ../src/common/clipboard/ClipboardManager.cpp
                       ../src/core/transfer/FileTransferManager.cpp
         LIBRARIES Qt6::Core Qt6::Gui Qt6::Test ud_wire
         TIMEOUT 30 LABELS unit server)
     add_rd_test(TARGET test_unattended NAME UnattendedTest
-        SOURCES ../windows/unattended/test_unattended.cpp ../windows/unattended/Vault.cpp
+        SOURCES unattended/windows/test_unattended.cpp ../src/unattended/windows/Vault.cpp
             ../src/app/WindowsServiceInfo.cpp
         EXTRA_SOURCES
             ../src/client/network/ConnectionManager.cpp
@@ -569,7 +566,9 @@ add_rd_test(TARGET test_close_event  NAME CloseEventTest
     SOURCES app/test_close_event.cpp
     LIBRARIES Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Test Qt6::Concurrent
     TIMEOUT 60  LABELS integration ui closeevent app
-    EXTRA_ENV "AUTO_RUN=1" "RD_MAIN_APP_PATH=${CMAKE_SOURCE_DIR}/Debug/CrossRemoteDesktop.app/Contents/MacOS/CrossRemoteDesktop")
+    EXTRA_ENV "AUTO_RUN=1")
+target_compile_definitions(test_close_event PRIVATE
+    RD_DEFAULT_APP_PATH="$<TARGET_FILE:CrossRemoteDesktop>")
 
 # performance
 add_rd_test(TARGET test_frame_transmission_latency  NAME FrameTransmissionLatencyTest
@@ -738,7 +737,6 @@ if(WIN32)
     target_compile_definitions(test_tofu_handshake PRIVATE UD_TEST_IDENTITY UD_TEST_SERVICE_PIPE)
     foreach(_network_test IN ITEMS test_clientremotewindow test_unattended test_tofu_handshake test_temporary_server
             test_protocolsession test_smoke_network test_tcpclient_hostname test_connectionmanager_trust)
-        target_include_directories(${_network_test} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../windows/unattended")
         target_link_libraries(${_network_test} PRIVATE iphlpapi advapi32 wtsapi32 user32 Qt6::Concurrent)
     endforeach()
 endif()

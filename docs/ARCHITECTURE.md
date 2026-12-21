@@ -27,6 +27,8 @@ src/
 │   ├── platform/     平台特定（AutoStartManager）
 │   ├── theme/        图标加载 + 标题栏主题
 │   └── threading/    线程管理 + 线程安全队列 + Worker 基类
+├── core/
+│   └── transfer/     文件传输
 ├── server/        服务端
 │   ├── capture/      屏幕捕获（DXGI/PipeWire/ScreenCaptureKit 工厂）
 │   ├── clienthandler/ 客户端连接处理 + 认证
@@ -36,14 +38,18 @@ src/
 │   ├── service/      服务编排门面
 │   ├── session/      每客户端独立会话
 │   └── simulator/    键盘/鼠标输入模拟（三平台）
-└── ui/            Qt Designer .ui 文件
+├── ui/            Qt Designer .ui 文件
+└── unattended/
+    └── windows/   无人值守服务、会话 Agent、登录预览组件与服务管理脚本
 ```
+
+Windows 无人值守组件由[独立的 CMake 目标](../src/unattended/windows/CMakeLists.txt)编译。主程序仅按需引用共享头，应用源码收集和翻译扫描跳过 `src/unattended/`。应用清单位于 [resources/windows/UltraDesktop.manifest](../resources/windows/UltraDesktop.manifest)。[packaging/windows/](../packaging/windows/) 管理构建安装版和便携版所需的脚本、安装操作与卸载入口。对应的[无人值守测试](../test/unattended/windows/)和[打包测试](../test/packaging/windows/)在 `test/` 下单独维护。
 
 Linux PipeWire/VA-API 当前保留为显式禁用的 fail-closed 占位实现；macOS ScreenCaptureKit 与 ImageIO/CoreGraphics 已接入 CMake，但受第三方缓存缺口影响尚未完成目标平台验证。组件的可用性与已知限制以 [平台支持](PLATFORM_SUPPORT.md) 为准。
 
 ## 依赖注入链
 
-以下列出主程序的客户端与进程内服务端。使用 Windows 无人值守服务时，`MainWindow` 创建 `UnattendedController` 与服务通信，不创建进程内服务端。`windows/unattended/Service.cpp` 独立运行，`Peer.h` 处理远程握手、认证与消息授权，会话 Agent 负责桌面采集及交互。
+以下列出主程序的客户端与进程内服务端。使用 Windows 无人值守服务时，`MainWindow` 创建 `UnattendedController` 与服务通信，不创建进程内服务端。[Service.cpp](../src/unattended/windows/Service.cpp) 实现独立服务，[Peer.h](../src/unattended/windows/Peer.h) 处理远程握手、认证与消息授权，[会话 Agent](../src/unattended/windows/Agent.cpp) 负责桌面采集及交互。
 
 ```
 MainWindow
@@ -77,7 +83,7 @@ MainWindow
 
 运行方式本身不授予服务权限。系统服务还会独立核验调用进程、受信任的前端路径与摘要、Windows 用户和会话。服务身份位于受保护的服务目录下的 `Data\service`。开发服务与安装版使用不同目录和授权记录，同一台电脑只能部署其中一种服务。主程序数据路径由 [AppPaths.h](../src/common/config/AppPaths.h) 按程序目录解析。手动导入旧配置仅合并选中的允许项，服务与用户身份迁移通过独立流程完成，详见[数据目录与导入](WINDOWS_LOCK_SCREEN.md#数据目录与导入)。
 
-安装版的系统组件由 Windows Installer 管理。[ServiceLifecycle.ps1](../windows/installer/ServiceLifecycle.ps1) 先核验现有服务、登录组件、版本和文件占用情况，记录原状态后再停止服务。安装新文件后，脚本核对组件摘要、切换注册路径、启动并检查服务。遇到失败时，回滚操作先停用新服务，再配合 Windows Installer 还原文件及原注册状态。旧目录的清理安排在升级提交阶段。正式卸载与升级区分处理，只有正式卸载才撤销无人值守授权。安装目录内的 `uninstall.exe` 通过 MSI 产品系列和已注册组件路径解析当前产品，调用系统卸载流程。
+安装版的系统组件由 Windows Installer 管理。[ServiceLifecycle.ps1](../packaging/windows/installer/ServiceLifecycle.ps1) 先核验现有服务、登录组件、版本和文件占用情况，记录原状态后再停止服务。安装新文件后，脚本核对组件摘要、切换注册路径、启动并检查服务。遇到失败时，回滚操作先停用新服务，再配合 Windows Installer 还原文件及原注册状态。旧目录的清理安排在升级提交阶段。正式卸载与升级区分处理，只有正式卸载才撤销无人值守授权。安装目录内的 [uninstall.exe](../packaging/windows/uninstaller/Uninstall.cpp) 通过 MSI 产品系列和已注册组件路径解析当前产品，调用系统卸载流程。
 
 ### 临时共享的边界
 
@@ -116,8 +122,8 @@ TcpClient 接收 → ProtocolSession 解码帧 → DecodePipeline → DecodeWork
 | 技术版本 | [Version.cmake](../Version.cmake) 的 `ULTRADESKTOP_INTERNAL_VERSION` | `5.0.0`，通过 CMake 和 `APP_VERSION_STR` 传给 Qt、RDCP 握手及本机服务 |
 | 完整内部版本 | [GenerateBuildVersion.cmake](../cmake/GenerateBuildVersion.cmake) | `5.0.0.N`，用于诊断和 Windows 可执行文件的 `FileVersion`。编译序号 `N` 取自 `git rev-list --count HEAD` |
 | 远程通信 | [Rdcp.h](../src/common/network/Rdcp.h) | 双方使用相同的协议号（当前为 RDCP 4）且满足彼此的必要能力 |
-| Windows 本机 IPC | [LocalProtocol.h](../windows/unattended/LocalProtocol.h) | `Unattended::ProtocolVersion` 保持为 2 |
-| Windows 安装和更新 | [UpdatePolicy.h](../windows/unattended/UpdatePolicy.h)、[ServiceHealth.h](../windows/unattended/ServiceHealth.h)、[ServiceLifecycle.ps1](../windows/installer/ServiceLifecycle.ps1) | 服务按三段技术版本判断兼容性，另行检查组件摘要和健康状态。MSI 维护还核验发布版本和四段内部版本，防止降级 |
+| Windows 本机 IPC | [LocalProtocol.h](../src/unattended/windows/LocalProtocol.h) | `Unattended::ProtocolVersion` 保持为 2 |
+| Windows 安装和更新 | [UpdatePolicy.h](../src/unattended/windows/UpdatePolicy.h)、[ServiceHealth.h](../src/unattended/windows/ServiceHealth.h)、[ServiceLifecycle.ps1](../packaging/windows/installer/ServiceLifecycle.ps1) | 服务按三段技术版本判断兼容性，另行检查组件摘要和健康状态。MSI 维护还核验发布版本和四段内部版本，防止降级 |
 
 历史帧头协议曾使用编号 3，后来取消了帧头版本字段。新版将协议号放入握手载荷，使用下一个编号 **4**。UltraDesktop **4.x** 是应用版本，缺少新版协商字段，不能与 RDCP 4 互通。旧格式和畸形握手均拒绝，不回退到旧认证流程。
 
@@ -166,11 +172,11 @@ Windows 控制端为无人值守服务保存证书指纹，切回普通服务时
 
 ### Windows 物理控制台与只读登录预览
 
-[Windows 服务](../windows/unattended/Service.cpp)跟随当前物理控制台。Windows 决定接回已有会话或新建会话，服务不会主动切换会话、注销用户或断开 RDP。控制台变化后，服务停止原 Agent、清除预览并重新核对已解锁用户的 SID 与桌面授权。无论会话 ID 是否变化，只有同一授权用户的控制台桌面可进入 `Ready`，也不会沿用旧会话的输入或剪贴板订阅。
+[Windows 服务](../src/unattended/windows/Service.cpp)跟随当前物理控制台。Windows 决定接回已有会话或新建会话，服务不会主动切换会话、注销用户或断开 RDP。控制台变化后，服务停止原 Agent、清除预览并重新核对已解锁用户的 SID 与桌面授权。无论会话 ID 是否变化，只有同一授权用户的控制台桌面可进入 `Ready`，也不会沿用旧会话的输入或剪贴板订阅。
 
 RDCP 4 为预览单独定义 `ConsolePreview = 1u << 8`，由 Windows 控制端和 Windows 服务声明。协商时先排除旧的第 4、6、7 位，若缺少 `DesktopState` 则同时排除预览位，再校验必要能力。要求已废弃能力的连接会被拒绝。与未协商预览的兼容旧端互连时，登录前只交换基本桌面状态，等待 `Ready`。所有连接均禁止收发旧版 `LOGIN_*` 消息。
 
-- [Peer.h](../windows/unattended/Peer.h) 仅允许主动发起、已通过识别码认证、协商了预览的非自连连接查看登录画面。服务同时最多向一个连接提供预览。仅查看模式可用，后台重连不继承预览权限。
+- [Peer.h](../src/unattended/windows/Peer.h) 仅允许主动发起、已通过识别码认证、协商了预览的非自连连接查看登录画面。服务同时最多向一个连接提供预览。仅查看模式可用，后台重连不继承预览权限。
 - 未解锁时，物理控制台须无人登录或是同一授权用户锁屏。存在活动 RDP、其他活跃用户或身份不明、未经授权的已断开用户时，服务暂停预览。控制台解锁后重新按当前用户的 SID 核对授权。
 - `UltraDesktopCredentialProvider.dll` 仅提供系统允许绘制的 `LogonUI` 主窗口画面，不处理密码，不枚举或提交凭据。服务用 `SCREEN_DATA` 发送预览，沿用 `DESKTOP_STATE` 的 `NativeSignIn` 状态值。此状态值与已废弃的同名能力位彼此独立。预览不可用时可报告 `NativeUnavailable`，不能继续显示旧桌面帧。
 - 本轮登录检测到本地输入后停止预览。预览期间禁止向安全桌面注入键鼠，剪贴板和文件共享保持停用。Windows 本身负责登录验证。详见[只读登录预览](WINDOWS_LOCK_SCREEN.md#只读登录预览)。

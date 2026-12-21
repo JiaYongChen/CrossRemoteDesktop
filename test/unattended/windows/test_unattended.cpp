@@ -28,14 +28,14 @@
 #include "common/platform/DeviceIdentity.h"
 #include "common/platform/LoopbackIdentity.h"
 #include "server/service/TcpServer.h"
-#include "Peer.h"
-#include "Console.h"
-#include "ConsoleRecord.h"
-#include "FrameContent.h"
-#include "ProviderUpdate.h"
-#include "SignInFrame.h"
-#include "ServiceHealth.h"
-#include "UpdatePolicy.h"
+#include "unattended/windows/Console.h"
+#include "unattended/windows/ConsoleRecord.h"
+#include "unattended/windows/FrameContent.h"
+#include "unattended/windows/Peer.h"
+#include "unattended/windows/ProviderUpdate.h"
+#include "unattended/windows/ServiceHealth.h"
+#include "unattended/windows/SignInFrame.h"
+#include "unattended/windows/UpdatePolicy.h"
 
 #include <credentialprovider.h>
 

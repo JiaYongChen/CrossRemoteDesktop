@@ -7,7 +7,7 @@
 
 #include "app/TerminalCommand.h"
 #include "app/WindowsServiceInfo.h"
-#include "ServiceStatus.h"
+#include "unattended/windows/ServiceStatus.h"
 
 // 链接时替代 SCM 和本地管道。测试进程不具备生产查询实现，场景只取自临时目录。
 namespace WindowsServiceInfo {

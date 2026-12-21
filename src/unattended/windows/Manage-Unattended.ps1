@@ -3,7 +3,7 @@
 param(
     [ValidateSet('Check', 'Deploy', 'Undeploy', 'Library')]
     [string]$Action = 'Check',
-    [string]$Source = (Join-Path $PSScriptRoot '..\..\Release'),
+    [string]$Source,
     [ValidateSet('Debug', 'Release')]
     [string]$Configuration = 'Release',
     [ValidatePattern('^\d{1,3}\.\d{1,3}\.\d{1,3}$')]
@@ -830,6 +830,19 @@ function New-DevelopmentStore {
 
 # The MSI lifecycle imports these declarations from its private, verified bundle.
 if ($Action -eq 'Library') { return }
+if (!$Source) {
+    # The helper is also copied alongside the development binaries.
+    if ($PSScriptRoot -match '\\bin\\(debug|release)\\windows$') {
+        if ($PSBoundParameters.ContainsKey('Configuration')) {
+            $Source = Join-Path $PSScriptRoot "..\..\$($Configuration.ToLowerInvariant())\windows"
+        } else {
+            $Source = $PSScriptRoot
+            if ($Matches[1] -eq 'debug') { $Configuration = 'Debug' }
+        }
+    } else {
+        $Source = Join-Path $PSScriptRoot "..\..\..\bin\$($Configuration.ToLowerInvariant())\windows"
+    }
+}
 Initialize-UpdateDiagnostics
 try {
     if (-not [Environment]::Is64BitProcess -or $env:OS -ne 'Windows_NT') {

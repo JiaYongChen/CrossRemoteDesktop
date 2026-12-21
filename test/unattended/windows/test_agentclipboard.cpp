@@ -4,7 +4,7 @@
 #include <QtGui/QGuiApplication>
 #include <QtTest/QTest>
 
-#include "AgentClipboard.h"
+#include "unattended/windows/AgentClipboard.h"
 
 using namespace Unattended;
 

@@ -18,8 +18,11 @@ $project = Join-Path $fixture 'source'
 $source = Join-Path $project 'src'
 $buildScript = Join-Path $project 'build.ps1'
 $buildRoot = Join-Path $fixture 'custom build'
-$debug = Join-Path $buildRoot 'debug'
-$release = Join-Path $buildRoot 'release'
+$tree = Join-Path $buildRoot 'windows'
+$debug = Join-Path $tree 'probe.dir/Debug'
+$release = Join-Path $tree 'probe.dir/Release'
+$debugBin = Join-Path $buildRoot 'bin/debug/windows'
+$releaseBin = Join-Path $buildRoot 'bin/release/windows'
 $protectedFiles = @{}
 $utf8 = [Text.UTF8Encoding]::new($false)
 
@@ -63,7 +66,7 @@ function Invoke-FixtureBuild {
     $code = $LASTEXITCODE
     $ErrorActionPreference = 'Stop'
     Assert-FixtureFiles
-    if ($output -match 'MSB8064') { throw "$Name emitted MSB8064. $output" }
+    if ($output -match 'MSB8064|MSB8029') { throw "$Name emitted $($Matches[0]). $output" }
     if ($RequireConfigure) {
         if ($code -eq 0 -or $output -notmatch 'Stale build dependencies' -or
             $output -notmatch 'skip-configure' -or $output -match 'cmake(?:\.exe)?\s+--build\b') {
@@ -86,7 +89,7 @@ function Find-FixtureArtifact([string]$Directory, [string]$FileName) {
 }
 
 function Assert-FixtureDependencies([string[]]$Expected, [string[]]$Removed = @()) {
-    $records = Get-ChildItem -LiteralPath (Join-Path $debug 'CMakeFiles/d') -Filter '*.AdditionalInputs' -File
+    $records = Get-ChildItem -LiteralPath (Join-Path $tree 'CMakeFiles/d') -Filter '*.AdditionalInputs' -File
     $dependencies = @(foreach ($record in $records) {
         [IO.File]::ReadAllText($record.FullName).Replace('/', '\') -split '[;\r\n]+'
     })
@@ -144,8 +147,9 @@ $oldTmp = $env:TMP
 $oldReuse = $env:MSBUILDDISABLENODEREUSE
 Push-Location -LiteralPath $fixture
 try {
-    $env:TEMP = $fixture
-    $env:TMP = $fixture
+    # MSBuild disables reliable incremental tracking when outputs are inside TEMP.
+    $env:TEMP = [IO.Directory]::CreateDirectory((Join-Path $fixture 'process-temp')).FullName
+    $env:TMP = $env:TEMP
     $env:MSBUILDDISABLENODEREUSE = '1'
     [void][IO.Directory]::CreateDirectory($source)
     [void][IO.Directory]::CreateDirectory((Join-Path $project 'cmake'))
@@ -157,8 +161,9 @@ try {
 
     $cmakeText = @'
 cmake_minimum_required(VERSION 3.21)
+set(CMAKE_CONFIGURATION_TYPES "Debug;Release" CACHE STRING "" FORCE)
 project(BuildCleanupProbe LANGUAGES CXX)
-if(NOT CMAKE_GENERATOR MATCHES "^Visual Studio ")
+if(NOT CMAKE_GENERATOR MATCHES "^Visual Studio " OR CMAKE_BUILD_TYPE)
     message(FATAL_ERROR "Expected a Visual Studio generator")
 endif()
 set(CMAKE_CXX_STANDARD 20)
@@ -168,7 +173,17 @@ find_package(Qt6 6.9 REQUIRED COMPONENTS Core)
 file(GLOB_RECURSE sources CONFIGURE_DEPENDS "src/*.cpp" "src/*.h")
 add_executable(probe ${sources})
 target_link_libraries(probe PRIVATE Qt6::Core)
-set_target_properties(probe PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/$<CONFIG>")
+if(NOT IS_ABSOLUTE "${UD_BUILD_ROOT}")
+    message(FATAL_ERROR "Expected the absolute build root supplied by build.ps1")
+endif()
+file(TO_CMAKE_PATH "${UD_BUILD_ROOT}" output_root)
+if(output_root STREQUAL "${CMAKE_SOURCE_DIR}/build")
+    set(output_root "${CMAKE_SOURCE_DIR}")
+endif()
+set_target_properties(probe PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${output_root}/bin/$<LOWER_CASE:$<CONFIG>>/windows")
+enable_testing()
+add_test(NAME FixtureConfigTest COMMAND "${CMAKE_COMMAND}" -E compare_files
+    "$<TARGET_FILE:probe>" "${output_root}/bin/$<LOWER_CASE:$<CONFIG>>/windows/probe.exe")
 
 # Some VS generators use PRE_BUILD for AUTOMOC. Exercise CMake's DEPFILE transform
 # separately so the fixture always creates a real MSBuild .AdditionalInputs file.
@@ -197,19 +212,33 @@ add_dependencies(probe probe_deps)
     Protect-FixtureFile $stable
     Write-FixtureObject 'Obsolete'
     Write-FixtureObject 'BeforeRename'
-    foreach ($path in @('Debug/config.json', 'Release/config.json', 'src/keep.txt')) {
+    foreach ($path in @('Debug/config.json', 'Release/config.json', 'src/keep.txt',
+                        'bin/debug/windows/Data/config.json', 'bin/release/windows/Data/config.json',
+                        'build/_archive/keep.txt', 'distribute/windows/SHA256SUMS.txt')) {
         New-FixtureSentinel (Join-Path $project $path)
     }
-    New-FixtureSentinel (Join-Path $buildRoot 'keep.txt')
+    foreach ($directory in @($debugBin, $releaseBin)) {
+        New-FixtureSentinel (Join-Path $directory 'config.json')
+        New-FixtureSentinel (Join-Path $directory 'Data/config.json')
+    }
+    foreach ($path in @('linux/CMakeCache.txt', 'bin/debug/macos/Data/config.json',
+                        'bin/debug/config.json', 'debug/CMakeCache.txt', 'keep.txt')) {
+        New-FixtureSentinel (Join-Path $buildRoot $path)
+    }
 
-    Invoke-FixtureBuild 'first build with spaces'
+    Invoke-FixtureBuild 'first build with spaces' -Options '-run-tests','-test-regex','^FixtureConfigTest$'
     Assert-FixtureDependencies -Expected 'Obsolete','BeforeRename'
     $initial = Find-FixtureArtifact $debug 'stable.obj'
     $beforeEdit = Find-FixtureArtifact $debug 'edit.obj'
-    $null = Find-FixtureArtifact $debug 'moc_Obsolete.cpp'
-    $null = Find-FixtureArtifact $debug 'moc_BeforeRename.cpp'
-    $cache = Join-Path $debug 'CMakeCache.txt'
-    $null = Get-Item -LiteralPath (Join-Path $project 'Debug/probe.exe')
+    $autogen = Join-Path $tree 'probe_autogen/include_Debug'
+    $null = Find-FixtureArtifact $autogen 'moc_Obsolete.cpp'
+    $null = Find-FixtureArtifact $autogen 'moc_BeforeRename.cpp'
+    $cache = Join-Path $tree 'CMakeCache.txt'
+    if (!([IO.File]::ReadAllLines($cache) -contains 'CMAKE_CONFIGURATION_TYPES:STRING=Debug;Release')) {
+        throw 'Expected a single multi-config cache'
+    }
+    New-FixtureSentinel (Join-Path $tree 'CMakeFiles/keep.txt')
+    $null = Get-Item -LiteralPath (Join-Path $debugBin 'probe.exe')
     Protect-FixtureFile $initial.FullName
     Protect-FixtureFile $beforeEdit.FullName
     Invoke-FixtureBuild 'no-op incremental build'
@@ -236,57 +265,75 @@ add_dependencies(probe probe_deps)
     Assert-FixtureDependencies -Expected 'BeforeRename' -Removed 'Obsolete'
     Invoke-FixtureBuild 'renamed QObject header and source'
     Assert-FixtureDependencies -Expected 'AfterRename' -Removed 'BeforeRename','Obsolete'
-    $null = Find-FixtureArtifact $debug 'moc_AfterRename.cpp'
+    $null = Find-FixtureArtifact $autogen 'moc_AfterRename.cpp'
     $null = Find-FixtureArtifact $debug 'AfterRename.obj'
-    if (Get-ChildItem -LiteralPath $debug -File -Recurse -Filter 'moc_*.cpp*' |
+    if (Get-ChildItem -LiteralPath $autogen -File -Recurse -Filter 'moc_*.cpp*' |
         Where-Object { $_.Name -match '^moc_(Obsolete|BeforeRename)\.cpp' }) {
         throw 'Obsolete moc source or depfile survived cleanup'
     }
     Invoke-FixtureBuild 'successful skip after refresh' -Options '-skip-configure'
 
-    Invoke-FixtureBuild 'second configuration' -Configuration Release
+    Invoke-FixtureBuild 'Release reuses Debug cache' -Configuration Release -Options '-skip-configure','-run-tests','-test-regex','^FixtureConfigTest$'
     Protect-FixtureFile (Find-FixtureArtifact $release 'stable.obj').FullName
-    Protect-FixtureFile (Join-Path $release 'CMakeCache.txt')
-    Protect-FixtureFile (Join-Path $project 'Release/probe.exe')
-    New-FixtureSentinel (Join-Path $release 'CMakeFiles/keep.txt')
+    Protect-FixtureFile (Join-Path $releaseBin 'probe.exe')
+    Invoke-FixtureBuild 'back to Debug without reconfiguration' -Options '-skip-configure'
     $beforeRebuild = Find-FixtureArtifact $debug 'stable.obj'
     $protectedFiles.Remove($initial.FullName)
-    $staleFile = Join-Path $debug 'CMakeFiles/stale.txt'
-    [IO.File]::WriteAllText($staleFile, 'remove on explicit rebuild', $utf8)
     Invoke-FixtureBuild 'rebuild only debug' -Options '-rebuild'
     $afterRebuild = Find-FixtureArtifact $debug 'stable.obj'
-    if ($afterRebuild.LastWriteTimeUtc -le $beforeRebuild.LastWriteTimeUtc -or
-        (Test-Path -LiteralPath $staleFile)) {
+    if ($afterRebuild.LastWriteTimeUtc -le $beforeRebuild.LastWriteTimeUtc) {
         throw 'Explicit rebuild did not refresh the current configuration'
+    }
+    $null = Get-Item -LiteralPath (Join-Path $debugBin 'probe.exe')
+    if ((Test-Path -LiteralPath (Join-Path $project 'Debug/probe.exe')) -or
+        (Test-Path -LiteralPath (Join-Path $project 'Release/probe.exe')) -or
+        (Test-Path -LiteralPath (Join-Path $buildRoot 'bin/Debug/probe.exe')) -or
+        (Test-Path -LiteralPath (Join-Path $buildRoot 'bin/Release/probe.exe'))) {
+        throw 'Generated a program in the legacy output directory'
     }
 
     Protect-FixtureFile $cache
     Protect-FixtureFile $afterRebuild.FullName
+    Invoke-FixtureBuild 'reject unknown configuration' -Configuration Invalid -Reject
+    Invoke-FixtureBuild 'reject single-config generator' -Options '-generator','Ninja' -Reject
+    Invoke-FixtureBuild 'reject non-VS multi-config generator' -Options '-generator','Ninja Multi-Config' -Reject
     Invoke-FixtureBuild 'rebuild excludes skip' -Options '-rebuild','-skip-configure' -Reject
     Invoke-FixtureBuild 'rebuild excludes configure only' -Options '-rebuild','-configure-only' -Reject
     Invoke-FixtureBuild 'protect application output' -Root $project -Options '-rebuild' -Reject
     Invoke-FixtureBuild 'protect nested output' -Root (Join-Path $project 'Release') -Options '-rebuild' -Reject
+    Invoke-FixtureBuild 'protect legacy bin' -Root (Join-Path $project 'build/bin') -Options '-rebuild' -Reject
+    Invoke-FixtureBuild 'protect default bin' -Root (Join-Path $project 'bin/debug/windows') -Options '-rebuild' -Reject
+    Invoke-FixtureBuild 'protect custom bin' -Root $debugBin -Options '-rebuild' -Reject
+    Invoke-FixtureBuild 'protect nested application data' -Root (Join-Path $debugBin 'Data') -Options '-rebuild' -Reject
+    Invoke-FixtureBuild 'protect archived data' -Root (Join-Path $project 'build/_archive') -Options '-rebuild' -Reject
+    Invoke-FixtureBuild 'protect distribution' -Root (Join-Path $project 'distribute/windows') -Options '-rebuild' -Reject
     Invoke-FixtureBuild 'reject build directory override' -Options '-rebuild','-cmake-argument','-Bother' -Reject
+    Invoke-FixtureBuild 'reject output root override' -Options '-cmake-argument',"-DUD_BUILD_ROOT=$fixture/redirect" -Reject
+    Invoke-FixtureBuild 'reject platform override' -Options '-cmake-argument','-DUD_PLATFORM=linux' -Reject
+    Invoke-FixtureBuild 'reject configuration override' -Options '-cmake-argument','-DCMAKE_BUILD_TYPE=Release' -Reject
+    Invoke-FixtureBuild 'reject config list override' -Options '-cmake-argument','-DCMAKE_CONFIGURATION_TYPES=Debug' -Reject
     Invoke-FixtureBuild 'reject list separator in path' -Root (Join-Path $fixture 'bad;path') -Options '-rebuild' -Reject
 
     $unknown = Join-Path $fixture 'unknown'
-    New-FixtureSentinel (Join-Path $unknown 'debug/user.txt')
+    New-FixtureSentinel (Join-Path $unknown 'windows/user.txt')
     Invoke-FixtureBuild 'unknown directory' -Root $unknown -Options '-rebuild' -Reject
     $foreign = Join-Path $fixture 'foreign'
-    New-FixtureSentinel (Join-Path $foreign 'debug/CMakeFiles/keep.txt')
-    $copyCache = Join-Path $foreign 'debug/CMakeCache.txt'
+    New-FixtureSentinel (Join-Path $foreign 'windows/CMakeFiles/keep.txt')
+    $copyCache = Join-Path $foreign 'windows/CMakeCache.txt'
     Copy-Item -LiteralPath $cache -Destination $copyCache
     Protect-FixtureFile $copyCache
     Invoke-FixtureBuild 'relocated cache' -Root $foreign -Options '-rebuild' -Reject
 
     # The cache location matches this time, but it belongs to a different source directory.
     $other = Join-Path $fixture 'other'
-    $otherDebug = Join-Path $other 'debug'
-    New-FixtureSentinel (Join-Path $otherDebug 'CMakeFiles/keep.txt')
-    $otherCache = Join-Path $otherDebug 'CMakeCache.txt'
+    $otherTree = Join-Path $other 'windows'
+    New-FixtureSentinel (Join-Path $otherTree 'CMakeFiles/keep.txt')
+    $otherCache = Join-Path $otherTree 'CMakeCache.txt'
     [string[]]$lines = foreach ($line in [IO.File]::ReadAllLines($cache)) {
         if ($line -like 'CMAKE_CACHEFILE_DIR:*') {
-            'CMAKE_CACHEFILE_DIR:INTERNAL=' + $otherDebug.Replace('\','/')
+            'CMAKE_CACHEFILE_DIR:INTERNAL=' + $otherTree.Replace('\','/')
+        } elseif ($line -like 'UD_BUILD_ROOT:*') {
+            'UD_BUILD_ROOT:UNINITIALIZED=' + $other.Replace('\','/')
         } elseif ($line -like 'CMAKE_HOME_DIRECTORY:*') {
             'CMAKE_HOME_DIRECTORY:INTERNAL=' + $source.Replace('\','/')
         } else {
@@ -298,9 +345,12 @@ add_dependencies(probe probe_deps)
     Invoke-FixtureBuild 'foreign source' -Root $other -Options '-rebuild' -Reject
 
     $aliasRoot = Join-Path $fixture 'alias'
-    Assert-JunctionRejected 'configuration junction' $aliasRoot (Join-Path $aliasRoot 'debug') $debug
-    Assert-JunctionRejected 'nested junction' $buildRoot (Join-Path $debug 'CMakeFiles/link') $release
-    New-FixtureSentinel (Join-Path $debug 'nested/.GIT/keep.txt')
+    Assert-JunctionRejected 'platform junction' $aliasRoot (Join-Path $aliasRoot 'windows') $tree
+    Assert-JunctionRejected 'bin junction' $aliasRoot (Join-Path $aliasRoot 'bin') (Join-Path $buildRoot 'bin')
+    Assert-JunctionRejected 'configuration junction' $aliasRoot (Join-Path $aliasRoot 'bin/debug') (Join-Path $buildRoot 'bin/debug')
+    Assert-JunctionRejected 'output junction' $aliasRoot (Join-Path $aliasRoot 'bin/debug/windows') $debugBin
+    Assert-JunctionRejected 'nested junction' $buildRoot (Join-Path $tree 'CMakeFiles/link') $release
+    New-FixtureSentinel (Join-Path $tree 'nested/.GIT/keep.txt')
     Invoke-FixtureBuild 'nested checkout' -Options '-rebuild' -Reject
     Assert-FixtureFiles
     Write-Host 'Windows build cleanup checks passed.'

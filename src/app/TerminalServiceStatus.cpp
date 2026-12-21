@@ -7,7 +7,7 @@
 #include "BuildVersion.h"
 #include "WindowsServiceInfo.h"
 #include "common/config/LocalAccessCode.h"
-#include "ServiceStatus.h"
+#include "unattended/windows/ServiceStatus.h"
 
 namespace TerminalCommand {
 namespace {

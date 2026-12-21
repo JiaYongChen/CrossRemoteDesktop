@@ -17,7 +17,6 @@
 #include <QtWidgets/QWidget>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QTextEdit>
-#include <QtCore/QDir>
 #include <QtCore/QFileInfo>
 
 class TestWindow : public QMainWindow
@@ -182,47 +181,11 @@ public slots:
     }
     
 private:
-    QString locateProgram()
+    QString locateProgram() const
     {
-        // 优先使用环境变量指定的路径
-        QString envPath = qEnvironmentVariable("RD_MAIN_APP_PATH");
-        if (!envPath.isEmpty() && QFileInfo::exists(envPath)) {
-            return QFileInfo(envPath).absoluteFilePath();
-        }
-
-        // 基于当前工作目录尝试常见构建输出位置
-        QDir cwd = QDir::current();
-        QDir appDir(QCoreApplication::applicationDirPath());
-        QString projectRoot = QDir(appDir.filePath("../..")).canonicalPath();
-        QStringList candidates;
-
-#ifdef Q_OS_MAC
-        // .app bundle 可能存在
-        candidates << cwd.filePath("../CrossRemoteDesktop.app/Contents/MacOS/CrossRemoteDesktop");
-        candidates << cwd.filePath("../Debug/CrossRemoteDesktop.app/Contents/MacOS/CrossRemoteDesktop");
-        candidates << cwd.filePath("../Release/CrossRemoteDesktop.app/Contents/MacOS/CrossRemoteDesktop");
-        candidates << cwd.filePath("CrossRemoteDesktop.app/Contents/MacOS/CrossRemoteDesktop");
-        // 项目根输出（CMAKE_RUNTIME_OUTPUT_DIRECTORY）
-        candidates << QDir(projectRoot).filePath("CrossRemoteDesktop.app/Contents/MacOS/CrossRemoteDesktop");
-        candidates << QDir(projectRoot).filePath("Debug/CrossRemoteDesktop.app/Contents/MacOS/CrossRemoteDesktop");
-        candidates << QDir(projectRoot).filePath("Release/CrossRemoteDesktop.app/Contents/MacOS/CrossRemoteDesktop");
-#endif
-        // 非bundle（常见于开发构建）
-        candidates << cwd.filePath("../CrossRemoteDesktop");
-        candidates << cwd.filePath("../Debug/CrossRemoteDesktop");
-        candidates << cwd.filePath("../Release/CrossRemoteDesktop");
-        candidates << cwd.filePath("CrossRemoteDesktop");
-        // 项目根输出（CMAKE_RUNTIME_OUTPUT_DIRECTORY）
-        candidates << QDir(projectRoot).filePath("CrossRemoteDesktop");
-        candidates << QDir(projectRoot).filePath("Debug/CrossRemoteDesktop");
-        candidates << QDir(projectRoot).filePath("Release/CrossRemoteDesktop");
-
-        for (const QString &path : candidates) {
-            QFileInfo fi(path);
-            if (fi.exists() && fi.isExecutable())
-                return fi.absoluteFilePath();
-        }
-        return QString();
+        // CMake 提供当前配置的实际可执行文件，手动测试时可指定其他副本。
+        const QFileInfo program(qEnvironmentVariable("RD_MAIN_APP_PATH", QStringLiteral(RD_DEFAULT_APP_PATH)));
+        return program.isFile() && program.isExecutable() ? program.absoluteFilePath() : QString{};
     }
 
     void setupUI()

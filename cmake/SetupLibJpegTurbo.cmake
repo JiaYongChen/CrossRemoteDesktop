@@ -80,8 +80,6 @@ if(NOT TARGET LibJpegTurbo::turbojpeg)
             INTERFACE_INCLUDE_DIRECTORIES    "${_TJ_INC}"
             IMPORTED_LOCATION_DEBUG          "${_TJ_LIB}/${_TJ_IMPLIB}"
             IMPORTED_LOCATION_RELEASE        "${_TJ_LIB}/${_TJ_IMPLIB}"
-            IMPORTED_LOCATION_RELWITHDEBINFO "${_TJ_LIB}/${_TJ_IMPLIB}"
-            IMPORTED_LOCATION_MINSIZEREL     "${_TJ_LIB}/${_TJ_IMPLIB}"
         )
     else()
         # Unix → 静态库
@@ -90,8 +88,6 @@ if(NOT TARGET LibJpegTurbo::turbojpeg)
             INTERFACE_INCLUDE_DIRECTORIES    "${_TJ_INC}"
             IMPORTED_LOCATION_DEBUG          "${_TJ_LIB}/${_TJ_FILE}"
             IMPORTED_LOCATION_RELEASE        "${_TJ_LIB}/${_TJ_FILE}"
-            IMPORTED_LOCATION_RELWITHDEBINFO "${_TJ_LIB}/${_TJ_FILE}"
-            IMPORTED_LOCATION_MINSIZEREL     "${_TJ_LIB}/${_TJ_FILE}"
         )
     endif()
 endif()

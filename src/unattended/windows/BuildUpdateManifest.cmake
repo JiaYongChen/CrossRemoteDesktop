@@ -1,11 +1,12 @@
 # Generate the expected package hashes inside the application, never from an installed file.
+if(NOT config MATCHES "^(Debug|Release)$")
+    message(FATAL_ERROR "Unsupported update manifest configuration: ${config}")
+endif()
 set(qt_suffix "")
 set(runtime_suffix "")
-set(flavour "Release")
 if(config STREQUAL "Debug")
     set(qt_suffix "d")
     set(runtime_suffix "D")
-    set(flavour "Debug")
 endif()
 
 set(body "#pragma once\nnamespace Unattended::Package {\ninline constexpr const char* Files[] = {\n")
@@ -49,6 +50,8 @@ foreach(input Provider.cpp Provider.def LocalProtocol.h SignInFrame.h SignInWind
 endforeach()
 string(SHA256 provider_contract "${provider_inputs}")
 file(SHA256 "${CMAKE_CURRENT_LIST_DIR}/Manage-Unattended.ps1" script)
-string(APPEND body "};\ninline constexpr char Configuration[] = \"${flavour}\";\ninline constexpr char Digest[] = \"${digest}\";\ninline constexpr char ProviderContract[] = \"${provider_contract}\";\ninline constexpr char Script[] = \"${script}\";\n}\n")
-file(WRITE "${header}.tmp" "${body}")
-configure_file("${header}.tmp" "${header}" COPYONLY)
+string(APPEND body "};\ninline constexpr char Configuration[] = \"${config}\";\ninline constexpr char Digest[] = \"${digest}\";\ninline constexpr char ProviderContract[] = \"${provider_contract}\";\ninline constexpr char Script[] = \"${script}\";\n}\n")
+# Keep the timestamp stable on an incremental build without a shared scratch file.
+get_filename_component(header_dir "${header}" DIRECTORY)
+file(MAKE_DIRECTORY "${header_dir}")
+file(CONFIGURE OUTPUT "${header}" CONTENT "@body@" @ONLY)

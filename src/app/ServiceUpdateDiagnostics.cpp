@@ -26,8 +26,8 @@
 #include <QtWidgets/QVBoxLayout>
 
 #include "BuildVersion.h"
-#include "Console.h"
 #include "common/config/AppPaths.h"
+#include "unattended/windows/Console.h"
 
 namespace {
 constexpr int MaxLogSize = 1024 * 1024;

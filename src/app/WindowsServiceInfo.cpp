@@ -11,8 +11,8 @@
 #include <QtCore/QDir>
 
 #include "common/platform/DeviceIdentity.h"
-#include "LocalProtocol.h"
-#include "UpdatePolicy.h"
+#include "unattended/windows/LocalProtocol.h"
+#include "unattended/windows/UpdatePolicy.h"
 
 #include <shlobj.h>
 #include <winver.h>

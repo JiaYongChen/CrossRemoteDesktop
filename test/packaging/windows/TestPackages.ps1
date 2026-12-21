@@ -4,13 +4,20 @@
 param([Parameter(Mandatory)][string]$BuildPath)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$BuildPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BuildPath)
+$platform = [IO.DirectoryInfo]::new($BuildPath)
+if ($platform.Name -ne 'windows') { throw 'Expected the shared Windows build directory.' }
+$root = [IO.Path]::GetFullPath("$PSScriptRoot\..\..\..")
+$packaging = Join-Path $root 'packaging\windows'
+$base = $platform.Parent.FullName
+if ($base -eq "$root\build") { $base = $root }
 $distribution = [IO.Path]::GetFullPath("$BuildPath\distribution")
-$output = [IO.Path]::GetFullPath("$BuildPath\..\packages")
+$output = Join-Path $root 'distribute\windows'
 $version = [Diagnostics.FileVersionInfo]::GetVersionInfo("$distribution\Installed\Release\UltraDesktop.exe")
 $prefix = "UltraDesktop-$($version.ProductVersion)-Windows-x64"
 $work = Join-Path ([IO.Path]::GetTempPath()) ('ud-verify-' + [guid]::NewGuid().ToString('N'))
 $tools = "$distribution\tools\Release"
-$release = [IO.Path]::GetFullPath("$PSScriptRoot\..\..\Release")
+$release = Join-Path $base 'bin\release\windows'
 $service = @('UltraDesktopService.exe','UltraDesktopAgent.exe','UltraDesktopCredentialProvider.dll')
 $common = @('UltraDesktop.exe','Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','Qt6Network.dll',
     'Qt6OpenGL.dll','Qt6OpenGLWidgets.dll','Qt6Concurrent.dll','Qt6Svg.dll',
@@ -98,7 +105,7 @@ try {
     Assert-Equal $properties.UDTechnicalVersion $version.FileVersion FileVersion
     Assert-Equal $properties.ALLUSERS '1' Machine
     if ($properties['UDERASE'] -or $properties['ARPNOREMOVE']) { throw 'Unexpected uninstall defaults' }
-    $header = [IO.File]::ReadAllText("$PSScriptRoot\Products.h")
+    $header = [IO.File]::ReadAllText("$packaging\Products.h")
     if (!$header.Contains($properties.UpgradeCode)) { throw 'UpgradeCode mismatch' }
     $actions = Get-Table CustomAction Action Target
     Assert-Equal $actions.UDOptions 'ShowOptions' Dialog
@@ -118,8 +125,10 @@ try {
     $strings = [Text.Encoding]::Unicode.GetString($data)
     $bytes = [Text.Encoding]::GetEncoding(28591)
     $resources = $bytes.GetString($data)
-    foreach ($scriptFile in 'Maintenance.ps1','ServiceLifecycle.ps1','..\unattended\Manage-Unattended.ps1') {
-        if (!$resources.Contains($bytes.GetString([IO.File]::ReadAllBytes("$PSScriptRoot\$scriptFile")))) {
+    $scripts = @("$packaging\installer\Maintenance.ps1", "$packaging\installer\ServiceLifecycle.ps1",
+                 "$root\src\unattended\windows\Manage-Unattended.ps1")
+    foreach ($scriptFile in $scripts) {
+        if (!$resources.Contains($bytes.GetString([IO.File]::ReadAllBytes($scriptFile)))) {
             throw "Missing or obsolete embedded maintenance script: $scriptFile"
         }
     }
@@ -145,7 +154,8 @@ try {
     Assert-Equal $paths.Count @(Get-ChildItem "$work\cab" -File).Count 'Cabinet count'
     Compare-Payload $paths Installed
     # Reconstruct the service's receipt from the actual cabinet in manifest order.
-    $manifest = [IO.File]::ReadAllLines("$BuildPath\windows\unattended\UpdateManifest.h")
+    $manifest = [IO.File]::ReadAllLines("$BuildPath\unattended\Release\UpdateManifest.h")
+    if (!($manifest -cmatch '\bConfiguration\[\] = "Release"')) { throw 'Incorrect service configuration.' }
     $digests = foreach ($line in $manifest) {
         if ($line -match '^\s+"([^"]+)",$') {
             $key = $Matches[1].Replace('/','\')

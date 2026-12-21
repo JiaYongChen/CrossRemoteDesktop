@@ -25,10 +25,10 @@
 #include "common/network/ServerState.h"
 #include "common/platform/DeviceIdentity.h"
 
-#include "ProviderUpdate.h"
-#include "ServiceHealth.h"
 #include "UpdateManifest.h"
-#include "UpdatePolicy.h"
+#include "unattended/windows/ProviderUpdate.h"
+#include "unattended/windows/ServiceHealth.h"
+#include "unattended/windows/UpdatePolicy.h"
 
 namespace {
 using namespace Unattended;

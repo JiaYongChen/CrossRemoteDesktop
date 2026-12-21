@@ -3,14 +3,14 @@
 # are loaded, with in-memory adapters for the registry, SCM and system files.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$base = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\windows'))
+$base = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $imports = @{
-    'installer\Maintenance.ps1' = @('Confirm-LocalPath','Assert-InstallAcl','Assert-ProtectedDirectory',
+    'packaging\windows\installer\Maintenance.ps1' = @('Confirm-LocalPath','Assert-InstallAcl','Assert-ProtectedDirectory',
         'Initialize-ProfileCleanup','Remove-ProfileItems','Test-UserSid','Clear-UserProfile','Complete-Uninstall')
-    'installer\ServiceLifecycle.ps1' = @('Get-LifecyclePlan','Invoke-Lifecycle','Undo-Installation',
+    'packaging\windows\installer\ServiceLifecycle.ps1' = @('Get-LifecyclePlan','Invoke-Lifecycle','Undo-Installation',
         'Start-InstalledPackage','Unlock-Installation','Complete-Installation','Test-ProviderDeferral',
         'Assert-LegacyTree','Get-LegacyInventory','Get-RetiredFiles')
-    'unattended\Manage-Unattended.ps1' = @('Get-DevelopmentAction','Test-ProviderCompatibility',
+    'src\unattended\windows\Manage-Unattended.ps1' = @('Get-DevelopmentAction','Test-ProviderCompatibility',
         'Get-ProviderDisposition','Get-UpdateErrorCode','Get-FileDigest','Get-PackageFiles','Test-ReleaseFiles')
 }
 foreach ($entry in $imports.GetEnumerator()) {

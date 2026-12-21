@@ -2,7 +2,7 @@
 
 本文件为 AI 编码代理（Codex、Claude Code 等）在本仓库中工作时提供指导。
 
-> 最后更新：2026-12-18
+> 最后更新：2026-12-21
 
 ## 修改前必须手动确认
 
@@ -40,6 +40,19 @@ chmod +x .claude/scripts/setup-symlinks.sh && ./.claude/scripts/setup-symlinks.s
 Hooks 配置在 `.claude/settings.json` 的 `hooks` 键中（仅 Claude Code 生效）。
 项目自定义 Skills 存放在 `.claude/skills/`（仅 Claude Code 加载）。
 
+## 目录职责
+
+先按功能划分模块，再在模块内按平台组织实现。仅在有实际实现时创建平台目录。新增文件按以下规则归类。
+
+| 目录 | 职责 |
+| --- | --- |
+| `src/` | 应用、客户端、进程内服务端和公共代码。`src/unattended/windows/` 单独构建无人值守组件，包含服务、Agent、登录预览组件、共享头及 `Manage-Unattended.ps1` |
+| `packaging/windows/` | `Package.ps1`、`WriteMsi.ps1`、`DeployDevelopment.ps1`、共享的 `Products.h` 和构建规则。`installer/` 存放安装操作、资源与维护脚本，`uninstaller/` 存放卸载入口 |
+| `resources/` | 应用资源、翻译及平台资源。Windows 应用清单位于 `resources/windows/UltraDesktop.manifest` |
+| `test/` | 按模块保存测试，Windows 无人值守和打包测试分别位于 `test/unattended/windows/`、`test/packaging/windows/` |
+| `cmake/`、`third_party/`、`docs/` | 分别存放构建模块、第三方依赖缓存和项目文档 |
+| `bin/`、`build/`、`distribute/` | 分别存放可运行程序及其数据、工程与编译中间文件、对外发布包。清理构建产物时保护用户数据和已归档的包 |
+
 ## 构建命令
 
 推荐优先使用项目根目录的平台脚本；两者默认构建 Debug。以下示例假设当前位于项目根目录；从其他目录调用时需使用脚本的实际路径：
@@ -62,46 +75,52 @@ Hooks 配置在 `.claude/settings.json` 的 `hooks` 键中（仅 Claude Code 生
 
 更多参数（Qt SDK、额外前缀、生成器、增量构建等）见 [构建指南](docs/BUILD.md)。需要直接排障时使用底层 CMake/CTest 命令：
 
-平台脚本把 `-B/--build-directory` 作为构建根目录，并按配置写入 `build/debug`、`build/release`、`build/relwithdebinfo` 或 `build/minsizerel`。不同配置不得共用同一个 CMake 缓存。
+### 工程、配置与输出
+
+- 只支持 **Debug** 和 **Release**，默认 Debug。同一平台、架构和工具链共用一份多配置工程与 CMake 缓存。Windows 使用 Visual Studio，Linux 使用 Ninja Multi-Config，macOS 使用 Xcode。不支持单配置生成器，不传 `CMAKE_BUILD_TYPE`。
+- 默认工程位于 `build/<平台>/`，平台取 `windows`、`linux` 或 `macos`。主程序、运行依赖及各自的 `Data` 位于根目录的 `bin/<配置小写>/<平台>/`。例如 `bin/debug/windows/UltraDesktop.exe` 与 `bin/release/windows/UltraDesktop.exe` 共用 `build/windows/`。
+- 平台脚本的 `-B out` 将工程和程序分别放在 `out/<平台>/` 与 `out/bin/<配置小写>/<平台>/`。更换架构、生成器或工具链时选用独立的构建根。直接使用 CMake 时 `-B` 指向包含平台名的完整工程目录。
+- 版本头、服务摘要、安装器输入、翻译和测试二进制按配置隔离。Windows 默认将服务摘要写入 `build/windows/unattended/<配置>/UpdateManifest.h`，安装器输入写入 `build/windows/packaging/<配置>/`。单配置重建使用 `-rebuild` 或 `--rebuild`，保留共享工程、另一配置与用户数据。不得以清空整个构建树代替单配置重建。
+- Release 保持优化，匹配的 Windows PDB、Linux `.debug` 或 macOS dSYM 按目标保存在 `build/<平台>/symbols/release/<目标>/`。需要排障时单独归档符号，用户发布包排除调试符号和个人数据。Windows 发布包及校验文件固定写入 `distribute/windows/`。
+
+以下示例使用 Linux。Windows 和 macOS 请使用各自的平台脚本或[构建指南](docs/BUILD.md)中的生成器和目录。
 
 ```bash
-# 配置（在项目根目录执行，创建 build/debug 目录）
-cmake -S . -B build/debug -DCMAKE_BUILD_TYPE=Debug
+cmake -S . -B build/linux -G "Ninja Multi-Config"
 
 # 构建主应用程序
-cmake --build build/debug --config Debug
+cmake --build build/linux --config Debug
 
 # 构建单个测试目标
-cmake --build build/debug --config Debug --target test_threadmanager
+cmake --build build/linux --config Debug --target test_threadmanager
 
 # 运行所有测试
-cd build/debug && ctest -C Debug --output-on-failure
+ctest --test-dir build/linux -C Debug --output-on-failure
 
 # 按标签运行测试
-cd build/debug && ctest -C Debug --output-on-failure --no-tests=error -L unit
-cd build/debug && ctest -C Debug --output-on-failure --no-tests=error -L integration
+ctest --test-dir build/linux -C Debug --output-on-failure --no-tests=error -L unit
+ctest --test-dir build/linux -C Debug --output-on-failure --no-tests=error -L integration
 
 # 按名称运行单个测试
-cd build/debug && ctest -C Debug --no-tests=error -R ThreadManagerTest
+ctest --test-dir build/linux -C Debug --no-tests=error -R ThreadManagerTest
 
 # 自定义聚合测试目标
-cmake --build build/debug --target run_all_tests
-cmake --build build/debug --target run_quick_tests
-cmake --build build/debug --target run_core_tests
-cmake --build build/debug --target run_threading_tests
-cmake --build build/debug --target run_performance_tests
+cmake --build build/linux --config Debug --target run_all_tests
+cmake --build build/linux --config Debug --target run_quick_tests
+cmake --build build/linux --config Debug --target run_core_tests
+cmake --build build/linux --config Debug --target run_threading_tests
+cmake --build build/linux --config Debug --target run_performance_tests
 
 # 同步 TS 文件（修改源码 tr() 调用或 .ui 文件后执行，仅扫描刷新 .ts，不编译）
-cmake --build build/debug --target update_translations
+cmake --build build/linux --config Debug --target update_translations
 ```
 
-**注意**：Windows/MSVC 多配置生成器下 `ctest` 必须加 `-C Debug`。
+各平台构建时显式指定 `--config Debug` 或 `--config Release`，测试时使用对应的 `ctest -C Debug` 或 `ctest -C Release`。
 使用测试名称或标签筛选时必须加 `--no-tests=error`，或明确核对执行数量；项目平台脚本和聚合测试目标均已传递该选项，零匹配会失败。
 
-CMake 构建树位于 `build/<配置小写>/`；最终程序输出到项目根目录下的 `Debug/` 和 `Release/`（不在 `build/` 内）。
-测试自动使用 `QT_QPA_PLATFORM=offscreen`（在 CMake 中设置），适用于无头/CI 环境。
+Qt 测试默认使用 `QT_QPA_PLATFORM=offscreen`。需要 Windows 原生捕获或渲染的测试可在 CMake 中指定其他平台，执行前核对各测试的运行环境。
 
-**翻译机制**：`.ts` 为**持久翻译源**（`resources/translations/`，含人工译文，**跟踪 git**）；`.qm` 为编译期产物（`lrelease` 生成到 `build/<配置小写>/translations/`，不进 git，运行时文件加载）。**编译时只跑 `lrelease`，不跑 `lupdate`**——避免重建 `.ts` 冲掉已填译文。源码 `tr()` 变更后手动运行 `update_translations` 刷新 `.ts`（lupdate 保留已有译文）。`.qrc` 不嵌入 `.qm`；qtbase 翻译运行时从 Qt 安装目录（`QLibraryInfo`）加载。中文源文本即中文界面的兜底（`zh_CN.qm` 可空）；`en_US.ts` 已填充全部英文译文，切换英文即显示英文界面。完整流程和常见问题见 [翻译系统维护规范](.claude/memory/project_i18n_workflow.md)。
+**翻译机制**保留 `resources/translations/` 下的 `.ts` 作为**持久翻译源**，含人工译文并由 Git 跟踪。`lrelease` 将 `.qm` 生成到 `build/<平台>/translations/<配置>/`，构建时复制到程序的 `translations/` 目录，运行时从文件加载。`.qm` 不进 Git，`.qrc` 不嵌入 `.qm`。**编译时只跑 `lrelease`，不跑 `lupdate`**，避免重建 `.ts` 冲掉已填译文。源码 `tr()` 变更后手动运行 `update_translations` 刷新 `.ts`（lupdate 保留已有译文）。qtbase 翻译优先从程序目录加载，缺失时可回退到 Qt 安装目录（`QLibraryInfo`）。中文源文本即中文界面的兜底（`zh_CN.qm` 可空），`en_US.ts` 已填充全部英文译文，切换英文即显示英文界面。完整流程和常见问题见 [翻译系统维护规范](.claude/memory/project_i18n_workflow.md)。
 
 ## 依赖
 
@@ -127,10 +146,15 @@ OpenSSL 使用公共头目录加平台头目录：项目目标应优先链接 `O
 
 ### CMake 模块结构
 
-`cmake/` 包含 12 个模块化 `.cmake` 文件。根 `CMakeLists.txt` 引入平台与依赖模块，`SetupQt6.cmake` 在 Windows 引入 Qt 搜索辅助模块，`test/CMakeLists.txt` 引入测试辅助模块：
+`cmake/` 存放构建模块。根 `CMakeLists.txt` 引入平台与依赖模块，`SetupQt6.cmake` 在 Windows 引入 Qt 搜索辅助模块，`test/CMakeLists.txt` 引入测试辅助模块：
 
 ```
 cmake/
+├── MultiConfig.cmake         # 生成器、配置与输出目录
+├── GenerateBuildVersion.cmake # 生成含 Git 提交计数的版本头
+├── ReleaseSymbols.cmake      # 自研目标的 Release 调试符号
+├── SplitDebugInfo.cmake      # Linux 独立调试信息
+├── PrepareBuildTree.cmake    # 共享缓存检查和失效依赖处理
 ├── SetupOpenSSL.cmake        # OpenSSL — 直接使用 third_party/ 缓存
 ├── SetupLibJpegTurbo.cmake   # libjpeg-turbo — 直接使用 third_party/ 缓存
 ├── SetupNvJpeg.cmake         # Windows nvJPEG — third_party/ 缓存
@@ -142,14 +166,13 @@ cmake/
 ├── FindWindowsQt.cmake       # Windows 各盘符常见 Qt SDK 目录搜索
 ├── FilterAppleOpenGL.cmake   # macOS AGL/OpenGL 过滤
 ├── DeployWindowsDlls.cmake   # Windows 运行时 DLL 部署
+├── WindowsPackages.cmake     # Windows 安装版、便携版和原生安装工具
 └── TestHelpers.cmake         # 测试目录使用的 add_rd_test() 辅助函数
 ```
 
-测试定义使用 `add_rd_test()` 函数（封装 `qt_add_executable → target_link_libraries → add_test → set_tests_properties` 全流程），单个测试定义由 ~45 行缩减至 ~8 行。
-
 ## 架构
 
-本项目是基于 Qt 的远程桌面应用。Windows 通过 `windows/unattended/` 下的系统服务接受远程连接，入口为 `Peer.h`。Linux 和 macOS 使用下述进程内服务端，由 `ClientHandlerWorker` 处理握手。所有平台的控制端通过 `ConnectionManager` 协商 RDCP。
+所有平台的控制端通过 `ConnectionManager` 协商 RDCP。Windows 安装版和与开发服务绑定的开发版由 `UnattendedController` 联系系统服务。[Service.cpp](src/unattended/windows/Service.cpp) 管理服务和会话 Agent，[Peer.h](src/unattended/windows/Peer.h) 负责远程握手与消息授权。Windows 便携版和默认开发版使用下述进程内服务端临时共享桌面。Linux 和 macOS 同样使用进程内服务端，由 `ClientHandlerWorker` 处理握手。
 
 ### 依赖注入链（DI）
 
@@ -330,6 +353,8 @@ qCWarning(lcServer) << error.logLabel();      // 推荐
 
 ## 平台特定代码
 
+Windows 的 `UltraDesktopService`、`UltraDesktopAgent`、`UltraDesktopCredentialProvider` 是独立目标，由 [src/unattended/windows/CMakeLists.txt](src/unattended/windows/CMakeLists.txt) 定义。主程序各版本的源码、头文件及翻译扫描均排除 `src/unattended/`。跨模块引用共享头时使用 `#include "unattended/windows/LocalProtocol.h"` 等相对 `src/` 的路径。安装工具只在 Windows 构建，入口见 [packaging/windows/CMakeLists.txt](packaging/windows/CMakeLists.txt)。
+
 输入模拟器有平台变体，位于 `src/server/simulator/` 下按平台分子目录：`windows/`、`macos/`、`linux/`。CMake 自动收集 `.cpp` / `.cc` / `.cxx`，并在 Apple 平台收集 `.mm`；平台选择通过文件内 `#ifdef Q_OS_*` 编译期守卫实现。
 
 ### macOS 平台实现状态
@@ -346,9 +371,10 @@ qCWarning(lcServer) << error.logLabel();      // 推荐
 
 ## 测试
 
-`test/CMakeLists.txt` 当前定义 46 个测试目标，其中 `test_nvjpegdecoder` 仅在 Windows 注册；在 `lrelease` 和 `qtbase_zh_CN.qm` 可用的完整 Qt SDK 环境中，Windows 应注册 46 个，Linux/macOS 应注册 45 个。Linux 已实测 45/45 通过。测试目录按 `app/`、`client/`、`common/`、`core/`、`server/` 和 `integration/` 组织。
+平台、依赖和配置会影响可用测试。用 `ctest --test-dir build/windows -C Debug -N` 查看当前注册清单，按平台及配置替换参数。常规 Qt 测试在 [test/CMakeLists.txt](test/CMakeLists.txt) 中通过 [add_rd_test()](cmake/TestHelpers.cmake) 声明，支持 `EXTRA_SOURCES`、`EXTRA_ENV` 等参数。Windows 验证还须关注以下项目。
 
-- **`add_rd_test()`**：测试目标创建辅助函数（见 `cmake/TestHelpers.cmake`），支持 EXTRA_SOURCES、EXTRA_ENV 等可选参数
+- `test/unattended/windows/` 中的 `UnattendedTest` 和 `AgentClipboardTest` 覆盖服务与会话 Agent。剪贴板测试使用 Qt 离屏平台。
+- [packaging/windows/CMakeLists.txt](packaging/windows/CMakeLists.txt) 将 `test/packaging/windows/test_products.cpp` 注册为 `InstallerProductsTest`。完成两种发布包的构建后，另行运行 [TestPackages.ps1](test/packaging/windows/TestPackages.ps1) 离线检查包内容，命令见[构建指南](docs/BUILD.md#release-调试符号)。离线测试无需安装 MSI 或执行 `-deploy`。
 
 ## 已移除的功能
 
@@ -383,7 +409,7 @@ qCWarning(lcServer) << error.logLabel();      // 推荐
 #include "../../common/..."               // ❌ 禁止
 #include "error/RdError.h"                // ❌ 禁止（依赖额外 -I src/common/）
 ```
-同目录文件使用裸文件名（`"Worker.h"`）。CMake 仅配置 `target_include_directories(... PRIVATE src/)` 一个项目路径。
+同目录文件使用裸文件名（`"Worker.h"`）。引用 `src/` 内的代码时，CMake 统一提供 `src/` 作为项目头文件根目录。生成头目录以及 `packaging/windows/` 内的共享头目录只提供给需要它们的目标。
 
 **分库策略**：
 - **Qt 类型**：用到即 `#include <QtModule/QClass>`，不做前向声明（MOC 兼容）

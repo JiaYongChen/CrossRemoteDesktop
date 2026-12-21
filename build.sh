@@ -16,9 +16,8 @@ show_help() {
   ./build.sh [选项] [-- <额外 CMake 配置参数>...]
 
 选项:
-  -c, --configuration <配置>    Debug、Release、RelWithDebInfo 或 MinSizeRel
-                              （默认：Debug）
-  -B, --build-directory <目录> 构建根目录；实际使用 <目录>/<配置小写>
+  -c, --configuration <配置>    Debug 或 Release，默认为 Debug
+  -B, --build-directory <目录> 构建根目录，两个配置共用 <目录>/<平台>
                               相对路径以项目根目录为基准（默认：build）
   -t, --target <目标>          构建指定目标；可重复使用
   -j, --jobs <数量>            并行任务数，范围 0..1024；0 表示使用 CMake 默认值
@@ -27,10 +26,10 @@ show_help() {
       --test-label <标签>      仅运行指定标签的测试
       --test-regex <正则>      仅运行名称匹配正则的测试
       --configure-only         仅执行 CMake 配置
-      --skip-configure         跳过配置，直接使用对应配置的已有构建目录
-      --rebuild                清理当前配置的构建树，重新配置并构建
+      --skip-configure         跳过配置，直接使用已有的多配置工程
+      --rebuild                重新配置后仅清理和重建所选配置的构建产物
                                不能与 --skip-configure 或 --configure-only 合用
-  -G, --generator <生成器>     指定 CMake 生成器
+  -G, --generator <生成器>     Linux 仅支持 Ninja Multi-Config，macOS 仅支持 Xcode
       --qt-root <目录>         Qt SDK 根目录；相对路径以调用目录为基准
       --prefix-path <目录>     额外 CMAKE_PREFIX_PATH；可重复，相对路径以调用目录为基准
       --cmake-argument <参数>  额外 CMake 配置参数；可重复使用
@@ -51,7 +50,9 @@ show_help() {
   ./build.sh --cmake-argument '-DENABLE_SANITIZERS=address'
 
 说明:
-  默认增量构建。--rebuild 可与 --target、--run-tests 合用，保留其他配置和项目根下的 Debug、Release 输出目录。
+  默认程序输出到 bin/<配置小写>/<平台>，自定义构建根时输出到 <目录>/bin/<配置小写>/<平台>。
+  同一架构和工具链共用一份 CMake 缓存，切换工具链或架构请另选 -B 目录。
+  默认增量构建。--rebuild 可与 --target、--run-tests 合用，保留共享工程、另一配置、用户数据及发布包。
   源码和构建目录由脚本指定，请勿使用额外 CMake 参数覆盖 -S 或 -B。
   macOS 当前仅支持宿主机原生单架构，并需要先补齐对应架构的 third_party 缓存。
 EOF
@@ -271,8 +272,6 @@ done
 case "$configuration" in
     Debug) configuration_directory='debug' ;;
     Release) configuration_directory='release' ;;
-    RelWithDebInfo) configuration_directory='relwithdebinfo' ;;
-    MinSizeRel) configuration_directory='minsizerel' ;;
     *) die "无效构建配置：${configuration}。" ;;
 esac
 
@@ -314,27 +313,57 @@ for cmake_argument in "${cmake_arguments[@]}"; do
     if is_blank "$cmake_argument"; then
         die '--cmake-argument 不能为空。'
     fi
-    if [[ "$cmake_argument" =~ ^[[:space:]]*-([BSHPE]|-(build|install|preset|fresh)(=|$)) ||
-          "$cmake_argument" =~ ^(-D[[:space:]]*)?CMAKE_(HOME_DIRECTORY|CACHEFILE_DIR|SOURCE_DIR|BINARY_DIR)(:[^=]+)?= ]]; then
-        die "额外 CMake 参数不能覆盖脚本的 -S、-B 或配置模式：$cmake_argument"
+    if [[ "$cmake_argument" =~ ^[[:space:]]*-([BSHPEG]|-(build|install|preset|fresh)(=|$)) ||
+          "$cmake_argument" =~ ^(-D[[:space:]]*)?(CMAKE_(HOME_DIRECTORY|CACHEFILE_DIR|SOURCE_DIR|BINARY_DIR|BUILD_TYPE|CONFIGURATION_TYPES|CROSS_CONFIGS|DEFAULT_CONFIGS|DEFAULT_BUILD_TYPE|GENERATOR)|UD_BUILD_ROOT|UD_PLATFORM)(:[^=]+)?= ]]; then
+        die "额外 CMake 参数不能覆盖脚本的 -S、-B、-G 或配置模式：$cmake_argument"
     fi
 done
 
 case "$(uname -s)" in
-    Linux) platform_name='Linux' ;;
-    Darwin) platform_name='macOS' ;;
+    Linux) platform_name='Linux'; platform_directory=linux; required_generator='Ninja Multi-Config' ;;
+    Darwin) platform_name='macOS'; platform_directory=macos; required_generator='Xcode' ;;
     *) die 'build.sh 仅支持 Linux 和 macOS；Windows 请使用 build.ps1。' ;;
 esac
+if [[ -n "$generator" && "$generator" != "$required_generator" ]]; then
+    die "$platform_name 仅支持 $required_generator，无法使用 $generator。"
+fi
+generator=$required_generator
 
 invocation_directory=$(pwd -P)
 script_directory=$(cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 readonly invocation_directory script_directory platform_name
 readonly project_root=$script_directory
 build_root_path=$(resolve_build_root "$build_directory")
-build_path="${build_root_path}/${configuration_directory}"
-for entry in "$build_path" "$build_path/CMakeCache.txt" "$build_path/CMakeFiles"; do
+build_path="${build_root_path}/${platform_directory}"
+bin_root="${build_root_path}/bin"
+if [[ "$build_root_path" == "$project_root/build" ]]; then
+    bin_root="$project_root/bin"
+fi
+output_directory="${bin_root}/${configuration_directory}/${platform_directory}"
+for entry in "$build_path" "$build_path/CMakeCache.txt" "$build_path/CMakeFiles" \
+             "$bin_root" "$bin_root"/{debug,release} "$bin_root"/{debug,release}/"$platform_directory"; do
     [[ ! -L "$entry" ]] || die "构建路径包含符号链接：$entry"
 done
+
+# Changing a compiler can make CMake reset an existing cache. A shared tree
+# must keep its original toolchain even when configuring a different target.
+if [[ -f "$build_path/CMakeCache.txt" ]]; then
+    for ((i=0; i<${#cmake_arguments[@]}; ++i)); do
+        argument=${cmake_arguments[i]}
+        case "$argument" in
+            --toolchain) argument="CMAKE_TOOLCHAIN_FILE=${cmake_arguments[i+1]-}" ;;
+            --toolchain=*) argument="CMAKE_TOOLCHAIN_FILE=${argument#*=}" ;;
+        esac
+        if [[ "$argument" =~ ^(-D[[:space:]]*)?(CMAKE_(TOOLCHAIN_FILE|C_COMPILER|CXX_COMPILER|OBJCXX_COMPILER|OSX_ARCHITECTURES|SYSTEM_PROCESSOR))(:[^=]+)?=(.*)$ ]]; then
+            key=${BASH_REMATCH[2]}
+            requested=${BASH_REMATCH[5]}
+            cached=$(sed -n "s/^$key:[^=]*=//p" "$build_path/CMakeCache.txt")
+            if [[ "$requested" != "$cached" && ! "$requested" -ef "$cached" ]]; then
+                die "已有共享工程的 $key 不匹配，请另选 -B 目录。"
+            fi
+        fi
+    done
+fi
 
 cmake_command=$(command -v cmake) || die '未找到 cmake，请先安装 CMake 3.21+。'
 ctest_command=''
@@ -361,8 +390,9 @@ fi
 printf 'CrossRemoteDesktop %s 构建\n' "$platform_name"
 printf '  源码目录: %s\n' "$project_root"
 printf '  构建根目录: %s\n' "$build_root_path"
-printf '  配置构建目录: %s\n' "$build_path"
+printf '  共享工程目录: %s\n' "$build_path"
 printf '  构建配置: %s\n' "$configuration"
+printf '  CMake 生成器: %s\n' "$generator"
 if [[ -n "$prefix_path_value" ]]; then
     printf '  CMake 前缀: %s\n' "$prefix_path_value"
 fi
@@ -370,10 +400,10 @@ fi
 prepare_arguments=(
     "-DUD_SOURCE_DIR=$project_root"
     "-DUD_BUILD_ROOT=$build_root_path"
+    "-DUD_PLATFORM=$platform_directory"
     "-DUD_CONFIG=$configuration"
     "-DUD_REBUILD=$rebuild"
     "-DUD_SKIP_CONFIGURE=$skip_configure"
-    -DUD_RESET_CACHE=OFF
     -P "$project_root/cmake/PrepareBuildTree.cmake"
 )
 run_command "$cmake_command" "${prepare_arguments[@]}"
@@ -382,11 +412,9 @@ if [[ "$skip_configure" != true ]]; then
     configure_arguments=(
         -S "$project_root"
         -B "$build_path"
-        "-DCMAKE_BUILD_TYPE=${configuration}"
+        -G "$generator"
+        "-DUD_BUILD_ROOT=$build_root_path"
     )
-    if ! is_blank "$generator"; then
-        configure_arguments+=(-G "$generator")
-    fi
     if [[ -n "$prefix_path_value" ]]; then
         configure_arguments+=("-DCMAKE_PREFIX_PATH=${prefix_path_value}")
     fi
@@ -394,7 +422,7 @@ if [[ "$skip_configure" != true ]]; then
 
     run_command "$cmake_command" "${configure_arguments[@]}"
 elif [[ ! -f "${build_path}/CMakeCache.txt" ]]; then
-    die "指定了 --skip-configure，但配置构建目录中不存在 CMakeCache.txt：${build_path}"
+    die "指定了 --skip-configure，但共享工程中不存在 CMakeCache.txt：${build_path}"
 fi
 
 if [[ "$configure_only" == true ]]; then
@@ -406,6 +434,9 @@ build_arguments=(
     --build "$build_path"
     --config "$configuration"
 )
+if [[ "$rebuild" == true ]]; then
+    build_arguments+=(--clean-first)
+fi
 if ((${#targets[@]} > 0)); then
     build_arguments+=(--target "${targets[@]}")
 fi
@@ -438,14 +469,10 @@ if [[ "$run_tests" == true ]]; then
     )
 fi
 
-output_configuration='Release'
-if [[ "$configuration" == 'Debug' ]]; then
-    output_configuration='Debug'
-fi
 if [[ "$platform_name" == 'macOS' ]]; then
-    application_path="${project_root}/${output_configuration}/UltraDesktop.app/Contents/MacOS/UltraDesktop"
+    application_path="${output_directory}/UltraDesktop.app/Contents/MacOS/UltraDesktop"
 else
-    application_path="${project_root}/${output_configuration}/UltraDesktop"
+    application_path="${output_directory}/UltraDesktop"
 fi
 built_application=false
 if ((${#targets[@]} == 0)); then
