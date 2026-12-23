@@ -10,11 +10,11 @@ metadata:
 
 # 应用版本与通信协议版本
 
-**任何后续应用 Major 升级，都必须事先取得用户针对该次升级的明确手动确认。** 用户同意实施功能、修改协议、提交或推送，均不能代替大版本升级确认。当前这批改动保留已确认的 `5.0.0`。
+**任何后续应用 Major 升级，都必须事先取得用户针对该次升级的明确手动确认。** 用户同意实施功能、修改协议、提交或推送，均不能代替大版本升级确认。本批修复已确认将内部技术版本升至 `5.0.1`。
 
 ## 应用版本
 
-根目录 [Version.cmake](../../Version.cmake) 是两种版本的唯一配置来源。`ULTRADESKTOP_RELEASE_VERSION` 为发布版本（本批 `1.0.0`），仅按用户明确指定修改。`ULTRADESKTOP_INTERNAL_VERSION` 为内部技术版本（本批 `5.0.0`），由 `project(VERSION ...)`、`PROJECT_VERSION` 和 `APP_VERSION_STR` 传入应用与服务。Qt 应用版本保留三段技术版本，供握手和服务健康检查使用。
+根目录 [Version.cmake](../../Version.cmake) 是两种版本的唯一配置来源。`ULTRADESKTOP_RELEASE_VERSION` 为发布版本（本批 `1.0.0`），仅按用户明确指定修改。`ULTRADESKTOP_INTERNAL_VERSION` 为内部技术版本（本批 `5.0.1`），由 `project(VERSION ...)`、`PROJECT_VERSION` 和 `APP_VERSION_STR` 传入应用与服务。Qt 应用版本保留三段技术版本，供握手和服务健康检查使用。
 
 构建时通过 `git rev-list --count HEAD` 计算编译序号，生成构建目录下的 `generated/BuildVersion.h`。相同提交使用同一序号，切换 HEAD 后增量构建自动重新计算。缺少完整历史或序号超出版本字段范围时明确报错。关于窗口、命令行和日志分别展示发布版本和含编译序号的完整内部版本。Windows 可执行文件的 `ProductVersion` 使用发布版本，`FileVersion` 使用四段内部版本。登录组件 DLL 独立维护，无需随序号变更。
 

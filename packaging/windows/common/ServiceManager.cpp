@@ -12,11 +12,13 @@
 #pragma comment(lib, "KtmW32.lib")
 
 #include "Files.h"
+#include "Pending.h"
 #include "ServicePolicy.h"
 
 namespace Native {
 namespace {
 using ServicePolicy::Approval;
+using ServicePolicy::ComServer;
 using ServicePolicy::Preview;
 using ServicePolicy::Registration;
 using ScHandle = std::unique_ptr<SC_HANDLE__, decltype(&CloseServiceHandle)>;
@@ -165,17 +167,15 @@ struct RegistryBatch {
     }
 };
 
-bool hasCom(const wstring& dll, HANDLE tx = nullptr)
+std::optional<ComServer> readCom(HANDLE tx = nullptr)
 {
     const auto cls = openKey(classKey, 0, tx);
-    if (!cls) return false;
+    if (!cls) return std::nullopt;
     shape(cls.get(), 1, 0, classKey);
     const auto server = openKey(inprocKey, 0, tx);
     if (!server) fail(L"登录预览 COM 注册信息不完整。");
     shape(server.get(), 0, 2, inprocKey);
-    if (!InstallPath::same(readText(server.get(), L""), dll) || readText(server.get(), L"ThreadingModel") != L"Apartment")
-        fail(L"登录预览 COM 注册路径或线程模型不匹配。");
-    return true;
+    return ComServer{readText(server.get(), L""), readText(server.get(), L"ThreadingModel")};
 }
 
 bool hasProvider(HANDLE tx = nullptr)
@@ -188,9 +188,7 @@ bool hasProvider(HANDLE tx = nullptr)
 }
 
 struct PreviewBatch : RegistryBatch {
-    wstring dll;
-    explicit PreviewBatch(const wstring& root) : dll(root + L"\\UltraDesktopCredentialProvider.dll") {}
-    Preview current() const { return {hasCom(dll, tx.get()), hasProvider(tx.get())}; }
+    Preview current() const { return {readCom(tx.get()), hasProvider(tx.get())}; }
     Key create(const wstring& path) const
     {
         HKEY raw{};
@@ -214,11 +212,17 @@ struct PreviewBatch : RegistryBatch {
     void removeServer() const { erase(inprocKey); }
     void removeClass() const { erase(classKey); }
     void addClass() const { create(classKey); }
-    void addServer() const
+    static void writeServer(HKEY key, const ComServer& server)
     {
-        const auto key = create(inprocKey);
-        writeText(key.get(), L"", dll);
-        writeText(key.get(), L"ThreadingModel", L"Apartment");
+        writeText(key, L"", server.path);
+        writeText(key, L"ThreadingModel", server.model);
+    }
+    void addServer(const ComServer& server) const { writeServer(create(inprocKey).get(), server); }
+    void replaceServer(const ComServer& server) const
+    {
+        const auto key = openKey(inprocKey, KEY_SET_VALUE, tx.get());
+        if (!key) fail(L"登录预览 COM 注册已被其他进程移除。", ERROR_INVALID_STATE);
+        writeServer(key.get(), server);
     }
     void addProvider() const { writeText(create(providerKey).get(), L"", L"UltraDesktop"); }
 };
@@ -237,6 +241,7 @@ struct ServiceManager::Impl {
     ServicePolicy::Transaction transaction;
     ScHandle scm{nullptr, CloseServiceHandle}, service{nullptr, CloseServiceHandle};
     const wstring marker = input.root + L"\\.update.lock";
+    Handle releasing{nullptr, CloseHandle};
     std::string token;
 
     explicit Impl(const ServiceInput& values) : input(values) {}
@@ -288,7 +293,7 @@ struct ServiceManager::Impl {
             shape(key.get(), 0, 0, serviceKey);
         }
         record.preview.provider = hasProvider();
-        record.preview.com = hasCom(input.root + L"\\UltraDesktopCredentialProvider.dll");
+        record.preview.com = readCom();
         record.grantDigest = currentGrant();
         return record;
     }
@@ -308,9 +313,9 @@ struct ServiceManager::Impl {
         }
     }
 
-    void unlock() const
+    void prepareUnlock()
     {
-        const auto file = openFile(marker, GENERIC_READ | DELETE, FILE_SHARE_READ);
+        auto file = openFile(marker, GENERIC_READ | DELETE, FILE_SHARE_READ);
         char buffer[33]{};
         DWORD size{};
         if (!ReadFile(file.get(), buffer, sizeof(buffer), &size, nullptr)
@@ -318,6 +323,15 @@ struct ServiceManager::Impl {
         FILE_DISPOSITION_INFO discard{TRUE};
         if (!SetFileInformationByHandle(file.get(), FileDispositionInfo, &discard, sizeof(discard)))
             fail(L"无法解除服务维护状态。", GetLastError());
+        // Keep the delete-pending marker open through the registry commit.
+        // The service waits for ERROR_FILE_NOT_FOUND, including on rollback.
+        releasing = std::move(file);
+    }
+
+    void unlock()
+    {
+        if (!releasing) prepareUnlock();
+        releasing.reset();
     }
 
     void create()
@@ -352,11 +366,31 @@ struct ServiceManager::Impl {
         if (readApproval(key.get()) != approval) fail(L"无法核对服务绑定信息。");
     }
 
-    void provide(Preview before, Preview after) const
+    void verifyRemnant(const wstring& path, bool deployed) const
     {
-        const Preview current{hasCom(input.root + L"\\UltraDesktopCredentialProvider.dll"), hasProvider()};
+        const auto development = openKey(LR"(SOFTWARE\UltraDesktop\Development)");
+        if (development) {
+            for (const auto* name : {L"Access2", L"Binding1"}) {
+                if (RegQueryValueExW(development.get(), name, nullptr, nullptr, nullptr, nullptr) != ERROR_FILE_NOT_FOUND)
+                    fail(L"仍有开发版授权记录，请先使用原部署工具移除。", ERROR_ALREADY_EXISTS);
+            }
+        }
+        const Pending::Detail::Registry queue;
+        Pending::Detail::verify(path, false, queue);
+        const auto dir = path.substr(0, path.rfind(L'\\'));
+        // Deployment already holds the selected app and service directories.
+        // Other allowed locations are direct children of the pinned Program Files.
+        Handle held{nullptr, CloseHandle};
+        if (!InstallPath::same(dir, input.root) && !InstallPath::same(dir, input.app) && exists(dir))
+            held = pinFolder(dir, Policy::Service);
+        ServicePolicy::checkRetiredFiles(input, dir, deployed, exists);
+    }
+
+    void provide(const Preview& before, const Preview& after) const
+    {
+        const Preview current{readCom(), hasProvider()};
         if (current != before) fail(L"登录预览组件的注册信息已发生变化。", ERROR_INVALID_STATE);
-        PreviewBatch batch(input.root);
+        PreviewBatch batch;
         ServicePolicy::updatePreview(batch, before, after);
     }
 

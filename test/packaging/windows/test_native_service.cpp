@@ -15,7 +15,7 @@ const ServiceInput fresh{LR"(E:\Program Files\UltraDesktop)", fixed, wstring(48,
 
 Registration installed()
 {
-    return {true, {true, true}, wstring(64, L'9'), image(fresh), L"LocalSystem", SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START,
+    return {true, installedPreview(fresh), wstring(64, L'9'), image(fresh), L"LocalSystem", SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START,
             SERVICE_RUNNING, approved(fresh)};
 }
 
@@ -24,6 +24,8 @@ struct Mock {
     ServiceInput input = fresh;
     Registration state;
     bool held{}, unhealthy{}, busy{}, failRemoval{}, startedUnderLock{};
+    bool developmentGrant{}, pendingMove{}, releasing{}, committedUnderLock{};
+    wstring survivingFile;
     unsigned changes{}, previewWrites{};
     char failAt{};
     explicit Mock(bool previous = false, bool uninstall = false)
@@ -33,6 +35,13 @@ struct Mock {
         if (previous) state = installed();
     }
     Registration snapshot() const { return state; }
+    void verifyRemnant(const wstring& path, bool deployed) const
+    {
+        if (developmentGrant) fail(L"development", ERROR_ALREADY_EXISTS);
+        if (pendingMove) fail(L"pending", ERROR_BUSY);
+        checkRetiredFiles(input, path.substr(0, path.rfind(L'\\')), deployed,
+                          [&](const wstring& file) { return InstallPath::same(file, survivingFile); });
+    }
     void setStart(DWORD mode) { ++changes; state.start = mode; }
     void stop()
     {
@@ -45,7 +54,12 @@ struct Mock {
         if (busy || held) fail(L"busy", ERROR_BUSY);
         held = true;
     }
-    void unlock() { held = false; }
+    void prepareUnlock()
+    {
+        if (!held || failAt == 'u') fail(L"marker", ERROR_INVALID_STATE);
+        releasing = true;
+    }
+    void unlock() { held = releasing = false; }
     void create()
     {
         state.service = true;
@@ -59,21 +73,30 @@ struct Mock {
     struct Batch {
         Mock& owner;
         Preview pending = owner.state.preview;
-        bool hasClass = pending.com;
+        bool hasClass = pending.com.has_value();
         Preview current() const { return pending; }
         void step(char which) const { if (owner.failAt == which) fail(L"interrupted", ERROR_ACCESS_DENIED); }
         void removeProvider() { step('P'); pending.provider = false; }
-        void removeServer() { step('S'); pending.com = false; }
+        void removeServer() { step('S'); pending.com.reset(); }
         void removeClass() { step('C'); hasClass = false; }
         void addClass() { step('c'); hasClass = true; }
-        void addServer() { step('s'); pending.com = true; }
+        void addServer(const ComServer& server) { step('s'); pending.com = server; }
+        void replaceServer(const ComServer& server)
+        {
+            pending.com->path = server.path;
+            step('r');
+            pending.com->model = server.model;
+        }
         void addProvider() { step('p'); pending.provider = true; }
         void commit()
         {
+            owner.committedUnderLock = owner.held && owner.releasing;
             step('X');
-            if (hasClass != pending.com) fail(L"partial CLSID");
-            owner.state.preview = pending;
-            ++owner.previewWrites;
+            if (hasClass != pending.com.has_value()) fail(L"partial CLSID");
+            if (owner.state.preview != pending) {
+                owner.state.preview = pending;
+                ++owner.previewWrites;
+            }
         }
     };
     void provide(Preview from, Preview to)
@@ -131,8 +154,137 @@ bool blockedBeforeChanges(Mock machine)
 }
 
 #define CHECK(condition) do { if (!(condition)) { std::cerr << "failed at " << __LINE__ << '\n'; return 1; } } while (false)
+int testPreviewRepair()
+{
+    const wstring legacy = LR"(C:\Program Files\UltraDesktop Unattended)";
+    const wstring former = LR"(C:\Program Files\UltraDesktop)";
+    const Preview orphan{ComServer{previewDll(legacy), L"apartment"}, true};
+    for (const auto& root : {legacy, former, fresh.app, fixed}) {
+        Mock m;
+        m.state.preview = {ComServer{previewDll(root), L"apartment"}, root != former};
+        const auto untouched = m.state.preview;
+        std::vector<wstring> details;
+        m.input.log = [&](const wstring& line) { details.push_back(line); };
+        Transaction tx;
+        tx.prepare(m, fixed);
+        if (root == fixed) m.survivingFile = previewDll(fixed); // staged by us
+        tx.apply(m);
+        CHECK(m.state.preview == untouched && m.previewWrites == 0 && m.startedUnderLock);
+        tx.commit(m);
+        CHECK(m.state.preview == installedPreview(fresh) && m.previewWrites == 1 && !m.held);
+        CHECK(m.committedUnderLock);
+        CHECK(details.back() == L"已修复旧版登录预览组件注册");
+    }
+    for (const auto* name : {L"\\UltraDesktopCredentialProvider.dll", L"\\UltraDesktopCredentialProvider.dll.pending",
+                             L"\\UltraDesktopService.exe", L"\\UltraDesktopAgent.exe", L"\\.update.lock"}) {
+        Mock m;
+        m.state.preview = orphan;
+        m.survivingFile = legacy + name;
+        CHECK(blockedBeforeChanges(m));
+    }
+    for (const auto* root : {LR"(C:\Program Files\UltraDesktop Development)", LR"(D:\Other\UltraDesktop)",
+                             LR"(C:\Program Files\UltraDesktop\..\UltraDesktop)", LR"(\\host\share)"}) {
+        Mock m;
+        m.state.preview = Preview{ComServer{previewDll(root), L"Apartment"}, true};
+        CHECK(blockedBeforeChanges(m));
+    }
+    for (const char reason : {'s', 'g', 'd', 'q', 'a', 'n', 'm', 'f', 't'}) {
+        Mock m(reason == 's');
+        m.state.preview = orphan;
+        if (reason == 'g') m.state.grantDigest.assign(64, L'4');
+        if (reason == 'd') m.developmentGrant = true;
+        if (reason == 'q') m.pendingMove = true;
+        if (reason == 'a') m.state.preview = {ComServer{previewDll(fresh.app), L"Apartment"}, false};
+        if (reason == 'n') {
+            m.input.app = LR"(E:\Custom)";
+            m.state.preview.com->path = previewDll(m.input.app);
+        }
+        if (reason == 'm') m.state.preview.com->model = L"Both";
+        if (reason == 'f') {
+            m.survivingFile = previewDll(fixed);
+            m.state.preview = installedPreview(fresh);
+        }
+        if (reason == 't') m.state.preview.com->path += L".other";
+        CHECK(blockedBeforeChanges(m));
+    }
+    for (const bool wrongPath : {true, false}) {
+        Mock m;
+        m.state.preview = orphan;
+        if (wrongPath) m.state.preview.com->path = LR"(E:\Unknown.dll)";
+        else m.state.preview.com->model = L"Free";
+        Transaction tx;
+        try { tx.prepare(m, fixed); return 1; }
+        catch (const Error& e) {
+            CHECK(e.code == ERROR_INVALID_DATA);
+            CHECK(e.message.find(wrongPath ? L"注册路径" : L"线程模型") != wstring::npos);
+            CHECK(e.message.find(m.state.preview.com->path) != wstring::npos);
+        }
+    }
+    for (const char change : {'p', 'm', 'f', 'a'}) {
+        Mock m;
+        m.state.preview = orphan;
+        Transaction tx;
+        tx.prepare(m, fixed);
+        if (change == 'p') m.state.preview.com->path = previewDll(former);
+        if (change == 'm') m.state.preview.com->model = L"Apartment";
+        if (change == 'f') m.survivingFile = previewDll(legacy);
+        if (change == 'a') m.state.grantDigest.assign(64, L'5');
+        const auto other = m.state;
+        CHECK(rejects([&] { tx.apply(m); }));
+        tx.rollback(m);
+        CHECK(m.state == other && !m.held && !m.previewWrites);
+    }
+    for (bool pending : {false, true}) {
+        Mock m;
+        m.state.preview = installedPreview(fresh);
+        Transaction tx;
+        tx.prepare(m, fixed);
+        if (pending) {
+            m.survivingFile = previewDll(fixed) + L".pending";
+            CHECK(rejects([&] { tx.apply(m); }, ERROR_BUSY));
+            tx.rollback(m);
+        } else {
+            tx.apply(m);
+            tx.commit(m);
+        }
+        CHECK(!m.held && !m.previewWrites && m.state.preview == installedPreview(fresh));
+    }
+    for (const char step : {'h', 'r', 'X', 'p', 'f', 'g', 'a', 'u', 'c'}) {
+        Mock m;
+        m.state.preview = orphan;
+        if (step == 'c') m.state.preview.provider = false;
+        const auto initial = m.state.preview;
+        Transaction tx;
+        tx.prepare(m, fixed);
+        if (step == 'h') {
+            m.unhealthy = true;
+            CHECK(rejects([&] { tx.apply(m); }, ERROR_NOT_READY));
+        } else {
+            tx.apply(m);
+            if (step == 'r' || step == 'X') m.failAt = step; // partial write or KTM commit
+            if (step == 'c') m.failAt = 'p'; // missing provider cannot be created
+            if (step == 'u') m.failAt = 'u'; // cannot prepare marker deletion
+            if (step == 'p') m.state.preview.com->path = previewDll(former);
+            if (step == 'f') m.survivingFile = previewDll(legacy);
+            if (step == 'g') m.state.grantDigest.assign(64, L'7');
+            if (step != 'a') CHECK(rejects([&] { tx.commit(m); }));
+            // 'a' models failure writing the application record before commit.
+        }
+        CHECK(m.held);
+        if (step == 'X') CHECK(m.committedUnderLock);
+        const auto preview = m.state.preview;
+        const auto grant = m.state.grantDigest;
+        tx.rollback(m);
+        CHECK(!m.state.service && !m.held && !m.previewWrites);
+        CHECK(m.state.preview == preview && m.state.grantDigest == grant);
+        if (step != 'p') CHECK(m.state.preview == initial);
+    }
+    return 0;
+}
+
 int run()
 {
+    CHECK(testPreviewRepair() == 0);
     for (const auto mutate : {
         +[](Mock& m) { m.input.managed = false; },
         +[](Mock& m) { m.input.root = L"E:\\Data"; },
@@ -161,7 +313,7 @@ int run()
     for (const auto change : {'g', 'c', 'p'}) {
         Mock m;
         if (change == 'g') m.state.grantDigest.assign(64, L'8');
-        if (change == 'c') m.state.preview.com = true;
+        if (change == 'c') m.state.preview.com = installedPreview(fresh).com;
         if (change == 'p') m.state.preview.provider = true;
         CHECK(blockedBeforeChanges(m));
     }
@@ -314,7 +466,7 @@ int run()
         Transaction tx;
         tx.prepare(m, fixed);
         tx.apply(m);
-        m.state.preview.com = true; // Another registration appeared after our removal.
+        m.state.preview.com = installedPreview(fresh).com; // Another registration appeared after our removal.
         CHECK(rejects([&] { tx.rollback(m); }, ERROR_INVALID_STATE));
         CHECK(m.state.preview.com && !m.state.preview.provider && m.previewWrites == 1);
     }

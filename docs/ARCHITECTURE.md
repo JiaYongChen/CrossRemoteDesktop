@@ -144,8 +144,8 @@ TcpClient 接收 → ProtocolSession 解码帧 → DecodePipeline → DecodeWork
 | 范围 | 维护位置 | 当前规则 |
 |------|----------|----------|
 | 发布版本 | [Version.cmake](../Version.cmake) 的 `ULTRADESKTOP_RELEASE_VERSION` | `1.0.0`，用于产品展示和 Windows 可执行文件的 `ProductVersion` |
-| 技术版本 | [Version.cmake](../Version.cmake) 的 `ULTRADESKTOP_INTERNAL_VERSION` | `5.0.0`，通过 CMake 和 `APP_VERSION_STR` 传给 Qt、RDCP 握手及本机服务 |
-| 完整内部版本 | [GenerateBuildVersion.cmake](../cmake/GenerateBuildVersion.cmake) | `5.0.0.N`，用于诊断和 Windows 可执行文件的 `FileVersion`。编译序号 `N` 取自 `git rev-list --count HEAD` |
+| 技术版本 | [Version.cmake](../Version.cmake) 的 `ULTRADESKTOP_INTERNAL_VERSION` | `5.0.1`，通过 CMake 和 `APP_VERSION_STR` 传给 Qt、RDCP 握手及本机服务 |
+| 完整内部版本 | [GenerateBuildVersion.cmake](../cmake/GenerateBuildVersion.cmake) | `5.0.1.N`，用于诊断和 Windows 可执行文件的 `FileVersion`。编译序号 `N` 取自 `git rev-list --count HEAD` |
 | 远程通信 | [Rdcp.h](../src/common/network/Rdcp.h) | 双方使用相同的协议号（当前为 RDCP 4）且满足彼此的必要能力 |
 | Windows 本机 IPC | [LocalProtocol.h](../src/unattended/windows/LocalProtocol.h) | `Unattended::ProtocolVersion` 保持为 2 |
 | Windows 安装和更新 | [UpdatePolicy.h](../src/unattended/windows/UpdatePolicy.h)、[Registration.h](../packaging/windows/common/Registration.h)、[ServicePolicy.h](../packaging/windows/common/ServicePolicy.h) | 服务按三段技术版本判断兼容性，另行检查组件摘要和健康状态。原生安装维护还核验发布版本和四段内部版本，防止降级 |

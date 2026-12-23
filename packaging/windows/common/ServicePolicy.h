@@ -1,6 +1,7 @@
 #pragma once
 
 #include <exception>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -16,8 +17,14 @@ struct Approval {
     bool operator==(const Approval&) const = default;
 };
 
+struct ComServer {
+    wstring path, model;
+    bool operator==(const ComServer&) const = default;
+};
+
 struct Preview {
-    bool com{}, provider{};
+    std::optional<ComServer> com;
+    bool provider{};
     bool operator==(const Preview&) const = default;
 };
 
@@ -36,6 +43,59 @@ inline wstring image(const ServiceInput& input)
     return L"\"" + input.root + L"\\UltraDesktopService.exe\"";
 }
 
+inline wstring previewDll(const wstring& root)
+{
+    return root + L"\\UltraDesktopCredentialProvider.dll";
+}
+
+inline Preview installedPreview(const ServiceInput& input)
+{
+    return {ComServer{previewDll(input.root), L"Apartment"}, true};
+}
+
+// The caller has checked the machine-wide CLSID, key shapes, ACLs and (when
+// present) the provider name. Never infer ownership from a DLL basename.
+inline void validatePreview(const ServiceInput& input, const Preview& preview)
+{
+    using InstallPath::same;
+    if (!preview.com) {
+        if (!input.managed && preview.provider)
+            fail(L"已有登录预览组件缺少 COM 注册，无法确认归属。请先使用原部署工具移除。", ERROR_ALREADY_EXISTS);
+        return;
+    }
+    const auto& [path, model] = *preview.com;
+    const auto target = previewDll(input.root);
+    const auto programs = input.root.substr(0, input.root.rfind(L'\\'));
+    const bool fixedLegacy = same(path, previewDll(programs + L"\\UltraDesktop Unattended"))
+        || same(path, previewDll(programs + L"\\UltraDesktop"));
+    // A custom path must be the pinned application directory selected for
+    // this install, with both the product CLSID and named provider present.
+    const bool selected = preview.provider && same(path, previewDll(input.app))
+        && same(wstring_view(input.app).substr(input.app.rfind(L'\\') + 1), L"UltraDesktop");
+    if (!same(path, target) && (input.managed || (!fixedLegacy && !selected)))
+        fail(L"登录预览 COM 注册路径不匹配，请先使用原部署工具移除。\r\n已注册　" + path
+             + L"\r\n预期路径　" + target, ERROR_INVALID_DATA);
+    if (!same(model, L"Apartment"))
+        fail(L"登录预览 COM 线程模型不匹配，预期为 Apartment。\r\n当前模型　" + model
+             + L"\r\n组件路径　" + path, ERROR_INVALID_DATA);
+    if (!input.managed && !preview.provider && !fixedLegacy)
+        fail(L"登录预览 COM 注册缺少产品登记，无法确认归属。\r\n" + path, ERROR_ALREADY_EXISTS);
+}
+
+inline void checkRetiredFiles(const ServiceInput& input, const wstring& dir, bool deployed, auto present)
+{
+    const auto pending = previewDll(dir) + L".pending";
+    if (present(pending)) fail(L"旧版登录预览组件仍有待替换文件。\r\n" + pending, ERROR_BUSY);
+    // Only the new service directory may contain our freshly staged service files.
+    if (deployed && InstallPath::same(dir, input.root)) return;
+    for (const auto* name : {L"\\UltraDesktopCredentialProvider.dll", L"\\UltraDesktopService.exe",
+                             L"\\UltraDesktopAgent.exe", L"\\.update.lock"}) {
+        const auto file = dir + name;
+        if (present(file))
+            fail(L"旧版登录预览组件或服务文件仍存在，请先使用原部署工具移除。\r\n" + file, ERROR_ALREADY_EXISTS);
+    }
+}
+
 inline Approval approved(const ServiceInput& input)
 {
     auto build = input.contract + L":" + input.providerHash;
@@ -50,8 +110,9 @@ inline void validate(const ServiceInput& input, const Registration& prior, const
     if (fixedRoot.empty() || !same(input.root, fixedRoot) || !InstallPath::validPath(input.app)
         || InstallPath::overlaps(input.app, input.root))
         fail(L"服务必须安装到独立的系统目录。");
-    if (!input.managed && (prior.service || prior.preview != Preview{} || !prior.grantDigest.empty() || input.uninstall))
-        fail(L"已有服务、登录预览组件或授权记录不属于此安装。请先使用原部署工具移除。", ERROR_ALREADY_EXISTS);
+    if (!input.managed && (prior.service || !prior.grantDigest.empty() || input.uninstall))
+        fail(L"已有服务或授权记录不属于此安装。请先使用原部署工具移除。", ERROR_ALREADY_EXISTS);
+    validatePreview(input, prior.preview);
     const auto full = version(input.fullVersion, 4);
     const auto release = version(input.releaseVersion, 3);
     const auto hexField = [](wstring_view text, size_t length = 64) {
@@ -88,7 +149,7 @@ inline void validate(const ServiceInput& input, const Registration& prior, const
 
 // A failed operation discards the entire batch. In particular, deleting
 // InprocServer32 alone must never leave a half-registered CLSID behind.
-inline void updatePreview(auto& batch, Preview from, Preview to)
+inline void updatePreview(auto& batch, const Preview& from, const Preview& to)
 {
     if (batch.current() != from) fail(L"登录预览组件的注册信息已被其他进程修改。", ERROR_INVALID_STATE);
     if (from.provider && !to.provider) batch.removeProvider();
@@ -97,7 +158,9 @@ inline void updatePreview(auto& batch, Preview from, Preview to)
         batch.removeClass();
     } else if (!from.com && to.com) {
         batch.addClass();
-        batch.addServer();
+        batch.addServer(*to.com);
+    } else if (from.com != to.com) {
+        batch.replaceServer(*to.com);
     }
     if (to.provider && !from.provider) batch.addProvider();
     if (batch.current() != to) fail(L"无法核对登录预览注册信息。");
@@ -131,7 +194,7 @@ class Transaction {
     Registration before;
     enum class Phase { Initial, Preparing, Ready, Applying, Applied, Finished };
     Phase phase = Phase::Initial;
-    bool created{}, changed{}, providerChanged{}, locked{}, starting{};
+    bool created{}, changed{}, providerChanged{}, locked{}, starting{}, repair{};
     Preview applied;
 
 public:
@@ -140,6 +203,11 @@ public:
         if (phase != Phase::Initial) fail(L"服务维护事务已启动。");
         before = machine.snapshot();
         validate(machine.input, before, fixedRoot);
+        repair = !machine.input.managed && before.preview.com.has_value();
+        if (repair) {
+            machine.verifyRemnant(before.preview.com->path, false);
+            reportDetail(machine.input.log, L"检测到已失效的旧版登录预览注册，安装成功后将自动修复");
+        }
         phase = Phase::Preparing;
         if (before.service) {
             machine.setStart(SERVICE_DISABLED);
@@ -159,6 +227,7 @@ public:
             expected.state = SERVICE_STOPPED;
         }
         if (expected != machine.snapshot()) fail(L"服务或登录预览组件的注册信息已发生变化。");
+        if (repair) machine.verifyRemnant(before.preview.com->path, true);
         phase = Phase::Applying;
         if (!machine.input.uninstall) {
             machine.lock();
@@ -173,8 +242,11 @@ public:
             reportDetail(machine.input.log, L"已配置无人值守服务");
         }
         const auto install = !machine.input.uninstall;
-        applied = {install, install};
-        if (before.preview != applied) {
+        if (install) {
+            applied = installedPreview(machine.input);
+            if (!repair && before.preview.com) applied.com = before.preview.com;
+        }
+        if (!repair && before.preview != applied) {
             machine.provide(before.preview, applied);
             providerChanged = true;
             reportDetail(machine.input.log, install ? L"已注册登录预览组件" : L"已注销登录预览组件");
@@ -231,7 +303,19 @@ public:
             machine.remove(&before.grantDigest);
             if (before.service) reportDetail(machine.input.log, L"已注销无人值守服务");
             if (!before.grantDigest.empty()) reportDetail(machine.input.log, L"已撤销无人值守授权");
-        } else machine.unlock();
+        } else {
+            if (repair) {
+                machine.verifyRemnant(before.preview.com->path, true);
+                checkGrant(before.grantDigest, machine.currentGrant());
+                // Validate and hold the maintenance marker until the registry
+                // commit. No later failure should require restoring an old DLL path.
+                machine.prepareUnlock();
+                machine.provide(before.preview, applied);
+            }
+            machine.unlock();
+            locked = false;
+            if (repair) reportDetail(machine.input.log, L"已修复旧版登录预览组件注册");
+        }
         phase = Phase::Finished;
     }
 };
