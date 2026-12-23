@@ -1,0 +1,49 @@
+name: 同步 README 最新版本和下载链接
+
+on:
+  release:
+    types: [published, released, edited, unpublished, deleted]
+  workflow_dispatch:
+  schedule:
+    # 发布后补传附件或手动切换 Latest 时，定期核对当前正式版。
+    - cron: '27 2 * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-readme-release-links
+  cancel-in-progress: false
+
+jobs:
+  update:
+    if: github.repository == 'JiaYongChen/CrossRemoteDesktop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 检出默认分支的文档和同步脚本
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: |
+            /README.md
+            /scripts/update-release-links.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: 核对 GitHub Latest 和 Windows x64 附件
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/$GITHUB_REPOSITORY/releases/latest" | node scripts/update-release-links.mjs
+
+      - name: 仅在下载信息变化时提交 README
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if git diff --quiet -- README.md; then
+            exit 0
+          fi
+          git diff --check -- README.md
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m 'docs: 同步 README 最新版本和 Windows 下载链接' -- README.md
+          git push origin "HEAD:refs/heads/$DEFAULT_BRANCH"

@@ -1,10 +1,18 @@
 # UltraDesktop（极域桌面）
 
+[![最新发布版本][release-badge]](https://github.com/JiaYongChen/CrossRemoteDesktop/releases/latest)　**[Windows x64 安装版（EXE）][windows-setup]** · **[Windows x64 便携版（ZIP）][windows-portable]**
+
+<!-- release-links:start -->
+[release-badge]: https://img.shields.io/badge/Latest-v1.0.0-0969DA?logo=github&logoColor=white
+[windows-setup]: https://github.com/JiaYongChen/CrossRemoteDesktop/releases/download/v1.0.0/UltraDesktop-1.0.0-Windows-x64-Setup.exe
+[windows-portable]: https://github.com/JiaYongChen/CrossRemoteDesktop/releases/download/v1.0.0/UltraDesktop-1.0.0-Windows-x64-Portable.zip
+<!-- release-links:end -->
+
 跨平台远程桌面应用。Windows 安装版支持开机无人值守，便携版可临时共享当前桌面。Linux 和 macOS 在主程序内运行服务端。
 
 ## 版本兼容性
 
-UltraDesktop 当前发布版本为 **1.0.0**，内部技术版本为 **5.0.0**，使用 **RDCP 4**。运行 `UltraDesktop.exe --version` 可查看发布版本和带 Git 编译序号的完整内部版本。控制端和被控端可以运行不同的技术小版本或修订版本。双方需要支持同一通信协议、具备对方要求的必要能力，并达到最低安全技术版本（当前为 5.0.0）。可选功能仅在双方均支持且获得授权时启用。
+UltraDesktop 使用 **RDCP 4**。运行 `UltraDesktop.exe --version` 可查看发布版本和带 Git 编译序号的完整内部版本。控制端和被控端可以运行不同的技术小版本或修订版本。双方需要支持同一通信协议、具备对方要求的必要能力，并达到最低安全技术版本（当前为 5.0.0）。可选功能仅在双方均支持且获得授权时启用。
 
 **旧版 UltraDesktop 4.x 无法连接新版。** 请升级仍在使用 4.x 的电脑。Windows 无人值守服务通过安装程序升级。详见 [RDCP 协商规则](docs/ARCHITECTURE.md#版本与兼容性)。
 
@@ -12,8 +20,8 @@ UltraDesktop 当前发布版本为 **1.0.0**，内部技术版本为 **5.0.0**�
 
 | 需要 | 选择 | 主程序完全退出后 |
 | --- | --- | --- |
-| 开机可连接、锁屏时等待登录、查看系统允许的原生登录画面 | 双击 `UltraDesktop-1.0.0-Windows-x64-Setup.exe`，按 Windows 提示授权 | 系统服务继续运行 |
-| 控制其他电脑，或临时共享已解锁的桌面 | 将 `UltraDesktop-1.0.0-Windows-x64-Portable.zip` 完整解压到自己的可写目录，运行 `UltraDesktop.exe` | 断开临时连接，释放端口 |
+| 开机可连接、锁屏时等待登录、查看系统允许的原生登录画面 | [下载安装版（EXE）][windows-setup]，双击运行并按 Windows 提示授权 | 系统服务继续运行 |
+| 控制其他电脑，或临时共享已解锁的桌面 | [下载便携版（ZIP）][windows-portable]，完整解压到自己的可写目录，运行 `UltraDesktop.exe` | 断开临时连接，释放端口 |
 | 从源码调试 | 常规 Debug、Release 构建均为开发版，默认使用临时被控。测试系统服务时[显式部署](docs/BUILD.md#开发服务) | 默认停止，显式部署的服务继续运行 |
 
 主程序默认安装到 `%ProgramFiles%\UltraDesktop`，首次安装也可填写 `E:\Program Files\UltraDesktop` 等本地专属目录，无需提前创建。安装程序会[核验路径并保护新目录](docs/WINDOWS_LOCK_SCREEN.md#安装升级和修复)，不按所有者或权限列表筛选桌面程序目录及其父目录，也不改动已有权限。已有写权限的账户可能改动程序文件，多人共用的电脑建议使用默认位置。升级沿用原主程序目录。
