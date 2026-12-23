@@ -3,9 +3,9 @@
 [![最新发布版本][release-badge]](https://github.com/JiaYongChen/CrossRemoteDesktop/releases/latest)　**[Windows x64 安装版（EXE）][windows-setup]** · **[Windows x64 便携版（ZIP）][windows-portable]**
 
 <!-- release-links:start -->
-[release-badge]: https://img.shields.io/badge/Latest-v1.0.0-0969DA?logo=github&logoColor=white
-[windows-setup]: https://github.com/JiaYongChen/CrossRemoteDesktop/releases/download/v1.0.0/UltraDesktop-1.0.0-Windows-x64-Setup.exe
-[windows-portable]: https://github.com/JiaYongChen/CrossRemoteDesktop/releases/download/v1.0.0/UltraDesktop-1.0.0-Windows-x64-Portable.zip
+[release-badge]: https://img.shields.io/badge/Latest-v1.0.1-0969DA?logo=github&logoColor=white
+[windows-setup]: https://github.com/JiaYongChen/CrossRemoteDesktop/releases/download/v1.0.1/UltraDesktop-1.0.1-Windows-x64-Setup.exe
+[windows-portable]: https://github.com/JiaYongChen/CrossRemoteDesktop/releases/download/v1.0.1/UltraDesktop-1.0.1-Windows-x64-Portable.zip
 <!-- release-links:end -->
 
 跨平台远程桌面应用。Windows 安装版支持开机无人值守，便携版可临时共享当前桌面。Linux 和 macOS 在主程序内运行服务端。
