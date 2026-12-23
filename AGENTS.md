@@ -15,7 +15,7 @@
 
 ## 版本管理
 
-根目录 [Version.cmake](Version.cmake) 是发布版本和内部技术版本的唯一配置来源。根 `CMakeLists.txt` 引用它，`project(VERSION ...)` 使用三段内部技术版本。本批发布版本为 `1.0.0`，内部技术版本为 `5.0.1`。
+根目录 [Version.cmake](Version.cmake) 是发布版本和内部技术版本的唯一配置来源。根 `CMakeLists.txt` 引用它，`project(VERSION ...)` 使用三段内部技术版本。本批发布版本为 `1.0.1`，内部技术版本为 `5.0.1`。
 
 - **发布版本** `ULTRADESKTOP_RELEASE_VERSION` 仅在用户明确指定时修改，用于对外展示和 Windows 产品版本。只修改发布版本不会递增内部技术版本。
 - **内部技术版本** `ULTRADESKTOP_INTERNAL_VERSION` 由 AI 按实际变更自动评估，依照上文确认规则执行。纯文档、纯测试无需递增。修复、优化和细节调整评估 Patch，新增功能、界面、设置或命令行参数评估 Minor。同一批未发布改动合并评估，只递增一次。仅在重大架构升级或重大不兼容变化时提出 Major 升级，**必须事先取得用户针对该次 Major 升级的单独明确确认**。

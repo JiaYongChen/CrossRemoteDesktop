@@ -233,8 +233,8 @@ cmake -P test/scripts/test_nvjpeg_runtime.cmake
 
 | 默认输出 | 用途 |
 | --- | --- |
-| `distribute/windows/UltraDesktop-1.0.0-Windows-x64-Setup.exe` | 双击安装、升级或修复。包括主程序、系统服务、Agent、只读登录预览组件和 `uninstall.exe` |
-| `distribute/windows/UltraDesktop-1.0.0-Windows-x64-Portable.zip` | 解压到可写目录使用。仅包含便携版主程序和运行依赖，无安装、服务或卸载工具 |
+| `distribute/windows/UltraDesktop-1.0.1-Windows-x64-Setup.exe` | 双击安装、升级或修复。包括主程序、系统服务、Agent、只读登录预览组件和 `uninstall.exe` |
+| `distribute/windows/UltraDesktop-1.0.1-Windows-x64-Portable.zip` | 解压到可写目录使用。仅包含便携版主程序和运行依赖，无安装、服务或卸载工具 |
 
 [WindowsPackages.cmake](../cmake/WindowsPackages.cmake) 分别构建安装版和便携版主程序。[打包脚本](../packaging/windows/Package.ps1) 按清单复制运行库、插件和翻译，不收集开发版 `data/`、程序旁的 `Data/`、服务身份、旧配置、日志或调试文件。请勿直接压缩开发目录作为发布包。可用 `Get-FileHash -Algorithm SHA256 .\distribute\windows\*-Setup.exe` 或对应的 `*-Portable.zip` 比对校验清单。安装目录、命令行参数、旧 MSI 迁移及卸载时的数据选择详见 [Windows 使用说明](WINDOWS_LOCK_SCREEN.md#安装升级和修复)。
 
@@ -362,7 +362,7 @@ Windows 的开发版、安装版和便携版主程序都叫 `UltraDesktop.exe`�
 ```powershell
 ./build.ps1 -configuration Release
 ./build.ps1 -package All
-pwsh -NoProfile -File ./test/scripts/test_release_symbols.ps1 -BuildPath ./build/windows -SetupPath ./distribute/windows/UltraDesktop-1.0.0-Windows-x64-Setup.exe
+pwsh -NoProfile -File ./test/scripts/test_release_symbols.ps1 -BuildPath ./build/windows -SetupPath ./distribute/windows/UltraDesktop-1.0.1-Windows-x64-Setup.exe
 pwsh -NoProfile -File ./test/packaging/windows/TestPackages.ps1 -BuildPath ./build/windows
 ```
 
@@ -372,7 +372,7 @@ pwsh -NoProfile -File ./test/packaging/windows/TestPackages.ps1 -BuildPath ./bui
 
 ```powershell
 ctest --test-dir build/windows -C Release --output-on-failure --no-tests=error -L installer
-$package = '.\distribute\windows\UltraDesktop-1.0.0-Windows-x64-Setup.exe'
+$package = '.\distribute\windows\UltraDesktop-1.0.1-Windows-x64-Setup.exe'
 ./build/windows/distribution/tools/Release/test_setup.exe $package
 ```
 
