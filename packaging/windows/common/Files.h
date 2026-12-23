@@ -13,6 +13,7 @@
 #include <sddl.h>
 
 #include "Manifest.h"
+#include "Transaction.h"
 
 namespace Native {
 inline bool exists(const wstring& path)
@@ -209,6 +210,8 @@ class FileTransaction {
     struct Change {
         wstring path, id;
         Handle backup{nullptr, CloseHandle};
+        wstring temporary{};
+        Handle detached{nullptr, CloseHandle};
     };
     static bool rename(HANDLE file, const wstring& path)
     {
@@ -268,34 +271,63 @@ public:
         if (service) checkSecurity(output.get(), path, Policy::Service);
     }
 
-    bool rollback() noexcept
+    FileRollback rollback() noexcept
     {
-        bool ok = true;
+        return rollback([](HANDLE file) noexcept -> DWORD {
+            FILE_DISPOSITION_INFO discard{TRUE};
+            if (SetFileInformationByHandle(file, FileDispositionInfo, &discard, sizeof(discard)))
+                return ERROR_SUCCESS;
+            const auto error = GetLastError();
+            return error ? error : ERROR_GEN_FAILURE;
+        }, [](DWORD ms) noexcept { Sleep(ms); });
+    }
+
+    FileRollback rollback(auto dispose, auto pause) noexcept
+    {
+        static_assert(noexcept(dispose(HANDLE{})) && noexcept(pause(DWORD{})));
+        FileRollback result;
         for (auto it = changes.rbegin(); it != changes.rend(); ++it) {
             try {
-                Handle replacement{nullptr, CloseHandle};
                 if (!it->id.empty() && exists(it->path)) {
-                    replacement = openFile(it->path, DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ);
-                    if (fileId(replacement.get()) != it->id) { ok = false; continue; }
+                    auto replacement = openFile(it->path, DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ);
+                    if (fileId(replacement.get()) != it->id) { result.restored = false; continue; }
                     // Delete-on-close can leave the original name occupied while a
                     // shared reader holds the file. Free it first, by verified handle.
                     const auto parent = it->path.substr(0, it->path.find_last_of(L'\\'));
-                    if (!rename(replacement.get(), parent + L"\\ud-" + nonce() + L".tmp")) {
-                        ok = false;
+                    it->temporary = parent + L"\\ud-" + nonce() + L".tmp";
+                    if (!rename(replacement.get(), it->temporary)) {
+                        result.restored = false;
                         continue;
                     }
+                    it->detached = std::move(replacement);
                 }
-                if (it->backup && !rename(it->backup.get(), it->path)) ok = false;
-                if (replacement) {
-                    FILE_DISPOSITION_INFO discard{TRUE};
-                    if (!SetFileInformationByHandle(replacement.get(), FileDispositionInfo,
-                                                    &discard, sizeof(discard))) ok = false;
+                if (it->backup && !rename(it->backup.get(), it->path)) result.restored = false;
+            } catch (...) { result.restored = false; }
+        }
+
+        // Restore all original names before waiting. Share one delay budget
+        // across the whole transaction and never reopen a temporary pathname.
+        constexpr std::array<DWORD, 6> delays{0, 20, 50, 100, 200, 300};
+        for (size_t attempt = 0; attempt < delays.size(); ++attempt) {
+            if (attempt) pause(delays[attempt]);
+            bool retry = false;
+            for (auto& change : changes) {
+                if (!change.detached) continue;
+                const DWORD error = dispose(change.detached.get());
+                const bool busy = error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION
+                    || error == ERROR_USER_MAPPED_FILE || error == ERROR_ACCESS_DENIED || error == ERROR_BUSY;
+                if (busy && attempt + 1 < delays.size()) {
+                    retry = true;
+                    continue;
                 }
-            } catch (...) { ok = false; }
+                if (error) result.leftover(change.temporary, error);
+                change.detached.reset();
+            }
+            if (!retry) break;
         }
         changes.clear();
         done = true;
-        return ok;
+        return result;
     }
 
     bool commit() noexcept

@@ -228,6 +228,78 @@ void files(const wstring& root)
     }
 }
 
+void rollbackCleanup(const wstring& root)
+{
+    Workspace dir(root, true);
+    const auto target = dir.root() + L"\\F0001";
+    const auto extra = dir.root() + L"\\F0002";
+    const auto source = dir.root() + L"\\F0003";
+    const auto unrelated = dir.root() + L"\\ud-" + nonce() + L".tmp";
+    const auto original = put(target, "original");
+    const auto replacement = put(source, "replacement");
+    const auto keep = put(unrelated, "other transaction");
+    const auto oldId = fileId(openFile(target).get());
+
+    // A transient mapping can prevent marking a detached image for deletion.
+    // Retry by the same handle, after all names have already been restored.
+    {
+        FileTransaction tx;
+        tx.replace(target, source, &replacement, true, false);
+        DWORD attempts{}, pauses{};
+        HANDLE first{};
+        bool sameHandle = true;
+        const auto result = tx.rollback([&](HANDLE handle) noexcept -> DWORD {
+            if (!first) first = handle;
+            sameHandle &= first == handle;
+            ++attempts;
+            if (attempts == 1) return ERROR_USER_MAPPED_FILE;
+            if (attempts == 2) return ERROR_ACCESS_DENIED;
+            FILE_DISPOSITION_INFO discard{TRUE};
+            return SetFileInformationByHandle(handle, FileDispositionInfo, &discard, sizeof(discard))
+                ? ERROR_SUCCESS : ERROR_GEN_FAILURE;
+        }, [&](DWORD) noexcept { ++pauses; });
+        CHECK(result && result.cleanupDetails.empty() && sameHandle && attempts == 3 && pauses == 2);
+        CHECK(fileId(openFile(target).get()) == oldId);
+        original.verify(target);
+    }
+    for (const DWORD code : {ERROR_SHARING_VIOLATION, ERROR_INVALID_PARAMETER}) {
+        FileTransaction tx;
+        tx.replace(target, source, &replacement, true, false);
+        tx.replace(extra, source, &replacement, false, false);
+        const auto replacedId = fileId(openFile(target).get());
+        const auto extraId = fileId(openFile(extra).get());
+        DWORD attempts{}, pauses{}, elapsed{};
+        const auto result = tx.rollback([&](HANDLE) noexcept {
+            ++attempts;
+            return code;
+        }, [&](DWORD ms) noexcept { ++pauses; elapsed += ms; });
+        CHECK(!result && result.restored && result.cleanupError == code);
+        CHECK(pauses == (code == ERROR_SHARING_VIOLATION ? 5u : 0u));
+        CHECK(attempts == 2 * (1 + pauses) && elapsed <= 700);
+        CHECK(fileId(openFile(target).get()) == oldId && !exists(extra));
+        original.verify(target);
+        CHECK(result.cleanupDetails.find(std::to_wstring(code)) != wstring::npos);
+        // Only remove the two detached files belonging to this fixture.
+        WIN32_FIND_DATAW data{};
+        const auto search = FindFirstFileW((dir.root() + L"\\ud-*.tmp").c_str(), &data);
+        CHECK(search != INVALID_HANDLE_VALUE);
+        const std::unique_ptr<void, decltype(&FindClose)> guard(search, FindClose);
+        unsigned found{};
+        do {
+            const auto path = dir.root() + L"\\" + data.cFileName;
+            if (path == unrelated) continue;
+            const auto id = fileId(openFile(path).get());
+            CHECK(id == replacedId || id == extraId);
+            CHECK(result.cleanupDetails.find(path) != wstring::npos);
+            CHECK(DeleteFileW(path.c_str()));
+            ++found;
+        } while (FindNextFileW(search, &data));
+        CHECK(found == 2 && result.cleanupDetails.find(unrelated) == wstring::npos);
+        keep.verify(unrelated);
+    }
+    CHECK(DeleteFileW(unrelated.c_str()));
+}
+
 void shortcuts(const wstring& root)
 {
     using Microsoft::WRL::ComPtr;
@@ -286,13 +358,13 @@ void shortcuts(const wstring& root)
         FileTransaction tx;
         CHECK(apply(tx, true, true) == ShortcutChange::Updated);
         verify(exe, -101);
-        CHECK(rollback ? tx.rollback() : !tx.commit());
+        CHECK(rollback ? bool(tx.rollback()) : !tx.commit());
         verify(exe, rollback ? 0 : -101);
     }
     for (bool rollback : {true, false}) {
         FileTransaction tx;
         CHECK(apply(tx, true, false) == ShortcutChange::Removed && !exists(path));
-        CHECK(rollback ? tx.rollback() : !tx.commit());
+        CHECK(rollback ? bool(tx.rollback()) : !tx.commit());
         CHECK(exists(path) == rollback);
         if (rollback) verify(exe, -101);
     }
@@ -456,7 +528,7 @@ void directories(const wstring& root)
 struct Job {
     std::string calls;
     char interrupt{}, rollbackFailure{};
-    bool restore = true;
+    FileRollback recovery;
     void step(char c)
     {
         calls.push_back(c);
@@ -470,7 +542,7 @@ struct Job {
     void commit() { step('C'); }
     void stopNew() { step('S'); }
     void restoreRegistration() { step('U'); }
-    bool restoreFiles() { step('B'); return restore; }
+    FileRollback restoreFiles() { step('B'); return recovery; }
     void rollback() { step('O'); }
 };
 
@@ -510,12 +582,27 @@ void sequencing()
             Job job;
             job.interrupt = 'C';
             job.rollbackFailure = rollback;
-            job.restore = rollback != '-';
+            job.recovery.restored = rollback != '-';
             const auto error = failure([&] { transact(job, remove, log); });
             CHECK(lines.size() == 2 && lines.back().starts_with(L"回滚未完成"));
             // Never restart the old service over a partially restored tree.
             CHECK(job.calls == expected + ((rollback == 'B' || rollback == '-') ? "SUB" : "SUBO"));
             CHECK(error.code == ERROR_DISK_FULL && error.message.find(L"回滚未完成") != wstring::npos);
+        }
+        for (bool restored : {true, false}) {
+            lines.clear();
+            Job job;
+            job.interrupt = 'C';
+            job.recovery.restored = restored;
+            const wstring path = LR"(E:\Apps\ud-test.tmp)";
+            job.recovery.leftover(path, ERROR_USER_MAPPED_FILE);
+            const auto error = failure([&] { transact(job, remove, log); });
+            CHECK(job.calls == expected + (restored ? "SUBO" : "SUB"));
+            CHECK(error.code == ERROR_DISK_FULL && error.message.find(L"simulation") != wstring::npos);
+            CHECK(error.message.find(path) != wstring::npos);
+            CHECK(error.message.find(std::to_wstring(ERROR_USER_MAPPED_FILE)) != wstring::npos);
+            CHECK(lines.size() == 3 && lines[1].find(path) != wstring::npos);
+            CHECK(lines.back().starts_with(restored ? L"已恢复原状态" : L"回滚未完成"));
         }
     }
 }
@@ -535,6 +622,7 @@ int main()
             Native::Workspace sandbox(std::wstring(temp, size - 1), true);
             location = sandbox.root();
             files(location);
+            rollbackCleanup(location);
             directories(location);
             shortcuts(location);
             shellIcons(location);

@@ -10,6 +10,25 @@
 namespace Native {
 using DetailLog = std::function<void(const std::wstring&)>;
 
+// A detached copy can remain busy even after every original path was restored.
+// Only the latter determines whether it is safe to restart the former service.
+struct FileRollback {
+    bool restored{true};
+    DWORD cleanupError{};
+    std::wstring cleanupDetails;
+
+    explicit operator bool() const noexcept { return restored && !cleanupError; }
+
+    void leftover(const std::wstring& path, DWORD code) noexcept
+    {
+        if (!cleanupError) cleanupError = code;
+        try {
+            if (!cleanupDetails.empty()) cleanupDetails += L"\r\n";
+            cleanupDetails += L"回滚临时文件清理失败（Windows 错误码 " + std::to_wstring(code) + L"）\r\n" + path;
+        } catch (...) {} // Diagnostics must not interrupt recovery.
+    }
+};
+
 // A display/log failure must never trigger rollback or mask the original error.
 inline void reportDetail(const DetailLog& log, std::wstring_view text, std::wstring_view file = {},
                          bool service = false) noexcept
@@ -57,18 +76,22 @@ void transact(Job& job, bool removing, const DetailLog& log = {})
         bool ok = true;
         try { job.stopNew(); } catch (...) { ok = false; }
         try { job.restoreRegistration(); } catch (...) { ok = false; }
-        bool filesRestored = false;
-        try { filesRestored = job.restoreFiles(); } catch (...) {}
-        if (filesRestored) {
+        FileRollback files;
+        try { files = job.restoreFiles(); } catch (...) { files.restored = false; }
+        if (files.restored) {
             try { job.rollback(); } catch (...) { ok = false; }
         } else ok = false;
-        reportDetail(log, ok ? L"回滚完成" : L"回滚未完成，请保留原目录和备份文件。");
+        if (files.cleanupError) reportDetail(log, files.cleanupDetails);
+        if (!ok) reportDetail(log, L"回滚未完成，请保留原目录和备份文件。");
+        else if (files.cleanupError) reportDetail(log, L"已恢复原状态，部分回滚临时文件未清理。");
+        else reportDetail(log, L"回滚完成");
         Error reason{ERROR_INSTALL_FAILURE, L"安装维护时出现异常。"};
         try { std::rethrow_exception(failure); }
         catch (const Error& original) { reason = original; }
         catch (...) {}
         reason.message = std::wstring(L"失败阶段　") + stage + L"\r\n" + reason.message
             + (ok ? L"\r\n已回滚本次原生安装变更。" : L"\r\n回滚未完成，请保留原目录和备份文件。");
+        if (files.cleanupError) reason.message += L"\r\n" + files.cleanupDetails;
         throw reason;
     }
 }

@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <iostream>
+#include <map>
 #include <set>
 
 using namespace Native;
@@ -27,6 +28,12 @@ void exercisePayload(const Manifest& manifest, const std::wstring& work)
     const auto keep = (client / L"personal.dat").wstring();
     const BYTE original[]{5, 1, 7};
     writeAll(openFile(keep, GENERIC_WRITE, 0, CREATE_NEW).get(), original);
+    const auto personalId = fileId(openFile(keep).get());
+    const auto verifyPersonal = [&] {
+        const auto file = openFile(keep);
+        if (fileId(file.get()) != personalId || hashFile(file.get(), sizeof(original)) != sha(original))
+            fail(L"测试个人文件被替换或修改。\r\n" + keep);
+    };
     FileTransaction install;
     for (const auto& item : manifest.entries) {
         const auto output = path(item);
@@ -52,26 +59,47 @@ void exercisePayload(const Manifest& manifest, const std::wstring& work)
         }
     }
     const auto app = (client / L"UltraDesktop.exe").wstring();
-    const auto installedId = fileId(openFile(app).get());
+    // Repair copies identical bytes. Only the file IDs prove that rollback
+    // restored the originals instead of leaving their replacements in place.
+    std::map<wstring, wstring> installedIds;
     FileTransaction repair;
-    for (const auto& item : manifest.entries)
-        repair.replace(path(item).wstring(), work + L"\\" + item.id, &item, true, false);
+    for (const auto& item : manifest.entries) {
+        const auto output = path(item).wstring();
+        installedIds.emplace(output, fileId(openFile(output).get()));
+        repair.replace(output, work + L"\\" + item.id, &item, true, false);
+    }
     // Make a shared icon reader deterministic even on fast test machines.
     auto reader = openFile(app, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
     const auto replacementId = fileId(reader.get());
-    if (!repair.rollback()) fail(L"整包模拟修复回滚失败。");
+    const auto rollback = repair.rollback();
+    if (!rollback.restored) fail(L"整包模拟回滚未能恢复原文件。\r\n" + rollback.cleanupDetails);
+    const auto& installedId = installedIds.at(app);
     if (replacementId == installedId || fileId(openFile(app).get()) != installedId ||
         fileId(reader.get()) != replacementId) fail(L"原程序未在共享读取期间恢复。");
     reader.reset();
-    std::puts("Verified original EXE identity restored while a reader held the replacement.");
-    FileTransaction removal;
     for (const auto& item : manifest.entries) {
         const auto output = path(item).wstring();
+        if (fileId(openFile(output).get()) != installedIds.at(output))
+            fail(L"回滚后文件标识与原件不符。\r\n" + output);
         item.verify(output);
-        removal.replace(output, {}, nullptr, true, false);
     }
-    if (removal.commit() || hashFile(openFile(keep).get(), sizeof(original)) != sha(original))
-        fail(L"整包模拟卸载未保留个人文件。");
+    verifyPersonal();
+    if (rollback.cleanupError)
+        fail(L"整包模拟已恢复原文件，但临时文件清理失败。\r\n" + rollback.cleanupDetails, rollback.cleanupError);
+    for (const auto& dir : {client, service}) {
+        for (const auto& file : fs::recursive_directory_iterator(dir)) {
+            const auto name = file.path().wstring();
+            if (name != keep && !installedIds.contains(name) && !subfolders.contains(file.path()))
+                fail(L"回滚后发现未清理的文件或目录。\r\n" + name);
+        }
+    }
+    std::printf("Verified %zu restored file IDs and hashes, shared reader, personal file and rollback cleanup.\n",
+                installedIds.size());
+    FileTransaction removal;
+    for (const auto& item : manifest.entries)
+        removal.replace(path(item).wstring(), {}, nullptr, true, false);
+    if (removal.commit()) fail(L"模拟卸载意外要求重启。");
+    verifyPersonal();
     for (const auto& folder : subfolders)
         if (!fs::remove(folder)) fail(L"临时子目录未清空。");
     if (!fs::remove(keep) || !fs::remove(client) || !fs::remove(service)) fail(L"临时目录未清空。");

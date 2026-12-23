@@ -269,12 +269,12 @@ public:
     }
     void stopNew() { if (manager) manager->stopNew(); }
     void restoreRegistration() { if (registered) writeRecord(before); }
-    bool restoreFiles()
+    FileRollback restoreFiles()
     {
-        bool ok = transaction.rollback();
+        auto result = transaction.rollback();
         for (const auto& [original, moved] : retired)
-            if (!MoveFileExW(moved.c_str(), original.c_str(), MOVEFILE_WRITE_THROUGH)) ok = false;
-        return ok;
+            if (!MoveFileExW(moved.c_str(), original.c_str(), MOVEFILE_WRITE_THROUGH)) result.restored = false;
+        return result;
     }
     void rollback() { if (manager) manager->rollback(); }
     DWORD execute()
