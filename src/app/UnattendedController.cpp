@@ -16,6 +16,7 @@
 #include <QtWidgets/QMessageBox>
 
 #include "SettingsDialog.h"
+#include "common/config/AppPaths.h"
 #include "common/config/NetworkConstants.h"
 #include "common/config/RemoteAccessSettings.h"
 #include "common/config/RuntimeProfile.h"
@@ -85,7 +86,9 @@ struct Inspection {
 Inspection inspectInstallation(const QString& version) {
     const auto deployment = UpdatePolicy::registeredDeployment();
     if (!deployment.matchesFrontend(QCoreApplication::applicationFilePath())
-        || deployment.development() != RuntimeProfile::development()) {
+        || deployment.development() != RuntimeProfile::development()
+        || (deployment.development() && deployment.userData({}).compare(
+                AppPaths::dataDirectory(), Qt::CaseInsensitive) != 0)) {
         return {Decision::InvalidInstallation,
                 UnattendedController::tr("应用程序与登记的服务不匹配，请使用安装程序修复或重新部署开发服务。")};
     }
@@ -101,12 +104,12 @@ Inspection inspectInstallation(const QString& version) {
         return {Decision::InvalidInstallation, failure ? qt_error_string(failure)
                 : UnattendedController::tr("服务仍在切换状态或已暂停，请稍后重试。"), {}, failure ? failure : ERROR_SERVICE_CANNOT_ACCEPT_CTRL};
     const QDir destination = QFileInfo(deployment.service).absoluteDir();
-    constexpr auto serviceKey = L"SYSTEM\\CurrentControlSet\\Services\\UltraDesktopService";
+    constexpr auto serviceKey = UpdatePolicy::ServiceKey;
     std::array<wchar_t, MAX_PATH + 3> image{};
     DWORD length = sizeof(image);
     DWORD startup{};
     DWORD size = sizeof(startup);
-    const auto executable = QDir::toNativeSeparators(destination.filePath(QStringLiteral("UltraDesktopService.exe")));
+    const auto executable = QDir::toNativeSeparators(deployment.service);
     auto err = RegGetValueW(HKEY_LOCAL_MACHINE, serviceKey, L"ImagePath",
                             RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, nullptr, image.data(), &length);
     if (err == ERROR_SUCCESS)
@@ -114,7 +117,8 @@ Inspection inspectInstallation(const QString& version) {
     if (err != ERROR_SUCCESS)
         return {Decision::InvalidInstallation, UnattendedController::tr("无法读取服务注册信息。%1").arg(qt_error_string(err)),
                 {}, static_cast<DWORD>(err)};
-    if (QString::fromWCharArray(image.data()).compare('"' + executable + '"', Qt::CaseInsensitive) != 0)
+    if (!deployment.matchesServiceCommand(QString::fromWCharArray(image.data()))
+        || !AppPaths::safeChain(deployment.service))
         return {Decision::InvalidInstallation, UnattendedController::tr("已注册的服务路径与预期安装路径不一致。"), executable};
     const auto provider = QString::fromLatin1(ProviderUpdate::Provider);
     std::array<wchar_t, 64 * 3 + 3> record{};

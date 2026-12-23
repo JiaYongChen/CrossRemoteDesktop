@@ -46,11 +46,10 @@ SettingsDialog::SettingsDialog(SettingsManager *settings,
 #ifdef Q_OS_WIN
 	if (!RuntimeProfile::installed()) m_autoStartMgr = nullptr;
 #else
-	ui->openDataDirectoryBtn->hide();
 	ui->importConfigBtn->hide();
 #endif
 	if (!m_autoStartMgr) ui->startupGroup->hide();
-	setWindowIcon(IconThemeProvider::icon("settings"));
+	setWindowIcon(IconThemeProvider::icon("app"));
 	setupUI();
 	setupConnections();
 	loadSettings();

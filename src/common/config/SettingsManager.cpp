@@ -126,7 +126,7 @@ bool SettingsManager::load()
         // JSON 不存在：仅默认配置路径执行一次性遗留迁移（生产首跑的设计内行为）。
         // 任意其他路径（测试夹具等）绝不触碰宿主机全局遗留存储——
         // 迁移成功落盘会武装 clearLegacyQSettings()，永久擦除宿主机真实遗留设置
-        const bool isDefaultPath = !AppPaths::besideExecutable && m_filePath == AppPaths::configFile();
+        const bool isDefaultPath = !AppPaths::isolatedProfile && m_filePath == AppPaths::configFile();
         bool migrated = false;
         if (isDefaultPath) {
             // 迁移路径沿用旧组织名和应用名，不能随品牌变化。

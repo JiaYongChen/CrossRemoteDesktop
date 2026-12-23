@@ -8,7 +8,7 @@ foreach(mode IN ITEMS Installed Portable)
     string(TOUPPER "${mode}" profile)
     add_executable(${app} EXCLUDE_FROM_ALL
         ${PROJECT_HEADERS} ${PROJECT_SOURCES} resources/resources.qrc
-        resources/windows/UltraDesktop.manifest
+        resources/windows/UltraDesktop.manifest resources/windows/AppIcon.rc
         "${ud_unattended_binary_dir}/CrossRemoteDesktopVersion.rc")
     set_target_properties(${app} PROPERTIES OUTPUT_NAME "UltraDesktop"
         RUNTIME_OUTPUT_DIRECTORY "${ud_packages_root}/${mode}/$<CONFIG>")

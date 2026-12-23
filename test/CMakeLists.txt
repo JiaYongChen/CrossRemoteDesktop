@@ -180,9 +180,48 @@ add_rd_test(TARGET test_threadmanager  NAME ThreadManagerTest
     TIMEOUT 30  LABELS unit threading manager)
 
 # unit / config
+set(_profiles Development)
+if(WIN32)
+    list(APPEND _profiles Installed Portable)
+endif()
+foreach(mode IN LISTS _profiles)
+    string(TOUPPER "${mode}" profile)
+    string(TOLOWER "${mode}" suffix)
+    add_rd_test(TARGET test_profile_${suffix} NAME ${mode}ProfileTest
+        SOURCES common/config/test_profile_paths.cpp
+        LIBRARIES Qt6::Core
+        TIMEOUT 20 LABELS unit config)
+    if(WIN32)
+        target_link_libraries(test_profile_${suffix} PRIVATE shell32 ole32 uuid advapi32)
+    endif()
+    if(mode STREQUAL "Development")
+        # Exercise the same definitions as the application, never its files.
+        target_compile_definitions(test_profile_${suffix} PRIVATE
+            UD_DEVELOPMENT_DATA="${PROJECT_SOURCE_DIR}/data/$<LOWER_CASE:$<CONFIG>>/${_data_platform}"
+            EXPECTED_ROOT="${PROJECT_SOURCE_DIR}" EXPECTED_CONFIG="$<LOWER_CASE:$<CONFIG>>")
+    endif()
+    target_compile_definitions(test_profile_${suffix} PRIVATE UD_MODE_${profile})
+endforeach()
+
+if(WIN32)
+    # Keep AppPaths and the DPAPI helpers in the same mode in every translation
+    # unit. common_test_core is built without a runtime profile.
+    add_rd_test(TARGET test_development_migration NAME DevelopmentMigrationTest
+        SOURCES common/config/test_development_migration.cpp
+        EXTRA_SOURCES ../src/common/config/LocalAccessCode.cpp
+                      ../src/common/crypto/PasswordCrypto.cpp
+                      ../src/common/crypto/SelfSignedCertificate.cpp
+                      ../src/common/logging/LoggingCategories.cpp
+        LIBRARIES Qt6::Core Qt6::Network Qt6::Test OpenSSL::SSL OpenSSL::Crypto
+                  crypt32 advapi32 shell32 ole32 uuid
+        TIMEOUT 30 LABELS unit config migration)
+    target_compile_definitions(test_development_migration PRIVATE
+        UD_MODE_DEVELOPMENT UD_DEVELOPMENT_DATA="${_TEST_OUTPUT_DIR}/development-migration")
+endif()
+
 add_rd_test(TARGET test_settingsmanager_migration  NAME SettingsManagerMigrationTest
     SOURCES common/config/test_settingsmanager_migration.cpp
-    LIBRARIES Qt6::Core Qt6::Test common_test_core
+    LIBRARIES Qt6::Core Qt6::Network Qt6::Test common_test_core
     TIMEOUT 30  LABELS unit config migration)
 
 add_rd_test(TARGET test_settingsmanager_trustedhosts  NAME SettingsManagerTrustedHostsTest
@@ -381,9 +420,6 @@ if(WIN32)
     add_test(NAME ServiceUpdateTest COMMAND powershell.exe -NoProfile -NonInteractive
         -File "${CMAKE_CURRENT_SOURCE_DIR}/app/test_service_update.ps1")
     set_tests_properties(ServiceUpdateTest PROPERTIES TIMEOUT 60 LABELS "integration;app;update")
-    add_test(NAME ServiceLifecycleTest COMMAND powershell.exe -NoProfile -NonInteractive
-        -File "${CMAKE_CURRENT_SOURCE_DIR}/app/test_service_lifecycle.ps1")
-    set_tests_properties(ServiceLifecycleTest PROPERTIES TIMEOUT 60 LABELS "integration;app;update")
     add_rd_test(TARGET test_service_update_diagnostics NAME ServiceUpdateDiagnosticsTest
         SOURCES app/test_service_update_diagnostics.cpp
         EXTRA_SOURCES ../src/app/ServiceUpdateDiagnostics.cpp
@@ -431,6 +467,15 @@ add_rd_test(TARGET test_connectiondialog  NAME ConnectionDialogTest
 if(WIN32)
     target_link_libraries(test_connectiondialog PRIVATE dwmapi iphlpapi wtsapi32)
 endif()
+
+add_rd_test(TARGET test_application_icon NAME ApplicationIconTest
+    SOURCES app/test_application_icon.cpp
+    EXTRA_SOURCES ../resources/resources.qrc
+                  ../src/app/NavPanel.cpp
+                  ../src/app/ConnectionPanel.cpp
+                  ../src/app/ConnectionCard.cpp
+    LIBRARIES Qt6::Core Qt6::Test Qt6::Gui Qt6::Widgets common_test_core
+    TIMEOUT 30 LABELS unit app gui)
 
 # 仅让 AUTOMOC 处理自启动接口，测试文件提供内存实现，避免修改系统自启动项。
 add_rd_test(TARGET test_settingsdialog  NAME SettingsDialogTest

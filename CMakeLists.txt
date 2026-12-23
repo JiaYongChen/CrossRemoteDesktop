@@ -159,8 +159,11 @@ qt_add_executable(CrossRemoteDesktop
 set_target_properties(CrossRemoteDesktop PROPERTIES OUTPUT_NAME "UltraDesktop")
 ud_use_build_version(CrossRemoteDesktop)
 if(APPLE)
+    set_source_files_properties(resources/macos/app.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+    target_sources(CrossRemoteDesktop PRIVATE resources/macos/app.icns)
     set_target_properties(CrossRemoteDesktop PROPERTIES
         MACOSX_BUNDLE TRUE
+        MACOSX_BUNDLE_ICON_FILE "app.icns"
         MACOSX_BUNDLE_BUNDLE_NAME "UltraDesktop"
         MACOSX_BUNDLE_GUI_IDENTIFIER "com.crossremotedesktop.ultradesktop"
         MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
@@ -212,11 +215,12 @@ endif()
 # ── Windows: D3D11 + DXGI + 子系统 + DLL 部署 ──
 if(WIN32)
     target_link_libraries(CrossRemoteDesktop PRIVATE d3d11.lib dxgi.lib dwmapi.lib gdi32.lib user32.lib wtsapi32.lib crypt32 advapi32 shell32 iphlpapi version ole32 uuid)
-    target_compile_definitions(CrossRemoteDesktop PRIVATE UD_MODE_DEVELOPMENT)
     set(ud_unattended_binary_dir "${CMAKE_CURRENT_BINARY_DIR}/unattended")
     add_subdirectory(src/unattended/windows "${ud_unattended_binary_dir}")
+    target_include_directories(CrossRemoteDesktop PRIVATE "${PROJECT_SOURCE_DIR}/resources/windows")
     # Windows 11 24H2 起，从资源管理器启动时无需分配新控制台。保留 Debug 控制台。
     target_sources(CrossRemoteDesktop PRIVATE
+        resources/windows/AppIcon.rc
         "$<$<NOT:$<CONFIG:Debug>>:${CMAKE_CURRENT_SOURCE_DIR}/resources/windows/UltraDesktop.manifest>")
 endif()
 
@@ -225,7 +229,13 @@ rd_deploy_windows_runtime(CrossRemoteDesktop)
 # ============================================================================
 # 编译定义
 # ============================================================================
+# Only the development target knows the source tree. A custom -B changes
+# binaries and build intermediates, never the developer's profile location.
+string(TOLOWER "${RD_PLATFORM_NAME}" _data_platform)
 target_compile_definitions(CrossRemoteDesktop PRIVATE
+    UD_MODE_DEVELOPMENT
+    UD_DEVELOPMENT_DATA="${PROJECT_SOURCE_DIR}/data/$<LOWER_CASE:$<CONFIG>>/${_data_platform}"
+    UD_DEVELOPMENT_BIN="$<TARGET_FILE_DIR:CrossRemoteDesktop>"
     $<$<CONFIG:Debug>:QT_MESSAGELOGCONTEXT>
     APP_VERSION_STR="${PROJECT_VERSION}"
 )
@@ -237,6 +247,16 @@ install(TARGETS CrossRemoteDesktop
     RUNTIME DESTINATION bin
     BUNDLE DESTINATION .
 )
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    include(GNUInstallDirs)
+    install(FILES resources/linux/com.crossremotedesktop.ultradesktop.desktop
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
+    foreach(size IN ITEMS 16 20 24 32 40 48 64 96 128 256 512 1024)
+        install(FILES "resources/icons/app-${size}.png"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/${size}x${size}/apps"
+            RENAME com.crossremotedesktop.ultradesktop.png)
+    endforeach()
+endif()
 
 # ============================================================================
 # 翻译更新目标（lupdate）
@@ -356,10 +376,7 @@ include(cmake/ReleaseSymbols.cmake)
 ud_release_symbols(CrossRemoteDesktop)
 if(WIN32)
     foreach(target IN ITEMS ud_Installed ud_Portable UltraDesktopAgent UltraDesktopService
-            UltraDesktopCredentialProvider ud_uninstall ud_actions ud_wire ud_tls)
+            UltraDesktopCredentialProvider ud_setup ud_uninstall ud_wire ud_tls)
         ud_release_symbols(${target})
     endforeach()
-    add_dependencies(run_all_tests test_installer_products)
-    add_dependencies(run_core_tests test_installer_products)
-    add_dependencies(run_quick_tests test_installer_products)
 endif()

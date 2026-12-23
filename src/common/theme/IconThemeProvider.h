@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QtCore/QSize>
 #include <QtCore/QString>
 #include <QtGui/QIcon>
 
@@ -8,7 +9,7 @@
 /**
  * @brief 图标加载提供器
  *
- * 全局单点管理图标加载路径：统一路由到 :/icons/<name>.svg。
+ * 应用图标按屏幕缩放比例选取内嵌 PNG，功能图标继续使用 SVG。
  */
 class IconThemeProvider
 {
@@ -18,6 +19,12 @@ public:
     /** 加载指定名称的图标 */
     static QIcon icon(const QString &name)
     {
+        if (name == QStringLiteral("app")) {
+            QIcon app;
+            for (const int size : {16, 20, 24, 32, 40, 48, 64, 96, 128, 256, 512, 1024})
+                app.addFile(QStringLiteral(":/icons/app-%1.png").arg(size), QSize(size, size));
+            return app;
+        }
         const QString path = QStringLiteral(":/icons/%1.svg").arg(name);
         QIcon icon(path);
         if (icon.isNull())

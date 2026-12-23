@@ -17,6 +17,9 @@ $scriptFile = Join-Path $root 'src/unattended/windows/Manage-Unattended.ps1'
 $command = @('-NoProfile', '-NonInteractive', '-File', ('"' + $scriptFile + '"'),
              '-Action', $Action, '-Source', ('"' + $source + '"'), '-Configuration', $Configuration)
 if ($Action -eq 'Deploy') {
+    # A custom -B relocates the binaries, never the project's development profile.
+    $profileDirectory = Join-Path $root "data\$($Configuration.ToLowerInvariant())\windows"
+    $command += @('-DevelopmentDataPath', ('"' + $profileDirectory + '"'))
     foreach ($dir in $BuildPath,$source) {
         for ($part = [IO.DirectoryInfo]::new($dir); $part; $part = $part.Parent) {
             if ([IO.File]::GetAttributes($part.FullName) -band [IO.FileAttributes]::ReparsePoint) {

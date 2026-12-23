@@ -2,7 +2,7 @@
 # Read the PE CodeView record and the MSF 7.0 PDB info stream directly.
 # This check is offline and requires neither a debugger nor a symbol server.
 [CmdletBinding()]
-param([string]$BuildPath = (Join-Path $PSScriptRoot '..\..\build\windows'))
+param([string]$BuildPath = (Join-Path $PSScriptRoot '..\..\build\windows'), [string]$SetupPath)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -100,12 +100,17 @@ $images = [ordered]@{
     ud_Installed = "$distribution\Installed\Release\UltraDesktop.exe"
     ud_Portable = "$distribution\Portable\Release\UltraDesktop.exe"
     ud_uninstall = "$distribution\tools\Release\uninstall.exe"
-    ud_actions = "$distribution\tools\Release\ud_actions.dll"
+    ud_setup = "$distribution\tools\Release\Setup.exe"
 }
 foreach ($target in $images.Keys) {
     $binary = $images[$target]
     $pdb = Join-Path "$symbols\$target" ([IO.Path]::GetFileNameWithoutExtension($binary) + '.pdb')
     $id = Get-ImageId $binary
     if ((Get-PdbId $pdb) -ne $id) { throw "PDB GUID or age mismatch for $target" }
+    if ($target -eq 'ud_setup' -and $SetupPath) {
+        $package = (Resolve-Path -LiteralPath $SetupPath).ProviderPath
+        if ((Get-ImageId $package) -ne $id) { throw "Setup package changed the PDB GUID or age: $package" }
+        Write-Host "Verified packaged Setup ($id)"
+    }
     Write-Host "Verified $target ($id)"
 }

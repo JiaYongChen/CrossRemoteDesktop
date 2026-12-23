@@ -96,6 +96,7 @@ protected=(Debug/config.json Release/config.json build/bin/Debug/config.json bui
            build/debug/CMakeCache.txt build/windows/debug/cmake/CMakeCache.txt build/windows/debug/bin/Data/config.json
            "bin/debug/$platform/config.json" "bin/debug/$platform/Data/config.json"
            "bin/release/$platform/config.json" "bin/release/$platform/Data/config.json"
+           "data/debug/$platform/config.json" "data/release/$platform/config.json"
            build/_archive/keep.txt distribute/windows/SHA256SUMS.txt)
 for file in 'src/keep header.h' 'src/old header.h' "${protected[@]}"; do
     mkdir -p "$project/${file%/*}"
@@ -170,6 +171,7 @@ reject_build --rebuild --build-directory "$project"
 reject_build --rebuild --build-directory "$project/build/bin"
 reject_build --rebuild --build-directory "$debug_bin"
 reject_build --rebuild --build-directory "$debug_bin/Data"
+reject_build --rebuild --build-directory "$project/data/debug"
 reject_build --rebuild --build-directory "$project/build/_archive"
 reject_build --rebuild --build-directory "$project/distribute/windows"
 reject_build --rebuild --cmake-argument "-B$fixture/redirect"

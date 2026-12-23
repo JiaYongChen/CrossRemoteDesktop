@@ -612,8 +612,48 @@ Remote technical version %1, RDCP %2</translation>
         <translation>An unknown error occurred. The application will exit.</translation>
     </message>
     <message>
-        <source>无法安全访问数据目录或迁移旧版身份。请检查目录权限和原身份文件。</source>
-        <translation>Could not safely access the data folder or migrate your previous device identity. Check the folder permissions and the original identity files.</translation>
+        <source>新旧数据目录中的身份、配置或历史记录存在冲突。已保留两份数据，请核对后再启动。</source>
+        <translation>The old and new data folders contain conflicting identities, settings, or connection history. Both copies have been kept. Review them before starting the app again.</translation>
+    </message>
+    <message>
+        <source>无法确认旧数据的所有者。请使用原 Windows 账户启动。</source>
+        <translation>The owner of the old data could not be verified. Start the app with the original Windows account.</translation>
+    </message>
+    <message>
+        <source>旧数据归管理员组所有。找不到可供当前账户验证的旧识别码或设备身份，已停止迁移。</source>
+        <translation>The Administrators group owns the old data. Migration stopped because the current account could not verify an access code or device identity.</translation>
+    </message>
+    <message>
+        <source>Windows 拒绝访问以下路径。请确认当前账户可以读取旧数据并写入目标目录。</source>
+        <translation>Windows denied access to the path below. Make sure your account can read the old data and write to the destination folder.</translation>
+    </message>
+    <message>
+        <source>无法锁定迁移目录。请关闭其他程序实例并检查写入权限。</source>
+        <translation>The migration folder could not be locked. Close any other instances and check write permissions.</translation>
+    </message>
+    <message>
+        <source>无法核验或保存迁移完成标记。请检查标记文件和目录权限。</source>
+        <translation>The migration marker could not be verified or saved. Check the marker file and folder permissions.</translation>
+    </message>
+    <message>
+        <source>无法读取迁移文件。请检查文件是否被占用或在迁移期间发生变化。</source>
+        <translation>The migration file could not be read. Check whether it is in use or changed during migration.</translation>
+    </message>
+    <message>
+        <source>旧文件格式无效或当前账户无法解密。请核对原文件和登录账户。</source>
+        <translation>The old file has an invalid format or cannot be decrypted by this account. Check the file and sign-in account.</translation>
+    </message>
+    <message>
+        <source>无法写入迁移文件。请检查目标目录权限和磁盘空间。</source>
+        <translation>The migration file could not be saved. Check the destination folder permissions and available disk space.</translation>
+    </message>
+    <message>
+        <source>无法核验迁移路径。请检查访问权限、链接和文件类型。</source>
+        <translation>The migration path could not be verified. Check access permissions, links, and file types.</translation>
+    </message>
+    <message>
+        <source>无法创建或访问数据目录。请检查路径、目录归属及当前账户的读写权限。</source>
+        <translation>Could not create or access the data folder. Check the path, the folder owner, and whether your account can read and write to it.</translation>
     </message>
 </context>
 <context>

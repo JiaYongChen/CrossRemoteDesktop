@@ -13,10 +13,6 @@
   <property name="windowTitle">
    <string>极域桌面</string>
   </property>
-  <property name="windowIcon">
-   <iconset resource="../../resources/resources.qrc">
-    <normaloff>:/icons/app.svg</normaloff>:/icons/app.svg</iconset>
-  </property>
   <widget class="QWidget" name="centralWidget">
    <layout class="QHBoxLayout" name="mainLayout">
     <property name="spacing">

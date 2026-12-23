@@ -13,6 +13,10 @@ if ($parseErrors.Count) { throw ($parseErrors -join [Environment]::NewLine) }
 foreach ($name in 'Initialize-UpdateDiagnostics', 'Get-UpdateFileHolders', 'Get-UpdateErrorCode', 'Write-UpdateEvent',
          'Test-ProviderCompatibility', 'Get-ProviderDisposition', 'Assert-ProviderQueueClear', 'Set-UpdateStage', 'Get-ProbeFailure',
          'Get-ServiceTechnicalVersion', 'Assert-ServiceUpgrade',
+         'Get-DevelopmentParents', 'Get-DevelopmentItem', 'Assert-DevelopmentDataPath', 'Initialize-DevelopmentDirectoryApi',
+         'Assert-DevelopmentAcl', 'Assert-DevelopmentDataOwner', 'Assert-DevelopmentStore', 'Assert-DevelopmentLegacyStore',
+         'Initialize-DevelopmentStore', 'Undo-DevelopmentStore', 'Remove-InstalledFiles',
+         'Get-UpdateApproval', 'Save-UpdateApproval', 'Restore-UpdateApproval',
          'Get-PackageFiles', 'Assert-LocalItem', 'Test-ReleaseFiles', 'Get-FileDigest',
          'Get-VerifiedFrontend', 'Get-VerifiedDigests', 'Copy-NewPackage', 'New-UpdateLock', 'Invoke-ServiceUpdate') {
     $definitions = @($ast.EndBlock.Statements | Where-Object {
@@ -33,6 +37,10 @@ foreach ($name in 'Initialize-UpdateDiagnostics', 'Get-UpdateFileHolders', 'Get-
     . ([scriptblock]::Create($definition.Extent.Text))
 }
 
+$readDevelopmentItem = (Get-Command Get-DevelopmentItem -CommandType Function).ScriptBlock
+$readApproval = (Get-Command Get-UpdateApproval -CommandType Function).ScriptBlock
+$writeApproval = (Get-Command Save-UpdateApproval -CommandType Function).ScriptBlock
+$restoreApproval = (Get-Command Restore-UpdateApproval -CommandType Function).ScriptBlock
 $script:Diagnostics = $null
 Initialize-UpdateDiagnostics
 $files = @('UltraDesktopService.exe', 'UltraDesktopAgent.exe', 'UltraDesktopCredentialProvider.dll',
@@ -77,17 +85,20 @@ function Get-TestSnapshot([string]$Directory) {
 
 function Get-ServicePhase { return $script:phase }
 
-# Do not load the registry, process identity or system reboot queue implementations.
+# Service update scenarios use a synthetic registration. Exercise the actual
+# approval functions separately against an in-memory key.
 function Get-UpdateApproval { return $script:approval }
 function Save-UpdateApproval([string]$ProviderHash, [string]$OldHash) {
     if ($ProviderCase -eq 'approval failure') {
         # Only the first value reached storage. Leave the original snapshot intact for rollback.
-        $script:approval = [pscustomobject]@{ FrontendSHA256 = $frontend; ProviderBuild = $script:approval.ProviderBuild }
+        $script:approval = [pscustomobject]@{ FrontendSHA256 = $frontend; ProviderBuild = $script:approval.ProviderBuild
+                                            DevelopmentDataPath = $DevelopmentDataPath }
         throw 'Simulated partial approval failure'
     }
     $record = "${ProviderContract}:$ProviderHash"
     if ($OldHash) { $record += ":$OldHash" }
-    $script:approval = [pscustomobject]@{ FrontendSHA256 = $frontend; ProviderBuild = $record }
+    $script:approval = [pscustomobject]@{ FrontendSHA256 = $frontend; ProviderBuild = $record
+                                        DevelopmentDataPath = $DevelopmentDataPath }
 }
 function Restore-UpdateApproval($OldApproval) { $script:approval = $OldApproval }
 function Test-ProviderQueue($ProviderPath) { return $script:queued }
@@ -115,6 +126,9 @@ function Stop-UpdateService {
 }
 
 function Start-UpdateService {
+    if ($script:updateStage -eq 'start' -and $script:approval.DevelopmentDataPath -cne $DevelopmentDataPath) {
+        throw 'Profile was not registered before service startup.'
+    }
     $script:starts++
     if ($script:failRestore -and $script:starts -eq 2) { throw 'Simulated restart failure during rollback.' }
     $script:phase = 'Running'
@@ -187,6 +201,75 @@ function Test-Diagnostics {
         if ((Get-ProbeFailure $code) -notmatch $reasons[$code - 1]) { throw "Missing probe reason: $code" }
     }
     Write-Output 'PASS diagnostic stream and probe reasons'
+}
+
+function Test-ProbeDiagnostics {
+    # Exercise the real retry loop in local scope. Only the simulated child
+    # process below can be started and no service query or sleep is performed.
+    $probe = @($ast.EndBlock.Statements | Where-Object {
+        $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq 'Test-UpdatedService'
+    })
+    if ($probe.Count -ne 1) { throw 'Expected one health probe definition.' }
+    foreach ($command in $probe[0].Body.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.CommandAst]
+    }, $true)) {
+        if ($command.GetCommandName() -notin 'Get-ServicePhase','Join-Path','Start-Process','Start-Sleep','Get-ProbeFailure') {
+            throw 'Unexpected command in the service health probe.'
+        }
+    }
+    . ([scriptblock]::Create($probe[0].Extent.Text))
+    $ExpectedVersion = '5.0.0'
+    function Get-ServicePhase {
+        $run.Attempts++
+        if ($run.Attempts -gt 1 -and $issue -eq 'NOT_RUNNING') { return 'Stopped' }
+        return 'Running'
+    }
+    function Start-Sleep([int]$Milliseconds) {
+        if ($Milliseconds -ne 250) { throw 'Unexpected probe delay.' }
+    }
+    function Start-Process([string]$FilePath, [string[]]$ArgumentList, [string]$WindowStyle,
+                           [string]$WorkingDirectory, [switch]$PassThru, [string]$ErrorAction) {
+        if ($FilePath -ne (Join-Path $fixtureRoot 'UltraDesktopService.exe') -or $WorkingDirectory -ne $fixtureRoot -or
+            ($ArgumentList -join ' ') -cne '--check-update 5.0.0' -or $WindowStyle -ne 'Hidden' -or !$PassThru) {
+            throw 'Unexpected health probe command.'
+        }
+        # A failed first attempt must never leak its exit code into a later result.
+        $outcome = if ($run.Attempts -eq 1) { 'EXIT' } else { $issue }
+        if ($outcome -eq 'LAUNCH') { throw [ComponentModel.Win32Exception]::new(5, 'Simulated launch failure') }
+        $code = if ($outcome -eq 'EXIT') { 7 } elseif ($outcome -eq 'SUCCESS') { 0 }
+        $child = [pscustomobject]@{ ExitCode = $code; HasExited = $outcome -ne 'TIMEOUT' }
+        Add-Member -InputObject $child -MemberType ScriptMethod -Name WaitForExit -Value {
+            param($Milliseconds)
+            if ($Milliseconds -ne 3000) { throw 'Unexpected health probe timeout.' }
+            return $this.HasExited
+        }
+        Add-Member -InputObject $child -MemberType ScriptMethod -Name Kill -Value { $this.HasExited = $true }
+        Add-Member -InputObject $child -MemberType ScriptMethod -Name Dispose -Value { $run.Disposed++ }
+        $run.Launched++
+        return $child
+    }
+    Initialize-UpdateDiagnostics
+    if ($script:probeIssue -cne '' -or $null -ne $script:probeExit) { throw 'Probe state not initialized.' }
+    foreach ($issue in 'EXIT','NOT_RUNNING','TIMEOUT','NO_EXIT','LAUNCH','SUCCESS') {
+        $run = @{ Attempts = 0; Launched = 0; Disposed = 0 }
+        $success = $false
+        $caught = $false
+        try { $success = Test-UpdatedService }
+        catch [ComponentModel.Win32Exception] {
+            if ($_.Exception.NativeErrorCode -ne 5) { throw }
+            $caught = $true
+        }
+        $expectedIssue = if ($issue -eq 'SUCCESS') { '' } else { $issue }
+        $attempts = if ($issue -eq 'EXIT') { 5 } else { 2 }
+        $exitCode = if ($issue -eq 'EXIT') { 7 }
+        if ($success -ne ($issue -eq 'SUCCESS') -or $caught -ne ($issue -eq 'LAUNCH') -or
+            $run.Attempts -ne $attempts -or $run.Launched -ne $run.Disposed -or
+            $script:probeIssue -cne $expectedIssue -or $exitCode -ne $script:probeExit) {
+            throw "Invalid service health result for $issue"
+        }
+    }
+    Write-Output 'PASS service health categories, retry isolation and launch exception preservation'
 }
 
 function Test-ServiceVersions {
@@ -347,7 +430,9 @@ function Test-UpdateCase([string]$CaseName, [string]$InitialPhase = 'Running',
         $mixed[2] = $original.Split('|')[2]
         $script:probeSnapshot = $mixed -join '|'
     }
-    $previousApproval = [pscustomobject]@{ FrontendSHA256 = ('c' * 64); ProviderBuild = $previousBuild }
+    $DevelopmentDataPath = "$caseRoot\data\release\windows"
+    $previousApproval = [pscustomobject]@{ FrontendSHA256 = ('c' * 64); ProviderBuild = $previousBuild
+                                         DevelopmentDataPath = $null }
     $script:approval = $previousApproval
     $script:phase = $InitialPhase
     $script:starts = 0
@@ -428,6 +513,10 @@ function Test-UpdateCase([string]$CaseName, [string]$InitialPhase = 'Running',
         throw "Unexpected output or failure reported in $CaseName"
     }
     if ([IO.File]::ReadAllText($sentinel) -cne $marker) { throw "Authorization changed in $CaseName" }
+    if (($failure -and $null -ne $approval.DevelopmentDataPath) -or
+        (!$failure -and $approval.DevelopmentDataPath -cne $DevelopmentDataPath)) {
+        throw "Wrong development data registration after $CaseName"
+    }
     if ((Get-TestSnapshot $Source) -cne $newSnapshot) { throw "Source was modified in $CaseName" }
     if ($failure -and ($queued -or $rebootRequired -or [IO.File]::Exists("$provider.pending") -or
         $approval.FrontendSHA256 -ne $previousApproval.FrontendSHA256 -or $approval.ProviderBuild -ne $previousBuild -or
@@ -513,6 +602,176 @@ function Test-UpdateCase([string]$CaseName, [string]$InitialPhase = 'Running',
     Write-Output "PASS $CaseName"
 }
 
+function Assert-DevelopmentRejected([scriptblock]$Attempt, [string]$Message) {
+    try { $null = & $Attempt }
+    catch {
+        if ($_.Exception.Message -notlike $Message) { throw }
+        return
+    }
+    throw "Expected rejection matching $Message"
+}
+
+function Test-DevelopmentApproval {
+    $serviceKey = 'fixture-only'
+    $values = @{}
+    $types = @{}
+    $key = [pscustomobject]@{ Values = $values; Types = $types }
+    $key | Add-Member ScriptMethod GetValue { param($Name) return $this.Values[$Name] }
+    $key | Add-Member ScriptMethod GetValueKind { param($Name) return $this.Types[$Name] }
+    function Get-Item([string]$LiteralPath) {
+        if ($LiteralPath -cne 'fixture-only') { throw 'Unexpected key read' }
+        return $key
+    }
+    function New-ItemProperty($LiteralPath,$Name,$PropertyType,$Value,[switch]$Force) {
+        if ($LiteralPath -cne 'fixture-only') { throw 'Unexpected key write' }
+        $values[$Name] = $Value
+        $types[$Name] = $PropertyType
+    }
+    function Remove-ItemProperty($LiteralPath,$Name) {
+        if ($LiteralPath -cne 'fixture-only') { throw 'Unexpected key removal' }
+        $values.Remove($Name)
+        $types.Remove($Name)
+    }
+    function Get-VerifiedFrontend { return $frontend }
+    $Source = "$fixtureRoot\custom\bin\release\windows"
+    $DevelopmentDataPath = "$fixtureRoot\data\release\windows"
+    & $writeApproval ('1' * 64) '' -NewService
+    if ($values.DeploymentKind -cne 'Development' -or $values.DevelopmentDataPath -cne $DevelopmentDataPath -or
+        $types.DevelopmentDataPath -cne 'String') { throw 'Wrong initial deployment registration' }
+    foreach ($hadPath in $true,$false) {
+        if (!$hadPath) { $values.Remove('DevelopmentDataPath') }
+        $old = & $readApproval
+        $DevelopmentDataPath = "$fixtureRoot\data\debug\windows"
+        & $writeApproval ('2' * 64) ''
+        if ($values.DevelopmentDataPath -cne $DevelopmentDataPath) { throw 'Update did not register new path' }
+        & $restoreApproval $old
+        if ($values.ContainsKey('DevelopmentDataPath') -ne $hadPath -or
+            $values['DevelopmentDataPath'] -cne $old.DevelopmentDataPath -or
+            $types.MigrateLegacyUserData -cne 'DWord') { throw 'Incorrect registration rollback' }
+    }
+    $values.DeploymentKind = 'Installed'
+    Assert-DevelopmentRejected { & $writeApproval ('3' * 64) '' } 'Unexpected development service registration*'
+    Assert-DevelopmentRejected { & $restoreApproval $old } 'Cannot restore an unrelated service*'
+    if ($values.ContainsKey('DevelopmentDataPath')) { throw 'Installed service was modified' }
+    Write-Output 'PASS development binding, rollback with and without prior REG_SZ, installed service isolation'
+}
+
+function Test-DevelopmentStorage {
+    # Only visit actual files inside our fixture. Model all volume ancestors,
+    # ACLs and the directory creation API without requiring an elevated token.
+    $descriptors = @{}
+    Initialize-DevelopmentDirectoryApi
+    $drive = [IO.Path]::GetPathRoot($fixtureRoot)
+    $actualVolume = $true
+    function Assert-DevelopmentVolume([string]$Path) {
+        if (!$actualVolume -or $Path -ne $drive) { throw 'Unexpected volume root' }
+    }
+    function Get-DevelopmentInstallDirectory { return "$fixtureRoot\old program" }
+    $private = 'O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'
+    $public = "$private(A;OICI;GRGX;;;BU)"
+    $inherited = 'O:SYG:SYD:(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;0x1301bf;;;BU)'
+    $foreign = 'O:BUG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'
+    function Get-Acl([string]$LiteralPath) {
+        $sddl = if ($descriptors.ContainsKey($LiteralPath)) { $descriptors[$LiteralPath] } else { $public }
+        $descriptor = [Security.AccessControl.DirectorySecurity]::new()
+        $descriptor.SetSecurityDescriptorSddlForm($sddl)
+        return $descriptor
+    }
+    function Get-DevelopmentItem([string]$Path, [switch]$File) {
+        if ($Path.StartsWith("$fixtureRoot\")) { return & $readDevelopmentItem $Path -File:$File }
+        if ("$fixtureRoot\".StartsWith($Path)) { return $true }
+        throw "Unexpected file lookup: $Path"
+    }
+    $common = "$fixtureRoot\Common"
+    $store = "$common\UltraDesktop-Development-Service"
+    function New-DevelopmentStoreDirectory($Path) {
+        if ($Path -cne $store) { throw "Unexpected store creation at $Path" }
+        $null = [IO.Directory]::CreateDirectory($Path)
+        $descriptors[$Path] = $private
+    }
+    $project = "$fixtureRoot\source project"
+    $scripts = "$project\src\unattended\windows"
+    $null = [IO.Directory]::CreateDirectory($scripts)
+    foreach ($cfg in 'Debug','Release') {
+        $build = $cfg.ToLowerInvariant()
+        $data = "$project\data\$build\windows"
+        $bin = "$fixtureRoot\custom\bin\$build\windows"
+        $null = [IO.Directory]::CreateDirectory($bin)
+        Assert-DevelopmentDataPath $scripts $cfg $data $bin
+        Assert-DevelopmentRejected { Assert-DevelopmentDataPath $scripts $cfg "$bin\Data" $bin } 'Unexpected development profile*'
+        if ([IO.Directory]::Exists($data)) { throw 'Deployment created user data' }
+    }
+    $null = [IO.Directory]::CreateDirectory($common)
+    $descriptors[$drive] = "$public(A;;0x1301bf;;;AU)"
+    $actualVolume = $false
+    Assert-DevelopmentRejected { Initialize-DevelopmentStore $common } 'Unexpected volume root'
+    $actualVolume = $true
+    Assert-DevelopmentAcl $drive -Ancestor
+    foreach ($mask in '0x40','0x40000','0x80000') {
+        $descriptors[$drive] = "$public(A;;$mask;;;AU)"
+        Assert-DevelopmentRejected { Initialize-DevelopmentStore $common } 'Unsafe development service ACL*'
+    }
+    $descriptors[$drive] = "$public(A;;0x1301bf;;;AU)"
+    $descriptors[$common] = $descriptors[$drive]
+    Assert-DevelopmentRejected { Initialize-DevelopmentStore $common } 'Unsafe development service ACL*'
+    $descriptors[$common] = "$public(A;;0x40;;;AU)"
+    Assert-DevelopmentRejected { Initialize-DevelopmentStore $common } 'Unsafe development service ACL*'
+    $descriptors[$common] = "$public(A;;0x12019f;;;WD)(A;;0x116;;;BU)"
+    Assert-DevelopmentRejected { Assert-DevelopmentAcl $common -Ancestor } 'Unsafe development service ACL*'
+    $null = New-Item -ItemType Junction -Path $store -Target $project
+    try { Assert-DevelopmentRejected { Initialize-DevelopmentStore $common } 'Unexpected link*' }
+    finally { [IO.Directory]::Delete($store, $false) }
+    $created = Initialize-DevelopmentStore $common
+    if ($created -cne $store) { throw 'Wrong storage path' }
+    Undo-DevelopmentStore $created
+    if ([IO.Directory]::Exists($store)) { throw 'Empty new store survived rollback' }
+    $created = Initialize-DevelopmentStore $common
+    $descriptors[$store] = $foreign
+    Assert-DevelopmentRejected { Initialize-DevelopmentStore $common } 'Untrusted development service data owner*'
+    $descriptors[$store] = $inherited
+    if ($null -ne (Initialize-DevelopmentStore $common)) { throw 'Existing store journalled for deletion' }
+    [IO.File]::WriteAllText("$store\unexpected", 'keep')
+    Assert-DevelopmentRejected { Initialize-DevelopmentStore $common } 'Unexpected item*'
+    [IO.File]::Delete("$store\unexpected")
+    $identity = "$store\identity.bin"
+    [IO.File]::WriteAllText($identity, 'current')
+    $descriptors[$identity] = $foreign
+    Assert-DevelopmentRejected { Initialize-DevelopmentStore $common } 'Untrusted development service data owner*'
+    $descriptors[$identity] = $public
+    $link = "$fixtureRoot\identity-link"
+    $null = New-Item -ItemType HardLink -Path $link -Target $identity
+    try { Assert-DevelopmentRejected { Initialize-DevelopmentStore $common } 'Unexpected file link*' }
+    finally { [IO.File]::Delete($link) }
+    if ($null -ne (Initialize-DevelopmentStore $common)) { throw 'Existing store journalled for deletion' }
+    Undo-DevelopmentStore $created
+
+    $destination = "$fixtureRoot\old program"
+    $developerBin = "$project\bin\debug\windows"
+    $null = [IO.Directory]::CreateDirectory("$developerBin\Data\service")
+    [IO.File]::WriteAllText("$developerBin\Data\service\identity.bin", 'developer profile')
+    Assert-DevelopmentRejected { Assert-DevelopmentLegacyStore $developerBin } 'Unexpected development service directory*'
+    $legacy = "$destination\Data\service"
+    $null = [IO.Directory]::CreateDirectory($legacy)
+    $descriptors["$destination\Data"] = $descriptors[$legacy] = $descriptors["$legacy\identity.bin"] = $inherited
+    [IO.File]::WriteAllText("$legacy\identity.bin", 'previous')
+    $files = @('UltraDesktopService.exe')
+    New-TestBinary "$destination\$($files[0])" 2 1
+    Assert-DevelopmentRejected { Assert-DevelopmentLegacyStore $destination -RetainedOnly } 'Unexpected files*'
+    $descriptors[$destination] = $inherited
+    Assert-DevelopmentRejected { Assert-DevelopmentLegacyStore $destination } 'Unsafe development service ACL*'
+    $descriptors[$destination] = $public
+    $descriptors["$legacy\identity.bin"] = $foreign
+    Assert-DevelopmentRejected { Assert-DevelopmentLegacyStore $destination } 'Untrusted development service data owner*'
+    $descriptors["$legacy\identity.bin"] = $inherited
+    Assert-DevelopmentLegacyStore $destination
+    Remove-InstalledFiles
+    Assert-DevelopmentLegacyStore $destination -RetainedOnly
+    if ([IO.File]::ReadAllText("$developerBin\Data\service\identity.bin") -cne 'developer profile' -or
+        [IO.File]::ReadAllText("$legacy\identity.bin") -cne 'previous' -or
+        [IO.File]::ReadAllText($identity) -cne 'current') { throw 'Deployment cleanup damaged a service identity' }
+    Write-Output 'PASS custom build root, machine ownership, inherited grants, links, rollback, retained development identities'
+}
+
 function Test-InstallPackage([string]$Build, [switch]$RejectDigest) {
     $files = Get-PackageFiles $Build
     $caseRoot = Join-Path $fixtureRoot "install $Build $RejectDigest"
@@ -542,6 +801,8 @@ function Test-InstallPackage([string]$Build, [switch]$RejectDigest) {
 }
 
 try {
+    Test-DevelopmentApproval
+    Test-DevelopmentStorage
     Test-ServiceVersions
     Test-LegacyProviderCompatibility
     Test-InstallPackage 'Debug'
@@ -553,6 +814,7 @@ try {
     $frontendDigest = Get-VerifiedFrontend $fixtureRoot ''
     if ((Get-VerifiedFrontend $fixtureRoot $frontendDigest) -ne $frontendDigest) { throw 'Frontend identity mismatch' }
     Test-Diagnostics
+    Test-ProbeDiagnostics
     Test-HolderQueryFailure
     New-TestBinary $frontendPath 3 0
     $rejected = $false

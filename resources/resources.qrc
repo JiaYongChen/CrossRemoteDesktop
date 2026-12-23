@@ -29,7 +29,18 @@
         <file>icons/delete.svg</file>
 
         <!-- 应用图标（不区分主题） -->
-        <file>icons/app.svg</file>
+        <file>icons/app-16.png</file>
+        <file>icons/app-20.png</file>
+        <file>icons/app-24.png</file>
+        <file>icons/app-32.png</file>
+        <file>icons/app-40.png</file>
+        <file>icons/app-48.png</file>
+        <file>icons/app-64.png</file>
+        <file>icons/app-96.png</file>
+        <file>icons/app-128.png</file>
+        <file>icons/app-256.png</file>
+        <file>icons/app-512.png</file>
+        <file>icons/app-1024.png</file>
 
         <!-- 主题样式 -->
         <file>styles/dark.qss</file>

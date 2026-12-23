@@ -2,7 +2,7 @@
 
 本文件为 AI 编码代理（Codex、Claude Code 等）在本仓库中工作时提供指导。
 
-> 最后更新：2026-12-21
+> 最后更新：2026-12-22
 
 ## 修改前必须手动确认
 
@@ -47,11 +47,12 @@ Hooks 配置在 `.claude/settings.json` 的 `hooks` 键中（仅 Claude Code 生
 | 目录 | 职责 |
 | --- | --- |
 | `src/` | 应用、客户端、进程内服务端和公共代码。`src/unattended/windows/` 单独构建无人值守组件，包含服务、Agent、登录预览组件、共享头及 `Manage-Unattended.ps1` |
-| `packaging/windows/` | `Package.ps1`、`WriteMsi.ps1`、`DeployDevelopment.ps1`、共享的 `Products.h` 和构建规则。`installer/` 存放安装操作、资源与维护脚本，`uninstaller/` 存放卸载入口 |
+| `packaging/windows/` | 原生 Win32 安装与卸载工具、`Package.ps1`、`DeployDevelopment.ps1` 和构建规则。`installer/`、`uninstaller/` 存放入口，`common/` 共享清单校验、界面、文件事务、注册与服务管理逻辑 |
 | `resources/` | 应用资源、翻译及平台资源。Windows 应用清单位于 `resources/windows/UltraDesktop.manifest` |
 | `test/` | 按模块保存测试，Windows 无人值守和打包测试分别位于 `test/unattended/windows/`、`test/packaging/windows/` |
 | `cmake/`、`third_party/`、`docs/` | 分别存放构建模块、第三方依赖缓存和项目文档 |
-| `bin/`、`build/`、`distribute/` | 分别存放可运行程序及其数据、工程与编译中间文件、对外发布包。清理构建产物时保护用户数据和已归档的包 |
+| `bin/`、`build/`、`distribute/` | 分别存放可运行程序及依赖、工程与编译中间文件、对外发布包。清理构建产物时保护用户数据和已归档的包 |
+| `data/` | 开发版用户数据，按配置和平台隔离。禁止作为构建根、清理目标、测试夹具或发布包输入，不提交 Git |
 
 ## 构建命令
 
@@ -78,10 +79,12 @@ Hooks 配置在 `.claude/settings.json` 的 `hooks` 键中（仅 Claude Code 生
 ### 工程、配置与输出
 
 - 只支持 **Debug** 和 **Release**，默认 Debug。同一平台、架构和工具链共用一份多配置工程与 CMake 缓存。Windows 使用 Visual Studio，Linux 使用 Ninja Multi-Config，macOS 使用 Xcode。不支持单配置生成器，不传 `CMAKE_BUILD_TYPE`。
-- 默认工程位于 `build/<平台>/`，平台取 `windows`、`linux` 或 `macos`。主程序、运行依赖及各自的 `Data` 位于根目录的 `bin/<配置小写>/<平台>/`。例如 `bin/debug/windows/UltraDesktop.exe` 与 `bin/release/windows/UltraDesktop.exe` 共用 `build/windows/`。
+- 默认工程位于 `build/<平台>/`，平台取 `windows`、`linux` 或 `macos`。主程序与运行依赖位于根目录的 `bin/<配置小写>/<平台>/`。例如 `bin/debug/windows/UltraDesktop.exe` 与 `bin/release/windows/UltraDesktop.exe` 共用 `build/windows/`。
+- 开发版用户数据始终位于源码根目录的 `data/<配置小写>/<平台>/`。`-B` 只改变工程和程序输出位置，同一源码树、平台和配置的多个构建根共享用户数据。保留旧程序目录中的 `Data/`、配置和日志。
 - 平台脚本的 `-B out` 将工程和程序分别放在 `out/<平台>/` 与 `out/bin/<配置小写>/<平台>/`。更换架构、生成器或工具链时选用独立的构建根。直接使用 CMake 时 `-B` 指向包含平台名的完整工程目录。
-- 版本头、服务摘要、安装器输入、翻译和测试二进制按配置隔离。Windows 默认将服务摘要写入 `build/windows/unattended/<配置>/UpdateManifest.h`，安装器输入写入 `build/windows/packaging/<配置>/`。单配置重建使用 `-rebuild` 或 `--rebuild`，保留共享工程、另一配置与用户数据。不得以清空整个构建树代替单配置重建。
+- 版本头、服务摘要、安装工具、翻译和测试二进制按配置隔离。Windows 默认将服务摘要写入 `build/windows/unattended/<配置>/UpdateManifest.h`，安装工具写入 `build/windows/distribution/tools/<配置>/`。单配置重建使用 `-rebuild` 或 `--rebuild`，保留共享工程、另一配置与用户数据。不得以清空整个构建树代替单配置重建。
 - Release 保持优化，匹配的 Windows PDB、Linux `.debug` 或 macOS dSYM 按目标保存在 `build/<平台>/symbols/release/<目标>/`。需要排障时单独归档符号，用户发布包排除调试符号和个人数据。Windows 发布包及校验文件固定写入 `distribute/windows/`。
+- Windows x64 对外只分发单文件安装包和便携 ZIP。`./build.ps1 -package Installer` 生成 `UltraDesktop-<发布版本>-Windows-x64-Setup.exe`，`-package All` 同时生成便携 ZIP 和校验清单 `SHA256SUMS.txt`。只分发打包后的安装程序，禁止直接分发未嵌入 CAB 和清单的链接产物。
 
 以下示例使用 Linux。Windows 和 macOS 请使用各自的平台脚本或[构建指南](docs/BUILD.md)中的生成器和目录。
 
@@ -278,6 +281,20 @@ RemoteDesktopSession（组装 + 生命周期）
 
 ### 配置
 
+Windows x64 安装工具 `ud_setup` 和 `ud_uninstall` 采用原生 Win32 与静态 CRT。`Package.ps1` 将单卷 CAB、独立文件清单及各自的 SHA-256 嵌入安装 EXE，包内不含 MSI、安装脚本或调试文件。安装程序核验资源及逐文件摘要，摘要不能代替发布者签名。交互安装在用户确认后请求提权。安装、升级、修复和卸载共用原生维护逻辑，不调用 PowerShell。
+
+自定义安装路径只控制主程序、卸载入口及桌面运行库。桌面程序目录、文件及父路径不按所有者或 ACL 预检。维护事务固定目录句柄，保留路径、目录 ID、重解析点、硬链接、残留文件和程序摘要检查。新建目录默认受保护，不修改磁盘根及已有目录权限。
+
+正式服务、Agent、登录预览 DLL、独立运行库与受保护的卸载副本固定在 `%ProgramFiles%\UltraDesktop-Service`。安装预检、提权维护、服务运行及客户端连接都需核对相应路径，不得从主程序位置推导服务路径。保留服务程序目录、系统公共目录祖先和注册表的权限检查。
+
+原生安装记录由 HKLM 管理。原生升级和修复须保护既有身份、授权和用户数据。仅在迁移核验通过的旧 MSI 产品时调用系统 `msiexec.exe` 卸载旧产品，保留个人数据。卸载失败或要求重启时停止，不继续部署。原生事务无法还原已经卸载的旧 MSI，迁移后可能需要重新授权。拒绝接管开发服务或独立旧服务。
+
+主程序使用 [AppPaths.h](src/common/config/AppPaths.h) 解析路径。Windows 安装版按用户使用 `%LOCALAPPDATA%\UltraDesktop`，便携版使用 `<解压目录>\Data`，开发版遵循上面的源码根目录规则。Windows 正式和开发服务的设备身份分别位于 `%ProgramData%\UltraDesktop-Service` 和 `%ProgramData%\UltraDesktop-Development-Service`，两套注册表授权独立。`-undeploy` 撤销开发授权，保留新旧开发服务身份。
+
+已有 Windows 用户及服务数据，包括旧迁移来源，均不检查 DACL 模板或改写权限。保留实际读写错误、归属、路径、链接及解密检查。正式和开发服务的身份目录与 `identity.bin` 须归 SYSTEM 或管理员组所有。开发版用户数据目标目录须归当前账户所有。
+
+只有图形界面在核验用户和运行方式后才通过 [ProfileMigration.h](src/common/config/ProfileMigration.h) 按白名单迁移旧用户数据。安装版和开发版从管理员组所有的旧目录或文件迁移数据时，须由当前账户通过 DPAPI 验证同一来源的识别码或设备身份。保留旧文件，遇到冲突停止，禁止覆盖。终端查询不得建目录、迁移或改写数据。Linux 和 macOS 的用户加密密钥及旧日志保留原位。迁移、重建及分发测试只使用隔离数据，详见[构建目录与迁移](docs/BUILD.md#构建目录与迁移)和[Windows 数据目录与导入](docs/WINDOWS_LOCK_SCREEN.md#数据目录与导入)。
+
 运行时配置通过 `SettingsManager` 类管理。编译期常量分布在 6 个域名空间文件中（`src/common/config/`）：
 
 | 文件 | 命名空间 | 领域 |
@@ -374,7 +391,8 @@ Windows 的 `UltraDesktopService`、`UltraDesktopAgent`、`UltraDesktopCredentia
 平台、依赖和配置会影响可用测试。用 `ctest --test-dir build/windows -C Debug -N` 查看当前注册清单，按平台及配置替换参数。常规 Qt 测试在 [test/CMakeLists.txt](test/CMakeLists.txt) 中通过 [add_rd_test()](cmake/TestHelpers.cmake) 声明，支持 `EXTRA_SOURCES`、`EXTRA_ENV` 等参数。Windows 验证还须关注以下项目。
 
 - `test/unattended/windows/` 中的 `UnattendedTest` 和 `AgentClipboardTest` 覆盖服务与会话 Agent。剪贴板测试使用 Qt 离屏平台。
-- [packaging/windows/CMakeLists.txt](packaging/windows/CMakeLists.txt) 将 `test/packaging/windows/test_products.cpp` 注册为 `InstallerProductsTest`。完成两种发布包的构建后，另行运行 [TestPackages.ps1](test/packaging/windows/TestPackages.ps1) 离线检查包内容，命令见[构建指南](docs/BUILD.md#release-调试符号)。离线测试无需安装 MSI 或执行 `-deploy`。
+- [packaging/windows/CMakeLists.txt](packaging/windows/CMakeLists.txt) 注册原生安装测试。打包后，用 `test_setup.exe` 接收成品路径验证解包，再用 [TestPackages.ps1](test/packaging/windows/TestPackages.ps1) 离线核对安装 EXE、CAB、清单、文件摘要及便携 ZIP。[PreviewInstaller.ps1](test/packaging/windows/PreviewInstaller.ps1) 使用 `-WindowPath` 指向 `test_installer_window.exe`。命令见[构建指南](docs/BUILD.md#release-调试符号)。
+- 安装维护改动须验证桌面和服务路径隔离、文件占用、旧 MSI 识别及迁移边界、原生升级和回滚。运行 `installer` 标签下的测试，包括 `NativeServiceTest`、`NativeTransactionTest` 和 `InstallerWindowTest`。使用模拟接口与隔离目录，不操作真实安装、服务、注册表、生产凭据或个人数据。
 
 ## 已移除的功能
 

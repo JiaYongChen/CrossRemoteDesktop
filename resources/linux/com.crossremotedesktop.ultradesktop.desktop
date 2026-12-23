@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=UltraDesktop
+Name[zh_CN]=极域桌面
+Exec=UltraDesktop
+Icon=com.crossremotedesktop.ultradesktop
+Terminal=false
+Categories=Network;RemoteAccess;

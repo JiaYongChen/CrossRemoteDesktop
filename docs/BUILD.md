@@ -94,7 +94,7 @@ PowerShell 参数不区分大小写，原有的 `-RunTests`、`-BuildDirectory`�
 
 ### 构建目录与迁移
 
-平台脚本的 `-B`（`build-directory`）指定构建根目录，默认为 `build/`。脚本自动追加平台名，按需创建共享工程。开发程序、运行依赖和各自的 `Data/` 按配置和平台分开存放。根目录的 `cmake/` 是受版本控制的构建模块源码，请勿清理。
+平台脚本的 `-B`（`build-directory`）指定构建根目录，默认为 `build/`。脚本自动追加平台名，按需创建共享工程。开发程序与运行依赖输出到 `bin/`。开发版用户数据始终位于源码根目录的 `data/`，按配置和平台隔离。根目录的 `cmake/` 是受版本控制的构建模块源码，请勿清理。
 
 ```text
 build/
@@ -107,8 +107,14 @@ bin/
 │   ├── linux/           # UltraDesktop
 │   └── macos/           # UltraDesktop.app
 └── release/             # 同样按平台分开
+data/
+├── debug/               # 各平台的开发版用户数据
+│   ├── windows/
+│   ├── linux/
+│   └── macos/
+└── release/             # 同样按平台分开
 distribute/
-├── windows/             # MSI、便携 ZIP 和 SHA256SUMS.txt
+├── windows/             # 单文件安装 EXE、便携 ZIP 和 SHA256SUMS.txt
 ├── linux/               # 预留
 └── macos/               # 预留
 ```
@@ -117,15 +123,24 @@ distribute/
 | --- | --- | --- |
 | CMake 工程 | `build/<平台>/` | `out/build/<平台>/` |
 | 开发程序 | `bin/<配置小写>/<平台>/` | `out/build/bin/<配置小写>/<平台>/` |
+| 开发版用户数据 | `data/<配置小写>/<平台>/` | `data/<配置小写>/<平台>/` |
 | Release 符号 | `build/<平台>/symbols/release/<目标>/` | `out/build/<平台>/symbols/release/<目标>/` |
 | Windows 发布包 | `distribute/windows/` | `distribute/windows/` |
 
-例如，`./build.ps1 -B out/build -configuration Release` 使用 `out/build/windows/`，主程序位于 `out/build/bin/release/windows/UltraDesktop.exe`。切回 Debug 时继续传入相同的 `-B out/build`。直接调用 CMake 时，`-B` 应指定包含小写平台名的完整工程目录，例如 `-B out/build/windows`。更换生成器、架构、编译器或工具链时，请另选构建根目录。
+例如，`./build.ps1 -B out/build -configuration Release` 使用 `out/build/windows/`，主程序位于 `out/build/bin/release/windows/UltraDesktop.exe`，与默认构建的 Release 共用 `data/release/windows/`。切回 Debug 时继续传入相同的 `-B out/build`，数据改用 `data/debug/windows/`。同一源码树下即使使用不同的构建根，也请避免同时运行同一平台、同一配置的多个开发副本。
+
+直接调用 CMake 时，`-B` 应指定包含小写平台名的完整工程目录，例如 `-B out/build/windows`。更换生成器、架构、编译器或工具链时，请另选构建根目录。不要将 `data/` 或其子目录用作构建根。构建、重建和打包均应保留用户数据及旧目录原件。
+
+**已有开发版数据的迁移**由对应构建输出位置的主程序在首次图形启动时处理。使用原账户启动需要迁移的那份程序，尤其是曾使用多个 `-B` 目录时。新版只核验本次程序对应的旧目录，不遍历其他构建根或配置。
+
+- Windows 开发版将当前程序旁的 `bin/<配置小写>/windows/Data/` 迁移至 `<项目根>/data/<配置小写>/windows/`。目标目录须归当前账户所有。既有目录和文件保留原权限，不检查 DACL 模板。若旧目录或待迁移文件归 `BUILTIN\Administrators` 所有，当前账户须通过 DPAPI 解密并验证该目录中的 `access-code.bin` 或 `identity.bin`。所有待迁移文件仍须逐项通过检查。失败时请按提示的步骤和路径核对[数据归属](WINDOWS_LOCK_SCREEN.md#数据目录与导入)。
+- Linux 和 macOS 只迁移旧程序旁的 `config.json` 和符合命名规则的导入备份。用户加密密钥 `<GenericDataLocation>/UltraDesktop/access-key.bin` 和旧日志保留原位，新日志目录为 `data/<配置小写>/<平台>/logs/`。
+- 迁移保留源文件。已存在且等价的目标文件继续沿用，发现冲突或路径不安全时停止。迁移完成后不再自动导入同一份旧数据。终端查询不触发迁移。
 
 当脚本检测到旧的 `debug/cmake/CMakeCache.txt`、`release/cmake/CMakeCache.txt` 或旧运行目录时，会停止并提示迁移。若要暂时保留原目录，可先用新的 `-B` 路径构建。要切换到默认布局，请按以下步骤迁移。
 
 1. 退出开发程序和正在使用旧工程的 IDE，备份旧平台目录及其两份缓存。例如，将原有的 `build/windows/` 整体移到单独的备份位置，给新工程留出空目录。分别核对旧的 `debug/bin/` 和 `release/bin/` 中的 `Data/`、身份数据、历史记录、`config.json` 和日志。更早的版本还可能使用 `build/bin/Debug/`、`build/bin/Release/` 或仓库根目录的 `Debug/`、`Release/`。
-2. 将个人数据按配置迁到新运行目录，Windows 默认使用 `bin/debug/windows/` 和 `bin/release/windows/`。遇到同名文件先核对并备份，避免覆盖已有数据或混用身份。保留 `distribute/` 和历史发布包。
+2. 分别核对 Debug 与 Release 的旧数据。上面列出的自动迁移只读取匹配的旧位置，更早布局的文件请先保留并按需手动导入配置。不要把旧配置或身份文件直接覆盖到 `data/`。保留 `distribute/` 和历史发布包。
 3. 首次运行平台脚本时省略 `-skip-configure` 或 `--skip-configure`，在新位置生成一份共享工程。旧缓存记录了绝对路径，请勿直接复制为新缓存。分别构建并核对两个配置的程序、数据和日志后再处理旧备份。
 4. Windows 开发版可通过「应用程序设置 → 导入旧配置」[导入旧版配置](WINDOWS_LOCK_SCREEN.md#数据目录与导入)。已部署的开发服务绑定程序路径，迁移后如仍需该服务，请[重新部署](#开发服务)。
 
@@ -183,7 +198,7 @@ cmake --build build/windows --config Release
 | 文件 | 位置 |
 | --- | --- |
 | 服务组件摘要 | `build/windows/unattended/<配置>/UpdateManifest.h` |
-| 安装器输入 | `build/windows/packaging/<配置>/ActionInputs.h` 和同目录的 `Actions.rc` |
+| 原生安装及卸载工具 | `build/windows/distribution/tools/<配置>/`，其中 `Setup.exe` 仍需打包 |
 | 编译后的翻译 | `build/windows/translations/<配置>/` |
 
 可用以下脚本模拟 Visual Studio 安装环境，验证工具链选择和共享缓存保护。
@@ -212,16 +227,22 @@ cmake -P test/scripts/test_nvjpeg_runtime.cmake
 ./build.ps1 -package Portable
 ```
 
-打包使用 Release 配置，要求 x64 Visual Studio 工具链、对应的可再发行运行库、Windows SDK 和含 `lrelease`、`qtbase_zh_CN.qm` 的 Qt SDK。MSI 使用系统的 Windows Installer 接口和 `makecab.exe` 生成。打包本身不安装程序，也不部署服务。每次打包都在项目根目录下的 `distribute/windows/` 中写入所选包及其 `SHA256SUMS.txt`。使用 `-B out/build -package All` 时，打包中间文件位于 `out/build/windows/distribution/`，发布包仍写入 `distribute/windows/`。如需保留旧包，请在重新打包前单独归档。目前只有 Windows 提供打包命令。
+打包使用 Release 配置，要求 x64 Visual Studio 工具链、对应的可再发行运行库、Windows SDK 和含 `lrelease`、`qtbase_zh_CN.qm` 的 Qt SDK。`Installer` 只生成单文件安装 EXE，`Portable` 只生成便携 ZIP，`All` 同时生成两种包。每次打包都会更新 `distribute/windows/SHA256SUMS.txt`，其中只列出本次生成的包。打包本身不安装程序，也不部署服务。
+
+使用 `-B out/build -package All` 时，打包中间文件位于 `out/build/windows/distribution/`，发布包仍写入项目根目录下的 `distribute/windows/`。如需保留旧包，请在重新打包前单独归档。目前只有 Windows 提供打包命令。
 
 | 默认输出 | 用途 |
 | --- | --- |
-| `distribute/windows/UltraDesktop-1.0.0-Windows-x64.msi` | 安装、升级和修复。包括主程序、系统服务、Agent、只读登录预览组件和 `uninstall.exe` |
+| `distribute/windows/UltraDesktop-1.0.0-Windows-x64-Setup.exe` | 双击安装、升级或修复。包括主程序、系统服务、Agent、只读登录预览组件和 `uninstall.exe` |
 | `distribute/windows/UltraDesktop-1.0.0-Windows-x64-Portable.zip` | 解压到可写目录使用。仅包含便携版主程序和运行依赖，无安装、服务或卸载工具 |
 
-[WindowsPackages.cmake](../cmake/WindowsPackages.cmake) 分别构建安装版和便携版主程序。[打包脚本](../packaging/windows/Package.ps1) 按清单复制运行库、插件和翻译，不收集用户的 `Data`、旧配置、日志或调试文件。请勿直接压缩开发目录作为发布包。可使用 `Get-FileHash -Algorithm SHA256 .\distribute\windows\*.msi` 或同样的 ZIP 文件命令比对校验清单。安装目录、旧服务迁移及卸载时的数据选择详见 [Windows 使用说明](WINDOWS_LOCK_SCREEN.md#安装升级和修复)。
+[WindowsPackages.cmake](../cmake/WindowsPackages.cmake) 分别构建安装版和便携版主程序。[打包脚本](../packaging/windows/Package.ps1) 按清单复制运行库、插件和翻译，不收集开发版 `data/`、程序旁的 `Data/`、服务身份、旧配置、日志或调试文件。请勿直接压缩开发目录作为发布包。可用 `Get-FileHash -Algorithm SHA256 .\distribute\windows\*-Setup.exe` 或对应的 `*-Portable.zip` 比对校验清单。安装目录、命令行参数、旧 MSI 迁移及卸载时的数据选择详见 [Windows 使用说明](WINDOWS_LOCK_SCREEN.md#安装升级和修复)。
 
-[WriteMsi.ps1](../packaging/windows/WriteMsi.ps1) 和 [卸载器](../packaging/windows/uninstaller/Uninstall.cpp) 共用 [Products.h](../packaging/windows/Products.h) 中的产品标识。安装器的[资源生成脚本](../packaging/windows/installer/BuildActions.cmake) 将维护、服务生命周期和无人值守管理脚本嵌入 MSI 自定义操作 DLL。修改这些脚本后需重新打包并执行[离线检查](#release-调试符号)。
+安装和卸载工具使用 Win32 与静态 CRT。打包时用系统 `makecab.exe` 创建单卷 MSZIP 压缩的 CAB。脚本把 CAB、CAB 摘要、独立文件清单及清单摘要分别写入安装 EXE 副本的 `RT_RCDATA` 资源 201–204。摘要采用原始 32 字节 SHA-256，用于发现载荷损坏，不能代替发布者签名。**只分发 `distribute/windows/` 下带版本号的成品**，`distribution/tools/Release/Setup.exe` 尚未嵌入资源。
+
+CAB 内使用 `F0001` 等编号。独立[清单](../packaging/windows/common/Manifest.h)采用无 BOM 的 ASCII 和 LF 换行，`UD1` 首行登记发布版本、四段内部版本、服务组件摘要及登录预览接口摘要。每个编号对应目标区域、相对路径、字节数和 SHA-256。区域 `A` 包含主程序、`uninstall.exe` 和桌面依赖，区域 `S` 包含服务、Agent、登录预览 DLL 和独立运行库。服务固定在 `%ProgramFiles%\UltraDesktop-Service`，安装时还会在此保存受保护的卸载程序副本。
+
+变更依赖时，须同步检查桌面与服务两份文件清单、清单解析规则和服务摘要，重新打包并执行[离线检查](#release-调试符号)。安装 EXE 不含 MSI、维护脚本或自定义操作 DLL。仅迁移已核验的旧 MSI 产品时才调用系统卸载旧版。便携 ZIP 不含服务和卸载组件。
 
 #### 开发服务
 
@@ -236,8 +257,9 @@ cmake -P test/scripts/test_nvjpeg_runtime.cmake
 ./build.ps1 -undeploy
 ```
 
-- 开发服务部署到 `%ProgramFiles%\UltraDesktop Development`，使用独立授权和身份。它与正式服务共用同一服务名和登录组件注册位置。已有正式、旧版或归属不明的服务时，开发脚本拒绝接管。仅需测试临时被控时可直接运行开发版，并为它选择未占用的端口。
-- 部署后重新启动对应配置的 `UltraDesktop.exe`，在已解锁的本地控制台完成授权。只有路径匹配的开发程序使用该开发服务。重新编译导致程序或组件摘要改变时，需重新执行 `-deploy`。普通启动不会自动部署或更新服务。移除开发服务后，重新启动开发程序将恢复临时被控。
+- 开发服务部署到 `%ProgramFiles%\UltraDesktop Development`，使用独立授权和身份。服务程序目录仍严格检查权限。新旧服务身份目录及 `identity.bin` 须归 SYSTEM 或管理员组所有，允许保留继承权限和额外授权。正式与开发服务共用同一服务名和登录组件注册位置。已有正式、旧版或归属不明的服务时，开发脚本拒绝接管。仅需测试临时被控时可直接运行开发版，并为它选择未占用的端口。
+- 部署时登记本次开发程序的实际路径和 `<项目根>\data\<配置小写>\windows`。重新启动对应配置的 `UltraDesktop.exe`，在已解锁的本地控制台完成授权。只有路径匹配的开发程序使用该开发服务。重新编译导致程序或组件摘要改变时，需重新执行 `-deploy`。普通启动不会自动部署或更新服务。
+- `-undeploy` 移除开发服务及其登录组件注册，撤销开发授权，保留项目用户数据、`%ProgramData%\UltraDesktop-Development-Service\identity.bin` 和旧开发服务目录下已有的 `Data\service\identity.bin`。再次启动开发程序将恢复临时被控。正式服务的身份及授权独立管理。
 - `-package`、`-deploy`、`-undeploy` 三者互斥，均不可与 `-target`、`-configure-only` 或 `-run-tests` 合用。打包不接受非 Release 配置。部署和移除只接受 Debug、Release，移除还不能组合 `-rebuild` 或 `-skip-configure`。
 
 ### macOS
@@ -333,13 +355,32 @@ Release 保留优化并生成独立调试符号，日志设置入口仍只在 De
 | Linux | `CrossRemoteDesktop/UltraDesktop.debug` | ELF build ID、`.gnu_debuglink` 和调试信息所在文件 |
 | macOS | `CrossRemoteDesktop/UltraDesktop.app.dSYM` | 可执行文件与 dSYM 的架构和 UUID，DWARF 完整性 |
 
-Windows 的开发版、安装版和便携版主程序都叫 `UltraDesktop.exe`。各自的 `UltraDesktop.pdb` 分别位于 `CrossRemoteDesktop/`、`ud_Installed/` 和 `ud_Portable/`，请保留目标目录。以下命令先生成开发版和两种发布包，再离线核验这三个主程序以及服务、Agent、登录预览 DLL、卸载程序和 MSI 自定义操作 DLL，共 8 对二进制与 PDB。包测试会把载荷解到临时目录，按清单检查 MSI、ZIP 内容，核对服务组件摘要并排除调试文件。测试不安装软件或部署服务。
+Windows 的开发版、安装版和便携版主程序都叫 `UltraDesktop.exe`。各自的 `UltraDesktop.pdb` 分别位于 `CrossRemoteDesktop/`、`ud_Installed/` 和 `ud_Portable/`，请保留目标目录。`test_release_symbols.ps1` 核验这三个主程序以及服务、Agent、登录预览 DLL、原生卸载工具和安装工具共 8 对二进制与 PDB。安装工具的符号位于 `ud_setup/Setup.pdb`。
+
+以下命令生成开发版和两种发布包，并离线检查符号及包内容。[TestPackages.ps1](../test/packaging/windows/TestPackages.ps1) 静态读取成品 EXE，检查架构、版本、图标、依赖、资源、CAB 和清单，在临时目录用系统 `expand.exe` 解包，逐项比对安装文件、服务组件摘要、便携 ZIP 及校验清单。测试不启动安装或部署服务。
 
 ```powershell
 ./build.ps1 -configuration Release
 ./build.ps1 -package All
-pwsh -NoProfile -File ./test/scripts/test_release_symbols.ps1 -BuildPath ./build/windows
+pwsh -NoProfile -File ./test/scripts/test_release_symbols.ps1 -BuildPath ./build/windows -SetupPath ./distribute/windows/UltraDesktop-1.0.0-Windows-x64-Setup.exe
 pwsh -NoProfile -File ./test/packaging/windows/TestPackages.ps1 -BuildPath ./build/windows
+```
+
+只重新生成安装包时，可执行 `./build.ps1 -package Installer`，再为上面的 `TestPackages.ps1` 命令添加 `-InstallerOnly`。若已构建开发版 Debug 和 Release，可用 `-IncludeDevelopmentIcons` 一并检查两套开发程序的图标。
+
+先执行上面的 Release 构建，再运行 `installer` 标签下的原生测试，覆盖安装目录、文件占用、服务维护、事务回滚和界面。`NativeServiceTest` 和 `NativeTransactionTest` 采用模拟接口。另向 `test_setup.exe` 传入成品路径可验证实际载荷解包，无需安装。下列示例使用默认构建根。
+
+```powershell
+ctest --test-dir build/windows -C Release --output-on-failure --no-tests=error -L installer
+$package = '.\distribute\windows\UltraDesktop-1.0.0-Windows-x64-Setup.exe'
+./build/windows/distribution/tools/Release/test_setup.exe $package
+```
+
+[PreviewInstaller.ps1](../test/packaging/windows/PreviewInstaller.ps1) 通过 `InstallerWindowTest` 的测试程序，在隔离桌面绘制安装、升级、修复和卸载等页面。截图和控件边界写入系统临时目录下的独立空目录。`-WindowPath` 必须指向测试程序，预览不会启动安装。
+
+```powershell
+$preview = Join-Path $env:TEMP ('UltraDesktop-Preview-' + [guid]::NewGuid().ToString('N'))
+./test/packaging/windows/PreviewInstaller.ps1 -WindowPath ./build/windows/distribution/tools/Release/test_installer_window.exe -OutputDirectory $preview
 ```
 
 Linux 构建使用 `objcopy` 或 `llvm-objcopy` 分离调试信息，检查脚本需要 `readelf`。macOS 由 Xcode 生成 dSYM，检查时调用 `xcrun dwarfdump`。在对应平台补齐工具和第三方缓存后，先执行 `./build.sh --configuration Release`，再运行相应检查。
@@ -382,8 +423,8 @@ bash test/scripts/test_release_symbols.sh build/macos
 ./build.ps1 -run-tests -test-label unit
 ./build.ps1 -target test_threadmanager -run-tests -test-regex ThreadManagerTest
 
-# 单独构建并运行无人值守、Agent 剪贴板和 MSI 产品识别测试
-./build.ps1 -target test_unattended,test_agentclipboard,test_installer_products -run-tests -test-regex '^(UnattendedTest|AgentClipboardTest|InstallerProductsTest)$'
+# 单独构建并运行无人值守和 Agent 剪贴板测试
+./build.ps1 -target test_unattended,test_agentclipboard -run-tests -test-regex '^(UnattendedTest|AgentClipboardTest)$'
 ```
 
 也可在仓库根目录直接调用 CTest。使用 `--test-dir` 让测试结果写入指定工程的 `Testing/`，`-C` 要与已构建的配置一致。以下示例使用 Linux Debug，其他平台请将 `linux` 换成 `windows` 或 `macos`。
@@ -398,7 +439,7 @@ ctest --test-dir build/linux -C Debug --output-on-failure --no-tests=error -R Th
 测试清单随平台、Qt 翻译工具及 SDK 可用性而变化。`ctest --test-dir build/windows -C Release -N` 可列出 Windows Release 注册的测试。Windows 下可单独验证临时被控和服务维护流程。以下测试使用环回连接、模拟桌面或模拟系统接口，真实安装和登录行为另见[实机验收建议](WINDOWS_LOCK_SCREEN.md#验收建议)。
 
 ```powershell
-ctest --test-dir build/windows -C Debug --output-on-failure --no-tests=error -R '^(TemporaryServerTest|ServiceLifecycleTest)$'
+ctest --test-dir build/windows -C Debug --output-on-failure --no-tests=error -R '^(TemporaryServerTest|NativeServiceTest|NativeTransactionTest)$'
 ```
 
 ## IDE 配置

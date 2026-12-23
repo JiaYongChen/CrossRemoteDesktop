@@ -20,13 +20,15 @@
 #include "BuildVersion.h"
 #include "app/WindowsServiceInfo.h"
 #include "client/network/ConnectionManager.h"
-#include "common/crypto/PasswordCrypto.h"
+#include "common/config/ProfileMigration.h"
 #include "common/config/ProtocolConstants.h"
 #include "common/config/SecurityConstants.h"
+#include "common/crypto/PasswordCrypto.h"
 #include "common/error/RdError.h"
 #include "common/network/AccessProof.h"
 #include "common/platform/DeviceIdentity.h"
 #include "common/platform/LoopbackIdentity.h"
+#include "common/platform/ServiceIdentity.h"
 #include "server/service/TcpServer.h"
 #include "unattended/windows/Console.h"
 #include "unattended/windows/ConsoleRecord.h"
@@ -34,10 +36,13 @@
 #include "unattended/windows/Peer.h"
 #include "unattended/windows/ProviderUpdate.h"
 #include "unattended/windows/ServiceHealth.h"
+#include "unattended/windows/ServiceStartup.h"
 #include "unattended/windows/SignInFrame.h"
 #include "unattended/windows/UpdatePolicy.h"
 
+#include <aclapi.h>
 #include <credentialprovider.h>
+#include <sddl.h>
 
 QString Unattended::identityPath() {
     static QTemporaryDir location;
@@ -102,9 +107,9 @@ private slots:
         QVERIFY(!code.isEmpty() && write(oldProfile.filePath("access-code.bin"), code));
         const auto pin = QString(64, 'a') + ".pin";
         QVERIFY(write(oldProfile.filePath(pin), QByteArray(32, 'x')));
-        QVERIFY(write(oldProfile.filePath("config.json"), "must not move"));
+        QVERIFY(write(oldProfile.filePath("config.json"), R"({"ConnectionHistory":[{"host":"example"}]})"));
         QVERIFY(write(oldProfile.filePath("other.pin"), QByteArray(32, 'y')));
-        QVERIFY(migrateUserData(oldProfile.path(), profile.path()));
+        QCOMPARE(ProfileMigration::migrate(oldProfile.path(), profile.path()), ProfileMigration::Result::Success);
         QSslCertificate cert;
         QSslKey key;
         QVERIFY(loadIdentity(cert, key, profile.filePath("identity.bin")));
@@ -113,10 +118,136 @@ private slots:
         QVERIFY(QFile::exists(oldProfile.filePath("access-code.bin")));
         QVERIFY(QFile::exists(profile.filePath(pin)));
         QVERIFY(!QFile::exists(profile.filePath("other.pin")));
-        QVERIFY(!QFile::exists(profile.filePath("config.json")));
+        QVERIFY(QFile::exists(profile.filePath("config.json")));
+        QCOMPARE(key, clientIdentity.sslPrivateKey());
         QVERIFY(QFile::remove(profile.filePath(pin)));
-        QVERIFY(migrateUserData(oldProfile.path(), profile.path()));
+        QCOMPARE(ProfileMigration::migrate(oldProfile.path(), profile.path()), ProfileMigration::Result::Success);
         QVERIFY(!QFile::exists(profile.filePath(pin)));
+    }
+    void serviceIdentityStoresRemainSeparate() {
+        using namespace ServiceIdentity;
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        const auto production = directory(fixture.path(), false);
+        const auto development = directory(fixture.path(), true);
+        QCOMPARE(production, fixture.filePath("UltraDesktop-Service"));
+        QCOMPARE(development, fixture.filePath("UltraDesktop-Development-Service"));
+        QVERIFY(directory({}, false).isEmpty());
+        QVERIFY(QDir().mkdir(production) && QDir().mkdir(development));
+        // Elevated test processes may create Administrators-owned temporary
+        // folders. The actual owner determines whether they can be pinned.
+        const auto native = QDir::toNativeSeparators(production).toStdWString();
+        PSID owner{};
+        PSECURITY_DESCRIPTOR descriptor{};
+        QCOMPARE(GetNamedSecurityInfoW(native.c_str(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION,
+            &owner, nullptr, nullptr, nullptr, &descriptor), DWORD(ERROR_SUCCESS));
+        const auto release = qScopeGuard([descriptor] { LocalFree(descriptor); });
+        QVERIFY(owner);
+        const bool machineOwned = IsWellKnownSid(owner, WinLocalSystemSid)
+            || IsWellKnownSid(owner, WinBuiltinAdministratorsSid);
+        QCOMPARE(bool(pinItem(production, true)), machineOwned);
+        QVERIFY(!pinItem(production, false));
+        const auto old = fixture.filePath("old/Data/service/identity.bin");
+        const auto target = production + "/identity.bin";
+        const auto dev = development + "/identity.bin";
+        QSslCertificate certificate;
+        QSslKey key;
+        // Simulate the ownership check only. Use real DPAPI and temporary
+        // files for the read, compare, publish and read-back operations.
+        const auto allow = [](const QString&) { return true; };
+        const auto deny = [](const QString&) { return false; };
+        QCOMPARE(restore(target, {}, true, certificate, key, allow), State::Required);
+        QCOMPARE(restore(target, {}, false, certificate, key, allow), State::Missing);
+        QCOMPARE(restore(target, {old}, false, certificate, key, allow), State::SourceMissing);
+        QVERIFY(!QFile::exists(target));
+        QVERIFY(saveIdentity(serverIdentity.sslCertificate(), serverIdentity.sslPrivateKey(), old));
+        QCOMPARE(restore(target, {old}, true, certificate, key, deny), State::SourceAccess);
+        QVERIFY(!QFile::exists(target));
+        const auto sourceOnly = [&](const QString& path) { return path == old; };
+        QCOMPARE(restore(target, {old}, true, certificate, key, sourceOnly), State::PublishFailed);
+        QVERIFY(QFile::remove(target));
+        QCOMPARE(restore(target, {old}, true, certificate, key, allow), State::Ready);
+        QCOMPARE(certificate, serverIdentity.sslCertificate());
+        QCOMPARE(key, serverIdentity.sslPrivateKey());
+        QVERIFY(QFile::exists(old) && !QFile::exists(dev));
+        QFile saved(target);
+        QVERIFY(saved.open(QIODevice::ReadOnly));
+        const auto original = saved.readAll();
+        saved.close();
+        QCOMPARE(restore(target, {old}, true, certificate, key, deny), State::TargetAccess);
+        QCOMPARE(restore(target, {dev}, true, certificate, key, allow), State::SourceMissing);
+        QCOMPARE(restore(target, {old}, true, certificate, key, allow), State::Ready);
+        QVERIFY(publish(dev, clientIdentity.sslCertificate(), clientIdentity.sslPrivateKey()));
+        QVERIFY(!publish(target, clientIdentity.sslCertificate(), clientIdentity.sslPrivateKey()));
+        QCOMPARE(restore(target, {dev}, true, certificate, key, allow), State::Conflict);
+        QVERIFY(saved.open(QIODevice::ReadOnly));
+        QCOMPARE(saved.readAll(), original);
+        saved.close();
+        QFile bad(dev);
+        QVERIFY(bad.open(QIODevice::WriteOnly));
+        QCOMPARE(bad.write("broken"), 6);
+        bad.close();
+        QCOMPARE(restore(dev, {old}, false, certificate, key, allow), State::TargetInvalid);
+        QCOMPARE(restore(target, {dev}, true, certificate, key, allow), State::SourceInvalid);
+        QCOMPARE(bad.size(), 6);
+        QCOMPARE(restore(target, {}, true, certificate, key, allow), State::Ready);
+        QCOMPARE(certificate, serverIdentity.sslCertificate());
+    }
+    void serviceStartupReportsStableFailureCodes() {
+        using ServiceStartup::Failure;
+        const Failure failures[] = {
+            Failure::Deployment, Failure::ControlPipe, Failure::Transaction, Failure::FrontendPath,
+            Failure::FrontendDigest, Failure::AccessSettings, Failure::StoreDirectory,
+            Failure::FormerStoreDirectory, Failure::LegacyProfile, Failure::SourceMissing,
+            Failure::SourceAccess, Failure::SourceInvalid, Failure::TargetAccess, Failure::TargetInvalid,
+            Failure::Conflict, Failure::IdentityRequired, Failure::GenerateCertificate,
+            Failure::PublishIdentity, Failure::Other
+        };
+        DWORD expected = 4101;
+        for (const auto failure : failures) {
+            const auto status = ServiceStartup::status(SERVICE_STOPPED, failure);
+            QCOMPARE(status.dwWin32ExitCode, DWORD(ERROR_SERVICE_SPECIFIC_ERROR));
+            QCOMPARE(status.dwServiceSpecificExitCode, expected);
+            ++expected;
+        }
+        QCOMPARE(expected, DWORD(4120));
+        for (const auto state : {SERVICE_START_PENDING, SERVICE_RUNNING, SERVICE_STOP_PENDING, SERVICE_STOPPED}) {
+            const auto status = ServiceStartup::status(state);
+            QCOMPARE(status.dwWin32ExitCode, DWORD(NO_ERROR));
+            QCOMPARE(status.dwServiceSpecificExitCode, DWORD(0));
+        }
+        using ServiceIdentity::State;
+        using ServiceStartup::identityFailure;
+        QCOMPARE(identityFailure(State::Ready), Failure::Success);
+        QCOMPARE(identityFailure(State::SourceMissing), Failure::SourceMissing);
+        QCOMPARE(identityFailure(State::SourceAccess), Failure::SourceAccess);
+        QCOMPARE(identityFailure(State::SourceInvalid), Failure::SourceInvalid);
+        QCOMPARE(identityFailure(State::TargetAccess), Failure::TargetAccess);
+        QCOMPARE(identityFailure(State::TargetInvalid), Failure::TargetInvalid);
+        QCOMPARE(identityFailure(State::Conflict), Failure::Conflict);
+        QCOMPARE(identityFailure(State::Required), Failure::IdentityRequired);
+        QCOMPARE(identityFailure(State::PublishFailed), Failure::PublishIdentity);
+    }
+    void serviceIdentityRequiresMachineOwnerWithoutAclTemplate() {
+        const auto check = [](const wchar_t* sddl) {
+            PSECURITY_DESCRIPTOR descriptor{};
+            if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl, SDDL_REVISION_1, &descriptor, nullptr)) return false;
+            const auto cleanup = qScopeGuard([descriptor] { LocalFree(descriptor); });
+            PSID owner{};
+            BOOL defaulted{};
+            return GetSecurityDescriptorOwner(descriptor, &owner, &defaulted)
+                && ServiceIdentity::isServiceOwner(owner);
+        };
+        QVERIFY(!ServiceIdentity::isServiceOwner(nullptr));
+        QVERIFY(check(L"O:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"));
+        QVERIFY(check(L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"));
+        QVERIFY(!check(L"O:BUD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"));
+        QVERIFY(!check(L"O:S-1-5-21-1-2-3-1001D:(A;;FA;;;SY)"));
+        QVERIFY(check(L"O:SY"));
+        QVERIFY(check(L"O:SYD:P(A;OICI;FA;;;SY)"));
+        QVERIFY(check(L"O:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;S-1-5-21-1-2-3-1001)"));
+        QVERIFY(check(L"O:BAD:(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;GR;;;BU)"));
     }
     void dpapiIdentity() {
         QTemporaryDir dir;
@@ -281,24 +412,144 @@ private slots:
         QVERIFY(digest(root, missingService, true).isEmpty());
     }
 
-    void deploymentBindsFrontendAndIsolatesRecords() {
-        UpdatePolicy::Deployment profile{"Installed", "D:/App/UltraDesktop.exe", "D:/App/UltraDesktopService.exe"};
-        QVERIFY(profile.matchesFrontend("d:/APP/UltraDesktop.exe"));
-        QVERIFY(!profile.matchesFrontend("D:/Copy/UltraDesktop.exe"));
-        QCOMPARE(profile.userData(L"S-1-2"), QString("D:/App/Data/users/S-1-2"));
-        QVERIFY(profile.userData(L"").isEmpty());
-        profile.frontend = "D:/Debug/UltraDesktop.exe";
+    void frontendDirectoryBinding() {
+        using namespace Unattended::UpdatePolicy;
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        QDir root(fixture.path());
+        QVERIFY(root.mkpath("Program Files/UltraDesktop"));
+        const auto app = root.filePath("Program Files/UltraDesktop");
+        const auto image = app + "/UltraDesktop.exe";
+        QFile program(image);
+        QVERIFY(program.open(QIODevice::WriteOnly));
+        QCOMPARE(program.write("test frontend"), 13);
+        program.close();
+
+        const auto official = serviceDirectory(false) + "/UltraDesktopService.exe";
+        Deployment profile{"Installed", image, official};
         QVERIFY(!profile.valid());
+        QVERIFY(!profile.matchesFrontend(image));
+        FILE_ID_INFO id{};
+        {
+            Handle folder(CreateFileW(QDir::toNativeSeparators(app).toStdWString().c_str(),
+                                      FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                      nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+            QVERIFY(folder);
+            QVERIFY(GetFileInformationByHandleEx(folder.value, FileIdInfo, &id, sizeof(id)));
+        }
+        const QByteArray raw(reinterpret_cast<const char*>(&id), sizeof(id));
+        QCOMPARE(parseDirectoryId(raw.toHex()), raw);
+        QCOMPARE(parseDirectoryId(raw.toHex().toUpper()), raw);
+        QVERIFY(parseDirectoryId(QByteArray(48, '0')).isEmpty());
+        QVERIFY(parseDirectoryId(raw.toHex().left(47)).isEmpty());
+        QVERIFY(parseDirectoryId(raw.toHex().left(47) + 'g').isEmpty());
+        profile.frontendDirectoryId = raw;
+        QVERIFY(profile.valid());
+        QVERIFY(profile.matchesFrontend(QDir::toNativeSeparators(image)));
+        QVERIFY(!profile.matchesFrontend(root.filePath("other/UltraDesktop.exe")));
+        for (const int offset : {0, 8, 23}) {
+            profile.frontendDirectoryId[offset] ^= 1;
+            QVERIFY(!profile.matchesFrontend(image));
+            profile.frontendDirectoryId = raw;
+        }
+        {
+            FrontendHandles held;
+            QVERIFY(profile.matchesFrontend(image, &held));
+            QVERIFY(!MoveFileW(QDir::toNativeSeparators(app).toStdWString().c_str(),
+                               QDir::toNativeSeparators(app + ".moved").toStdWString().c_str()));
+            QCOMPARE(frontendDigest(image).size(), 32);
+        }
+        QVERIFY(root.rename("Program Files", "Former"));
+        QVERIFY(profile.valid()); // SCM checks at startup do not depend on the frontend drive.
+        QVERIFY(!profile.matchesFrontend(image));
+        QVERIFY(root.mkpath("Program Files/UltraDesktop"));
+        const auto previous = root.filePath("Former/UltraDesktop/UltraDesktop.exe");
+        QVERIFY(QFile::copy(previous, image));
+        QCOMPARE(frontendDigest(previous), frontendDigest(image));
+        QVERIFY(!profile.matchesFrontend(image)); // identical contents in a substituted directory
+    }
+
+    void installationLockRestrictsIdentityMigration() {
+        using namespace Unattended::UpdatePolicy;
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        const QDir dir(fixture.path());
+        QCOMPARE(maintenanceKind(dir), Maintenance::Invalid);
+        const QByteArray transaction("abcdef0123456789ABCDEF0123456789");
+        const auto check = [&](const QByteArray& marker, Maintenance expected) {
+            QFile lock(dir.filePath(".update.lock"));
+            QVERIFY(lock.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QCOMPARE(lock.write(marker), marker.size());
+            lock.close();
+            QCOMPARE(maintenanceKind(dir), expected);
+        };
+        check(transaction, Maintenance::Regular);
+        check("split:" + transaction, Maintenance::Split);
+        check("split:", Maintenance::Invalid);
+        check("SPLIT:" + transaction, Maintenance::Invalid);
+        check("split:" + transaction.left(31) + 'z', Maintenance::Invalid);
+        check("split:" + transaction + '\n', Maintenance::Invalid);
+        check(transaction.left(31), Maintenance::Invalid);
+    }
+
+    void deploymentBindsFrontendAndIsolatesRecords() {
+        using UpdatePolicy::Maintenance;
+        const auto programs = AppPaths::knownFolder(FOLDERID_ProgramFiles);
+        QVERIFY(!programs.isEmpty());
+        const auto official = programs + "/UltraDesktop-Service/UltraDesktopService.exe";
+        const auto development = programs + "/UltraDesktop Development/UltraDesktopService.exe";
+        UpdatePolicy::Deployment profile{"Installed", "D:/App/UltraDesktop.exe", official};
+        profile.frontendDirectoryId = QByteArray(sizeof(FILE_ID_INFO), '1');
+        QVERIFY(!profile.matchesFrontend("D:/Copy/UltraDesktop.exe"));
+        const auto command = '"' + QDir::toNativeSeparators(official) + '"';
+        QVERIFY(profile.matchesServiceCommand(command));
+        QVERIFY(!profile.matchesServiceCommand(official));
+        QVERIFY(!profile.matchesServiceCommand(command + " --check-update"));
+        QVERIFY(profile.legacyStore(Maintenance::Invalid).isEmpty());
+        QVERIFY(profile.legacyStore(Maintenance::Regular).isEmpty());
+        QCOMPARE(profile.legacyStore(Maintenance::Split), QStringLiteral("D:/App/Data/service"));
+        const auto user = QStringLiteral("C:/Users/user/AppData/Local/UltraDesktop");
+        QCOMPARE(profile.userData(user), user);
+        QVERIFY(profile.userData({}).isEmpty());
+        for (const auto& invalid : {development, QStringLiteral("D:/App/UltraDesktopService.exe"),
+                                    QStringLiteral("D:/Other/UltraDesktopService.exe"),
+                                    programs + "/UltraDesktop-Service/../UltraDesktopService.exe"}) {
+            profile.service = invalid;
+            QVERIFY(!profile.valid());
+            QVERIFY(!profile.matchesFrontend(profile.frontend));
+            QVERIFY(profile.legacyStore(Maintenance::Split).isEmpty());
+        }
+        profile.service = official;
+        for (const auto& invalid : {programs + "/UltraDesktop-Service/UltraDesktop.exe",
+                                    programs + "/ultradesktop-service/plugins/UltraDesktop.exe",
+                                    programs + "/UltraDesktop.exe", QStringLiteral("D:/UltraDesktop.exe"),
+                                    QStringLiteral("D:/App/other/../UltraDesktop.exe"),
+                                    QStringLiteral("D:/App./UltraDesktop.exe"),
+                                    QStringLiteral("//server/share/UltraDesktop.exe")}) {
+            profile.frontend = invalid;
+            QVERIFY(!profile.valid());
+        }
+        profile.frontend = programs + "/UltraDesktop/UltraDesktop.exe";
+        QVERIFY(profile.valid());
         profile.kind = "Development";
-        QCOMPARE(profile.userData(L"S-1-2"), QString("D:/Debug/Data"));
+        QVERIFY(!profile.valid());
+        profile.service = development;
+        profile.frontend = "D:/custom/bin/debug/windows/UltraDesktop.exe";
+        profile.frontendDirectoryId.clear();
+        QVERIFY(profile.valid());
+        QVERIFY(profile.matchesFrontend("d:/CUSTOM/bin/debug/windows/UltraDesktop.exe"));
+        QCOMPARE(profile.legacyStore(Maintenance::Regular), programs + "/UltraDesktop Development/Data/service");
+        QVERIFY(!profile.matchesServiceCommand(command));
+        QVERIFY(profile.userData(user).isEmpty());
+        profile.developmentData = "E:/Project/data/debug/windows";
+        QCOMPARE(profile.userData(user), profile.developmentData);
+        profile.developmentData = "E:/Project/data/release/windows";
+        QVERIFY(profile.userData(user).isEmpty());
+        profile.developmentData = "E:/Project/../data/debug/windows";
+        QVERIFY(profile.userData(user).isEmpty());
         profile.migrateLegacy = true;
         QVERIFY(!profile.valid());
         profile.kind = "Portable";
-        QVERIFY(!profile.valid());
-        profile.kind = "Installed";
-        profile.frontend = "D:/App/other/../UltraDesktop.exe";
-        QVERIFY(!profile.valid());
-        profile.frontend = "//server/share/UltraDesktop.exe";
         QVERIFY(!profile.valid());
     }
 
@@ -1037,6 +1288,10 @@ private slots:
         QVERIFY(!production.bind(caller, device, desktop)); // 测试程序不是正式前端
         const auto approved = UpdatePolicy::frontendDigest(QCoreApplication::applicationFilePath());
         QCOMPARE(approved.size(), 32);
+        const auto nativeImage = QDir::toNativeSeparators(QCoreApplication::applicationFilePath());
+        QCOMPARE(UpdatePolicy::frontendDigest(nativeImage), approved);
+        QVERIFY(UpdatePolicy::frontendDigest(QCoreApplication::applicationDirPath()
+                + "/./test_unattended.exe").isEmpty());
         LocalFrontend untrusted(L"test_unattended.exe", QByteArray(32, 'x'));
         QVERIFY(!untrusted.bind(caller, device, desktop));
         LocalFrontend frontend(L"test_unattended.exe", approved);

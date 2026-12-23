@@ -30,6 +30,7 @@
 #include "common/config/AppPaths.h"
 #include "common/config/ConnectionHistory.h"
 #include "common/config/LocalAccessCode.h"
+#include "common/config/ProfileMigration.h"
 #include "common/config/RemoteAccessSettings.h"
 #include "common/config/SettingsManager.h"
 #include "common/crypto/PasswordCrypto.h"
@@ -37,6 +38,20 @@
 namespace {
 const auto ValidCode = QStringLiteral("abcd2345efgh");
 const auto OtherCode = QStringLiteral("mnpq6789rstw");
+const auto BackupName = QStringLiteral("config.before-import-20261218-181501-0123abcdef.json");
+const auto DoneName = QStringLiteral("profile-migration-v2.done");
+
+bool writeFile(const QString& path, const QByteArray& bytes)
+{
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.flush();
+}
+
+QByteArray readFile(const QString& path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+}
 } // namespace
 
 class SettingsManagerMigrationTest : public QObject
@@ -81,7 +96,14 @@ private slots:
     void testLegacyCredentialConversionFailure();
     void testRemoteAccessChangedOnlyAfterCommit();
     void testInitializationIsIdempotent();
-    void testDataDirectoryLayout();
+    void testProfileMigration();
+    void testProfileHistoryAndTrustAfterRestart();
+    void testProfileMigrationPreflightAndResume();
+    void testProfileMigrationRejectsLinks();
+    void testProfileMigrationEmptyAndSameDirectory();
+#ifdef Q_OS_WIN
+    void testProfileMigrationWindowsRecords();
+#endif
     void testImportAllowlistAndBackup();
     void testImportCodesAndInvalidInput();
 
@@ -105,16 +127,229 @@ void SettingsManagerMigrationTest::init()
                                    .arg(QLatin1String(QTest::currentTestFunction())));
 }
 
-void SettingsManagerMigrationTest::testDataDirectoryLayout()
+void SettingsManagerMigrationTest::testProfileMigration()
 {
-    const auto app = m_dir.filePath("copy with spaces");
-    QCOMPARE(AppPaths::profileDirectory(app, {}, false, false), app + "/Data");
-    QCOMPARE(AppPaths::profileDirectory(app, "S-1-5-21-1", false, true), app + "/Data/users/S-1-5-21-1");
-    QCOMPARE(AppPaths::profileDirectory(app, {}, true, true), app + "/Data/service");
-    QVERIFY(AppPaths::profileDirectory(app, {}, false, true).isEmpty());
-    QVERIFY(AppPaths::profileDirectory(app, "S-1-5/../../", false, true).isEmpty());
-    QVERIFY(!QFileInfo::exists(app)); // 只读查询不应创建目录。
+    using ProfileMigration::Result;
+    QTemporaryDir old, current;
+    QVERIFY(old.isValid() && current.isValid());
+    const auto config = QByteArrayLiteral(R"({"ConnectionHistory":[{"host":"test","port":5921}],"UI":{"theme":"dark"}})");
+    QVERIFY(writeFile(old.filePath("config.json"), config));
+    QCOMPARE(ProfileMigration::migrate(old.path(), current.path(), [](const QString&) { return false; }),
+             Result::Unsafe);
+    QVERIFY(!QFileInfo::exists(current.filePath("config.json")));
+    QVERIFY(!QFileInfo::exists(current.filePath(DoneName)));
+    QVERIFY(writeFile(old.filePath(BackupName), "{}"));
+    QVERIFY(writeFile(old.filePath("config.before-import-personal.json"), "unrelated"));
+    QVERIFY(writeFile(old.filePath("unknown.pin"), "unrelated"));
+    QVERIFY(writeFile(old.filePath("UltraDesktop.exe"), "unrelated"));
+    QVERIFY(writeFile(current.filePath("user-migration.done"), "1\n"));
+    QVERIFY(QDir(old.path()).mkdir("logs"));
+    const QStringList logs{"logs/service-update.log", "logs/service-update.log.1", "logs/UltraDesktop.log"};
+    for (const auto& log : logs) QVERIFY(writeFile(old.filePath(log), "log entry"));
+    QVERIFY(writeFile(old.filePath("logs/personal.log"), "unrelated"));
+#ifndef Q_OS_WIN
+    QVERIFY(writeFile(old.filePath("identity.bin"), "unrelated"));
+    QVERIFY(writeFile(old.filePath("access-code.bin"), "unrelated"));
+#endif
+    QCOMPARE(ProfileMigration::migrate(old.path(), current.path()), Result::Success);
+    QCOMPARE(readFile(current.filePath("config.json")), config);
+    QCOMPARE(readFile(old.filePath("config.json")), config);
+    QCOMPARE(readFile(current.filePath(BackupName)), QByteArray("{}"));
+    QCOMPARE(readFile(current.filePath("user-migration.done")), QByteArray("1\n"));
+    QVERIFY(QFileInfo::exists(current.filePath(DoneName)));
+    QVERIFY(!QFileInfo::exists(current.filePath("config.before-import-personal.json")));
+    QVERIFY(!QFileInfo::exists(current.filePath("unknown.pin")));
+    QVERIFY(!QFileInfo::exists(current.filePath("UltraDesktop.exe")));
+    QVERIFY(!QFileInfo::exists(current.filePath("logs/personal.log")));
+#ifdef Q_OS_WIN
+    for (const auto& log : logs) QCOMPARE(readFile(current.filePath(log)), QByteArray("log entry"));
+#else
+    QVERIFY(!QFileInfo::exists(current.filePath("logs")));
+    QVERIFY(!QFileInfo::exists(current.filePath("identity.bin")));
+    QVERIFY(!QFileInfo::exists(current.filePath("access-code.bin")));
+#endif
+    // Changes and deliberate deletions in the new profile must survive restarts.
+    QVERIFY(writeFile(current.filePath("config.json"), "{}"));
+    QVERIFY(QFile::remove(current.filePath(BackupName)));
+    QCOMPARE(ProfileMigration::migrate(old.path(), current.path()), Result::Success);
+    QCOMPARE(readFile(current.filePath("config.json")), QByteArray("{}"));
+    QVERIFY(!QFileInfo::exists(current.filePath(BackupName)));
+    QVERIFY(QFileInfo::exists(old.filePath(BackupName)));
 }
+
+void SettingsManagerMigrationTest::testProfileHistoryAndTrustAfterRestart()
+{
+    QTemporaryDir old, current;
+    QVERIFY(old.isValid() && current.isValid());
+    const auto previous = old.filePath("config.json");
+    const auto destination = current.filePath("config.json");
+    ConnectionHistory history;
+    history.load({QJsonObject{{"host", "example.invalid"}, {"port", 6000}, {"password", ValidCode}}});
+    const auto entries = history.saveChecked();
+    QVERIFY(entries && entries->size() == 1);
+    {
+        SettingsManager settings(previous);
+        QVERIFY(settings.load());
+        QVERIFY(settings.initializeAccessCode());
+        settings.setInt("Server/listenPort", 6001);
+        settings.setValue("trusted_certs", QVariantMap{{"example.invalid:6000", "fixture-certificate"}});
+        settings.setConnectionHistory(*entries);
+        QVERIFY(settings.save());
+    }
+    const auto original = readFile(previous);
+    QVERIFY(!original.isEmpty() && !original.contains(ValidCode.toUtf8()));
+    SettingsManager source(previous);
+    QVERIFY(source.load() && source.accessCode());
+    for (int start = 0; start < 2; ++start) {
+        QCOMPARE(ProfileMigration::migrate(old.path(), current.path()), ProfileMigration::Result::Success);
+        SettingsManager settings(destination);
+        QVERIFY(settings.load() && settings.initializeAccessCode());
+        QVERIFY(settings.accessCode() == source.accessCode());
+        QCOMPARE(settings.getInt("Server/listenPort"), 6001);
+        QCOMPARE(settings.trustedCertificatePem("example.invalid:6000").toString(), QStringLiteral("fixture-certificate"));
+        ConnectionHistory recovered;
+        recovered.load(settings.connectionHistory());
+        QCOMPARE(recovered.entries().size(), 1);
+        QVERIFY(recovered.entries().first().params.accessCode == ValidCode);
+    }
+    QCOMPARE(readFile(previous), original);
+}
+
+void SettingsManagerMigrationTest::testProfileMigrationPreflightAndResume()
+{
+    using ProfileMigration::Result;
+    QTemporaryDir old, current;
+    QVERIFY(old.isValid() && current.isValid());
+    QVERIFY(writeFile(old.filePath("config.json"), "{}"));
+    QVERIFY(writeFile(old.filePath(BackupName), "{}"));
+    QVERIFY(writeFile(current.filePath(BackupName), R"({"active":true})"));
+    QCOMPARE(ProfileMigration::migrate(old.path(), current.path()), Result::Conflict);
+    QCOMPARE(readFile(current.filePath(BackupName)), QByteArray(R"({"active":true})"));
+    QVERIFY(!QFileInfo::exists(current.filePath("config.json")));
+    QVERIFY(!QFileInfo::exists(current.filePath(DoneName)));
+
+    QVERIFY(QFile::remove(current.filePath(BackupName)));
+    QVERIFY(writeFile(old.filePath("config.json"), "broken"));
+    QCOMPARE(ProfileMigration::migrate(old.path(), current.path()), Result::Failed);
+    QVERIFY(!QFileInfo::exists(current.filePath(BackupName)));
+    QVERIFY(!QFileInfo::exists(current.filePath(DoneName)));
+
+    QVERIFY(writeFile(old.filePath("config.json"), "{}"));
+    QVERIFY(writeFile(current.filePath("config.json"), R"({"Server":{"listenPort":6000}})"));
+    QCOMPARE(ProfileMigration::migrate(old.path(), current.path()), Result::Conflict);
+    QCOMPARE(readFile(current.filePath("config.json")), QByteArray(R"({"Server":{"listenPort":6000}})"));
+    // Simulate a prior interruption after an equivalent file was committed.
+    QVERIFY(writeFile(current.filePath("config.json"), "{ }\n"));
+    QCOMPARE(ProfileMigration::migrate(old.path(), current.path()), Result::Success);
+    QCOMPARE(readFile(current.filePath("config.json")), QByteArray("{ }\n"));
+    QCOMPARE(readFile(current.filePath(BackupName)), QByteArray("{}"));
+    QVERIFY(QFileInfo::exists(current.filePath(DoneName)));
+}
+
+void SettingsManagerMigrationTest::testProfileMigrationRejectsLinks()
+{
+    using ProfileMigration::Result;
+    QTemporaryDir old, current;
+    QVERIFY(old.isValid() && current.isValid());
+    const auto neighbor = old.filePath("unrelated.json");
+    QVERIFY(writeFile(neighbor, "{}"));
+    const auto createLink = [&neighbor](const QString& name) {
+#ifdef Q_OS_WIN
+        return CreateHardLinkW(QDir::toNativeSeparators(name).toStdWString().c_str(),
+                               QDir::toNativeSeparators(neighbor).toStdWString().c_str(), nullptr) != FALSE;
+#else
+        return QFile::link(neighbor, name);
+#endif
+    };
+    QVERIFY(createLink(old.filePath("config.json")));
+    QCOMPARE(ProfileMigration::migrate(old.path(), current.path()), Result::Unsafe);
+    QVERIFY(!QFileInfo::exists(current.filePath("config.json")));
+    QVERIFY(QFile::remove(old.filePath("config.json")));
+    QVERIFY(writeFile(old.filePath("config.json"), "{}"));
+    QVERIFY(createLink(current.filePath("config.json")));
+    QCOMPARE(ProfileMigration::migrate(old.path(), current.path()), Result::Unsafe);
+    QVERIFY(QFile::remove(current.filePath("config.json")));
+    QVERIFY(createLink(current.filePath(DoneName)));
+    QCOMPARE(ProfileMigration::migrate(old.path(), current.path()), Result::Unsafe);
+    QCOMPARE(readFile(neighbor), QByteArray("{}"));
+    QVERIFY(!QFileInfo::exists(current.filePath("config.json")));
+}
+
+void SettingsManagerMigrationTest::testProfileMigrationEmptyAndSameDirectory()
+{
+    using ProfileMigration::Result;
+    QTemporaryDir current;
+    QVERIFY(current.isValid());
+    QVERIFY(writeFile(current.filePath("config.json"), "{}"));
+    QCOMPARE(ProfileMigration::migrate(current.path() + "/.", current.path()), Result::Success);
+    QVERIFY(!QFileInfo::exists(current.filePath(DoneName)));
+    const auto missing = current.filePath("absent");
+#ifdef Q_OS_WIN
+    // A pre-MSI profile may already be the destination, with no
+    // installation-relative source. Keep its existing records in place.
+    const auto code = PasswordCrypto::seal(LocalAccessCode::Purpose, QStringLiteral("A") + ValidCode).toLatin1();
+    const auto pin = current.filePath(QString(64, 'b') + ".pin");
+    QVERIFY(!code.isEmpty());
+    QVERIFY(writeFile(current.filePath("access-code.bin"), code));
+    QVERIFY(writeFile(current.filePath("identity.bin"), "unchanged identity"));
+    QVERIFY(writeFile(pin, QByteArray(32, 'p')));
+#endif
+    for (int start = 0; start < 2; ++start) {
+        QCOMPARE(ProfileMigration::migrate(missing, current.path(), [](const QString& path) {
+            return AppPaths::safeChain(path) && !QFileInfo::exists(path);
+        }), Result::Success);
+#ifdef Q_OS_WIN
+        QVERIFY(readFile(current.filePath("access-code.bin")) == code);
+        QVERIFY(LocalAccessCode::readRecord({}, current.filePath("access-code.bin")).record == "A" + ValidCode);
+        QCOMPARE(readFile(current.filePath("identity.bin")), QByteArray("unchanged identity"));
+        QCOMPARE(readFile(pin), QByteArray(32, 'p'));
+#endif
+        QVERIFY(QFileInfo::exists(current.filePath(DoneName)));
+    }
+    QVERIFY(!QFileInfo::exists(missing));
+    QCOMPARE(readFile(current.filePath("config.json")), QByteArray("{}"));
+}
+
+#ifdef Q_OS_WIN
+void SettingsManagerMigrationTest::testProfileMigrationWindowsRecords()
+{
+    using ProfileMigration::Result;
+    QTemporaryDir old, current;
+    QVERIFY(old.isValid() && current.isValid());
+    const auto sealed = [](const QString& code) {
+        return PasswordCrypto::seal(LocalAccessCode::Purpose, QStringLiteral("A") + code).toLatin1();
+    };
+    const auto code = old.filePath("access-code.bin");
+    const auto destination = current.filePath("access-code.bin");
+    const auto pin = QString(64, 'a') + ".pin";
+    QVERIFY(QDir(old.path()).mkdir("logs"));
+    QVERIFY(QDir(current.path()).mkdir("logs"));
+    QVERIFY(writeFile(old.filePath("logs/UltraDesktop.log"), "old log"));
+    QVERIFY(writeFile(current.filePath("logs/UltraDesktop.log"), "current log"));
+    QVERIFY(writeFile(old.filePath("config.json"), "{}"));
+    QVERIFY(writeFile(code, "broken"));
+    QCOMPARE(ProfileMigration::migrate(old.path(), current.path()), Result::Failed);
+    QVERIFY(writeFile(code, sealed(ValidCode)));
+    QVERIFY(writeFile(old.filePath("identity.bin"), "broken"));
+    QCOMPARE(ProfileMigration::migrate(old.path(), current.path()), Result::Failed);
+    QVERIFY(QFile::remove(old.filePath("identity.bin")));
+    QVERIFY(writeFile(old.filePath(pin), "broken"));
+    QCOMPARE(ProfileMigration::migrate(old.path(), current.path()), Result::Failed);
+    QVERIFY(writeFile(old.filePath(pin), QByteArray(32, 'x')));
+    QVERIFY(writeFile(destination, sealed(OtherCode)));
+    QCOMPARE(ProfileMigration::migrate(old.path(), current.path()), Result::Conflict);
+    QVERIFY(!QFileInfo::exists(current.filePath("config.json")));
+    QVERIFY(!QFileInfo::exists(current.filePath(DoneName)));
+    const auto equivalent = sealed(ValidCode);
+    QVERIFY(!equivalent.isEmpty() && equivalent != readFile(code));
+    QVERIFY(writeFile(destination, equivalent));
+    QCOMPARE(ProfileMigration::migrate(old.path(), current.path()), Result::Success);
+    QCOMPARE(readFile(destination), equivalent);
+    QCOMPARE(readFile(current.filePath(pin)), QByteArray(32, 'x'));
+    QCOMPARE(readFile(current.filePath("logs/UltraDesktop.log")), QByteArray("current log"));
+    QCOMPARE(readFile(old.filePath("logs/UltraDesktop.log")), QByteArray("old log"));
+}
+#endif
 
 void SettingsManagerMigrationTest::testImportAllowlistAndBackup()
 {

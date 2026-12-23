@@ -29,6 +29,7 @@
 .vscode/
 build/
 /bin/
+/data/
 /Testing/
 /distribute/
 docs/superpowers/

@@ -106,7 +106,8 @@ function Show-Help {
       -skip-configure         跳过配置，直接使用已有的 Visual Studio 工程
       -rebuild                重新配置后仅清理和重建所选配置的构建产物
                               不能与 -skip-configure 或 -configure-only 合用
-      -package <类型>          Installer、Portable、All（Release，输出至项目根目录 distribute/windows）
+      -package <类型>          Installer（原生 Setup.exe + 内置 CAB）、Portable（ZIP）或 All
+                              使用 Release，输出至项目根目录 distribute/windows
       -deploy                 构建后显式部署开发服务，需要管理员权限
       -undeploy               仅移除可验证的开发服务，需要管理员权限，不执行编译
   -G, -generator <生成器>     指定 Visual Studio 生成器，默认自动检测支持 C++20 的版本

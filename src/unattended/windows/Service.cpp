@@ -6,7 +6,7 @@
 #include <QtCore/QDateTime>
 #include <QtCore/QFile>
 #include <QtCore/QRandomGenerator>
-#include <QtCore/QStandardPaths>
+#include <QtCore/QFileInfo>
 #include <QtCore/QString>
 #include <QtCore/QTimer>
 #include <QtNetwork/QNetworkProxy>
@@ -15,32 +15,30 @@
 
 #include <turbojpeg.h>
 
+#include "common/config/AppPaths.h"
 #include "common/config/NetworkConstants.h"
 #include "common/logging/LoggingCategories.h"
-#include "common/platform/DeviceIdentity.h"
+#include "common/platform/ServiceIdentity.h"
 #include "server/service/TcpServer.h"
 #include "AgentChannel.h"
 #include "ConsoleRecord.h"
 #include "ControlPipe.h"
 #include "Peer.h"
 #include "ServiceHealth.h"
+#include "ServiceStartup.h"
 #include "SignInFrame.h"
 #include "UpdatePolicy.h"
 
 namespace Unattended {
 namespace {
+using ServiceStartup::Failure;
+
 std::atomic<bool> stopping{};
 std::atomic<bool> changed{};
 SERVICE_STATUS_HANDLE statusHandle{};
 
-void reportStatus(DWORD state, DWORD code = NO_ERROR) {
-    SERVICE_STATUS status{};
-    status.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
-    status.dwCurrentState = state;
-    status.dwControlsAccepted = state == SERVICE_RUNNING
-        ? SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_SESSIONCHANGE : 0;
-    status.dwWin32ExitCode = code;
-    status.dwWaitHint = 10000;
+void reportStatus(DWORD state, Failure failure = Failure::Success) {
+    auto status = ServiceStartup::status(state, failure);
     SetServiceStatus(statusHandle, &status);
 }
 
@@ -487,31 +485,78 @@ class Service final : public QObject {
                 peer->present(frame);
     }
 public:
-    bool start() {
+    [[nodiscard]] Failure start() {
         const auto deployment = UpdatePolicy::registeredDeployment();
         if (!deployment.valid() || deployment.service.compare(
-                QCoreApplication::applicationFilePath(), Qt::CaseInsensitive) != 0) return false;
-        if (!local.start()) return false;
-        awaitingUpdate = UpdatePolicy::awaitingUpdate(QDir(QCoreApplication::applicationDirPath()));
+                QCoreApplication::applicationFilePath(), Qt::CaseInsensitive) != 0
+            || !AppPaths::safeChain(deployment.service)) return Failure::Deployment;
+        if (!local.start()) return Failure::ControlPipe;
+        const auto serviceDir = QFileInfo(deployment.service).absoluteDir();
+        awaitingUpdate = UpdatePolicy::awaitingUpdate(serviceDir);
+        auto maintenance = UpdatePolicy::Maintenance::Regular;
+        UpdatePolicy::FrontendHandles pinnedFrontend;
+        if (!deployment.development() && awaitingUpdate) {
+            // An attribute lookup failure also blocks access, but it must
+            // never authorize a migration from a configurable directory.
+            maintenance = UpdatePolicy::maintenanceKind(serviceDir);
+            if (maintenance == UpdatePolicy::Maintenance::Invalid
+                || (maintenance == UpdatePolicy::Maintenance::Split && deployment.migrateLegacy))
+                return Failure::Transaction;
+            if (!deployment.matchesFrontend(deployment.frontend, &pinnedFrontend)) return Failure::FrontendPath;
+            const auto approved = UpdatePolicy::registeredFrontend();
+            if (approved.size() != 32 || UpdatePolicy::frontendDigest(deployment.frontend) != approved)
+                return Failure::FrontendDigest;
+        }
         AccessSettings saved;
         const auto result = readSettings(saved, legacyGrant);
         if (result == ERROR_SUCCESS) config = saved;
         else if (result != ERROR_FILE_NOT_FOUND && result != ERROR_PATH_NOT_FOUND) {
             qCCritical(lcServer) << "Cannot read unattended access policy" << result;
-            return false;
+            return Failure::AccessSettings;
         }
         QSslCertificate cert;
         QSslKey key;
-        // Only the verified legacy migration may import LocalSystem's previous identity.
-        // Keep the old copy intact for rollback, and never rotate a damaged identity.
-        if (deployment.migrateLegacy && !QFile::exists(identityPath())) {
-            const auto old = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
-                + QStringLiteral("/UltraDesktop/identity.bin");
-            if (!loadIdentity(cert, key, old) || !saveIdentity(cert, key)) return false;
+        const auto store = ServiceIdentity::directory(AppPaths::knownFolder(FOLDERID_ProgramData),
+                                                       deployment.development());
+        const auto storeHandle = ServiceIdentity::pinItem(store, true);
+        if (!storeHandle) return Failure::StoreDirectory;
+        const auto file = store + "/identity.bin";
+        // A normal installed startup is independent of the frontend drive.
+        const auto old = deployment.legacyStore(maintenance);
+        QStringList previous;
+        ServiceIdentity::Item oldHandle, legacyHandle;
+        // The split marker certifies that MSI found the old identity. Its
+        // disappearance must not turn a migration into a fresh installation.
+        const bool split = maintenance == UpdatePolicy::Maintenance::Split;
+        if ((split || !old.isEmpty()) && !AppPaths::safeChain(old)) return Failure::FormerStoreDirectory;
+        if (split || (!old.isEmpty() && QFileInfo::exists(old))) {
+            oldHandle = ServiceIdentity::pinItem(old, true);
+            if (!oldHandle) return Failure::FormerStoreDirectory;
+            const auto identity = old + "/identity.bin";
+            if (AppPaths::linked(identity)) return Failure::SourceAccess;
+            if (split || QFileInfo::exists(identity)) previous << identity;
         }
-        if (!loadIdentity(cert, key)) {
-            if (QFile::exists(identityPath()) || !listener.generateSelfSignedCertificate()
-                || !saveIdentity(listener.sslCertificate(), listener.sslPrivateKey())) return false;
+        if (deployment.migrateLegacy && awaitingUpdate) {
+            // The historical service ran under LocalSystem, not the logged-in user.
+            const auto legacy = AppPaths::localProfile();
+            legacyHandle = ServiceIdentity::pinItem(legacy, true);
+            if (!legacyHandle) return Failure::LegacyProfile;
+            previous << legacy + "/identity.bin";
+        }
+        const auto pinIdentity = [](const QString& path) { return ServiceIdentity::pinItem(path, false); };
+        const auto state = ServiceIdentity::restore(file, previous, result == ERROR_SUCCESS
+                                                     || deployment.migrateLegacy, cert, key, pinIdentity);
+        if (state == ServiceIdentity::State::Missing) {
+            if (!listener.generateSelfSignedCertificate()) return Failure::GenerateCertificate;
+            if (!ServiceIdentity::publish(file, listener.sslCertificate(), listener.sslPrivateKey()))
+                return Failure::PublishIdentity;
+            const auto item = pinIdentity(file);
+            if (!item || !loadIdentity(cert, key, file) || cert != listener.sslCertificate()
+                || key != listener.sslPrivateKey()) return Failure::PublishIdentity;
+        } else if (state != ServiceIdentity::State::Ready) {
+            const auto failure = ServiceStartup::identityFailure(state);
+            qCCritical(lcServer) << "Service identity could not be migrated" << static_cast<DWORD>(failure);
+            return failure;
         } else listener.setIdentity(cert, key);
         connect(&listener, &TcpServer::newClientConnection, this, &Service::accept);
         if ((validSettings(config) || needsAccessMigration(config))
@@ -519,7 +564,7 @@ public:
             qCWarning(lcServer) << "Unattended listener unavailable";
         connect(&timer, &QTimer::timeout, this, &Service::poll);
         timer.start(10);
-        return true;
+        return Failure::Success;
     }
     ~Service() override { disconnectAll(); listener.stopServer(true); }
 };
@@ -531,15 +576,16 @@ void WINAPI run(DWORD, LPWSTR*) {
     int argc = 1;
     char name[] = "UltraDesktopService";
     char* argv[] = {name, nullptr};
-    DWORD error = ERROR_SERVICE_SPECIFIC_ERROR;
+    auto error = Failure::Other;
     {
         QCoreApplication app(argc, argv);
         QCoreApplication::setApplicationVersion(QString::fromLatin1(APP_VERSION_STR));
         QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
         Service service;
-        if (service.start()) {
+        error = service.start();
+        if (error == Failure::Success) {
             reportStatus(SERVICE_RUNNING);
-            error = app.exec() == 0 ? NO_ERROR : ERROR_SERVICE_SPECIFIC_ERROR;
+            if (app.exec() != 0) error = Failure::Other;
         }
     }
     reportStatus(SERVICE_STOPPED, error);

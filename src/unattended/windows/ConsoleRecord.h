@@ -20,12 +20,13 @@
 #include "ServiceStatus.h"
 #include "UpdatePolicy.h"
 #include "Vault.h"
+#include "common/config/AppPaths.h"
 #include "common/config/LocalAccessCode.h"
 #include "common/config/RemoteAccessSettings.h"
 
 namespace Unattended {
 
-// 只使用管理员登记的前端目录和 Windows 提供的 SID，管道请求不能指定路径。
+// 只使用管理员登记的开发数据目录或当前控制台令牌对应的账户目录。
 [[nodiscard]] inline LocalAccessCode::Result readLocalRecord(const QString& baseDir) {
     using LocalAccessCode::State;
     const auto path = QDir::toNativeSeparators(baseDir) + QStringLiteral("\\access-code.bin");
@@ -82,7 +83,11 @@ namespace Unattended {
     const auto revert = qScopeGuard([] {
         if (!RevertToSelf()) TerminateProcess(GetCurrentProcess(), ERROR_ACCESS_DENIED);
     });
-    return readLocalRecord(UpdatePolicy::registeredDeployment().userData(caller.sid));
+    const auto deployment = UpdatePolicy::registeredDeployment();
+    const auto profile = deployment.development() ? QString{} : AppPaths::localProfile(token.value);
+    const auto directory = deployment.userData(profile);
+    if (directory.isEmpty()) return {State::PermissionDenied, {}};
+    return readLocalRecord(directory);
 }
 
 [[nodiscard]] inline QByteArray desktopGrantFor(const std::wstring& sid) {

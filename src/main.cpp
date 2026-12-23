@@ -5,7 +5,6 @@
 
 #include <QtCore/QCommandLineParser>
 #include <QtCore/QDir>
-#include <QtCore/QSettings>
 #include <QtCore/QThreadPool>
 #include <QtCore/QTimer>
 #include <QtWidgets/QApplication>
@@ -19,6 +18,7 @@
 #include "app/TerminalCommand.h"
 #include "common/config/AppPaths.h"
 #include "common/config/NetworkConstants.h"
+#include "common/config/ProfileMigration.h"
 #include "common/config/ProtocolConstants.h"
 #include "common/config/RuntimeProfile.h"
 #include "common/config/SettingsManager.h"
@@ -27,8 +27,9 @@
 #include "common/error/RdError.h"
 #include "common/logging/LoggingCategories.h"
 #include "common/network/Protocol.h"
+#include "common/theme/IconThemeProvider.h"
 #if defined(Q_OS_WIN) && defined(UD_MODE_INSTALLED)
-#include "common/platform/DeviceIdentity.h"
+#include "unattended/windows/UpdatePolicy.h"
 #endif
 
 // 应用程序信息
@@ -74,7 +75,10 @@ void initializeApplication(QApplication& app) {
     app.setOrganizationDomain(APP_DOMAIN);
 
     // 设置应用程序图标
-    app.setWindowIcon(QIcon(":/icons/app.svg"));
+    app.setWindowIcon(IconThemeProvider::icon("app"));
+#ifdef Q_OS_LINUX
+    app.setDesktopFileName(QStringLiteral("com.crossremotedesktop.ultradesktop"));
+#endif
 
     // 设置高DPI支持
     // High-DPI scaling is enabled by default in Qt 6
@@ -227,20 +231,85 @@ void applyStyles(QApplication& app) {
     app.setStyleSheet(QString());
 }
 
-static bool prepareUserData() {
-    if (!AppPaths::checkDataDirectory(true)) return false;
-#if defined(Q_OS_WIN) && defined(UD_MODE_INSTALLED)
-    const QSettings deployment(
-        QStringLiteral("HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\UltraDesktopService"),
-        QSettings::NativeFormat);
-    if (deployment.value("DeploymentKind").toString() == "Installed"
-        && deployment.value("MigrateLegacyUserData").toUInt() == 1
-        && QDir::fromNativeSeparators(deployment.value("FrontendPath").toString())
-               .compare(QCoreApplication::applicationFilePath(), Qt::CaseInsensitive) == 0) {
-        return Unattended::migrateUserData(AppPaths::legacyDirectory(), AppPaths::dataDirectory());
+static QString migrationError(ProfileMigration::Step step) {
+    using ProfileMigration::Step;
+    switch (step) {
+    case Step::Destination:
+        return QObject::tr("无法创建或访问数据目录。请检查路径、目录归属及当前账户的读写权限。");
+    case Step::Owner:
+        return QObject::tr("无法确认旧数据的所有者。请使用原 Windows 账户启动。");
+    case Step::Proof:
+        return QObject::tr("旧数据归管理员组所有。找不到可供当前账户验证的旧识别码或设备身份，已停止迁移。");
+    case Step::AccessDenied:
+        return QObject::tr("Windows 拒绝访问以下路径。请确认当前账户可以读取旧数据并写入目标目录。");
+    case Step::Lock:
+        return QObject::tr("无法锁定迁移目录。请关闭其他程序实例并检查写入权限。");
+    case Step::Marker:
+        return QObject::tr("无法核验或保存迁移完成标记。请检查标记文件和目录权限。");
+    case Step::Read:
+        return QObject::tr("无法读取迁移文件。请检查文件是否被占用或在迁移期间发生变化。");
+    case Step::Validate:
+        return QObject::tr("旧文件格式无效或当前账户无法解密。请核对原文件和登录账户。");
+    case Step::Conflict:
+        return QObject::tr("新旧数据目录中的身份、配置或历史记录存在冲突。已保留两份数据，请核对后再启动。");
+    case Step::Write:
+        return QObject::tr("无法写入迁移文件。请检查目标目录权限和磁盘空间。");
+    case Step::Unsafe:
+    case Step::None:
+        return QObject::tr("无法核验迁移路径。请检查访问权限、链接和文件类型。");
     }
+    return {};
+}
+
+static ProfileMigration::Result prepareUserData(ProfileMigration::Issue& issue) {
+    using ProfileMigration::Result;
+    issue = {ProfileMigration::Step::Destination, AppPaths::dataDirectory()};
+    QString invalidEntry;
+    if (!AppPaths::checkDataDirectory(true, &invalidEntry)) {
+        if (!invalidEntry.isEmpty()) issue = {ProfileMigration::Step::Unsafe, invalidEntry};
+        return Result::Unsafe;
+    }
+    const auto app = QCoreApplication::applicationDirPath();
+#if defined(Q_OS_WIN) && defined(UD_MODE_INSTALLED)
+    const auto sid = AppPaths::currentSid();
+    if (sid.isEmpty()) return Result::Unsafe;
+    // LocalAppData can itself contain a pre-MSI identity. Treat it as the
+    // destination, never as a second source or a reason to rotate credentials.
+    return ProfileMigration::migrate(app + "/Data/users/" + sid, AppPaths::dataDirectory(),
+        [](const QString& source) {
+            if (!AppPaths::safeChain(source)) return false;
+            if (!QFileInfo::exists(source)) return true;
+            using namespace Unattended::UpdatePolicy;
+            const auto registered = registeredDeployment();
+            const auto image = QCoreApplication::applicationFilePath();
+            const auto digest = registeredFrontend();
+            return !registered.development() && registered.matchesFrontend(image)
+                && digest.size() == 32 && digest == frontendDigest(image);
+        }, &issue);
+#elif defined(UD_MODE_DEVELOPMENT)
+    // Never scan a portable copy's Data directory or a different build tree.
+    const auto builtIn = QString::fromUtf8(UD_DEVELOPMENT_BIN);
+    if (QDir(app) != QDir(builtIn)) return Result::Success;
+#ifdef Q_OS_WIN
+    const auto source = app + "/Data";
+#else
+    const auto source = app;
 #endif
-    return true;
+    return ProfileMigration::migrate(source, AppPaths::dataDirectory(), [](const QString& path) {
+        if (!AppPaths::safeChain(path)) return false;
+#ifdef Q_OS_WIN
+        // The development migration verifies the owner and the account's
+        // encrypted records together, before publishing any data.
+        return true;
+#else
+        const auto config = QDir(path).filePath(QStringLiteral("config.json"));
+        return !QFileInfo::exists(config) || QFileInfo(config).ownerId() == ::geteuid();
+#endif
+    }, &issue);
+#else
+    Q_UNUSED(app)
+    return Result::Success;
+#endif
 }
 
 int main(int argc, char* argv[]) {
@@ -267,9 +336,12 @@ int main(int argc, char* argv[]) {
 
         try {
             // 1. 创建 SettingsManager（最先——后续所有组件依赖它）
-            if (!prepareUserData()) {
-                QMessageBox::critical(nullptr, APP_NAME,
-                    QObject::tr("无法安全访问数据目录或迁移旧版身份。请检查目录权限和原身份文件。"));
+            ProfileMigration::Issue issue;
+            if (prepareUserData(issue) != ProfileMigration::Result::Success) {
+                QMessageBox error(QMessageBox::Critical, APP_NAME, migrationError(issue.step));
+                error.setTextFormat(Qt::PlainText);
+                error.setInformativeText(QDir::toNativeSeparators(issue.path));
+                error.exec();
                 return 1;
             }
             SettingsManager settings;

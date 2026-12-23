@@ -1,0 +1,2 @@
+// The shell uses the first icon group for the executable and its shortcuts.
+101 ICON "app.ico"

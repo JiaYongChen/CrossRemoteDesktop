@@ -73,8 +73,8 @@ MainWindow::MainWindow(SettingsManager *settings, QWidget *parent)
     createActions();
     ui = new Ui::MainWindow();
     ui->setupUi(this);
-    // 设置 Logo pixmap（.ui 中无法表达运行时缩放）
-    ui->logoLabel->setPixmap(QPixmap(":/icons/app.svg").scaled(48, 48, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    setWindowIcon(IconThemeProvider::icon("app"));
+    ui->logoLabel->setPixmap(windowIcon().pixmap(ui->logoLabel->minimumSize(), devicePixelRatioF()));
     // 便捷指针 — 保持现有业务代码中 m_navPanel/m_connectionPanel 访问不变
     m_navPanel = ui->navPanel;
     m_connectionPanel = ui->connectionPanel;

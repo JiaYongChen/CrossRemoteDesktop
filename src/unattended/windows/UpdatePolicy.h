@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstddef>
+#include <cstring>
+#include <deque>
 #include <string>
 
 #include <windows.h>
@@ -13,39 +15,158 @@
 #include <QtCore/QString>
 #include <QtCore/QVersionNumber>
 
+#include "LocalProtocol.h"
+#include "common/config/AppPaths.h"
+
 namespace Unattended::UpdatePolicy {
 
 inline constexpr auto ServiceKey = LR"(SYSTEM\CurrentControlSet\Services\UltraDesktopService)";
+
+// The installer stores FILE_ID_INFO as the hex encoding of its raw bytes, not
+// decimal file indices. In particular, ReFS uses the full 128-bit file ID.
+static_assert(sizeof(FILE_ID_INFO) == 24);
+[[nodiscard]] inline QByteArray parseDirectoryId(const QByteArray& text) {
+    if (text.size() != 2 * sizeof(FILE_ID_INFO)) return {};
+    const auto bytes = QByteArray::fromHex(text);
+    if (bytes.size() != sizeof(FILE_ID_INFO) || bytes.toHex() != text.toLower()
+        || bytes == QByteArray(sizeof(FILE_ID_INFO), '\0')) return {};
+    return bytes;
+}
+
+// Hold every directory while opening its child. Do not follow a newly
+// substituted parent, even when the replacement contains the correct EXE.
+class FrontendHandles {
+    std::deque<Handle> held;
+public:
+    [[nodiscard]] bool pin(const QString& image, const QByteArray& expected) {
+        const auto native = QDir::toNativeSeparators(image);
+        if (!held.empty() || expected.size() != sizeof(FILE_ID_INFO)
+            || GetDriveTypeW(native.left(3).toStdWString().c_str()) != DRIVE_FIXED) return false;
+        const auto last = native.lastIndexOf('\\');
+        if (last <= 2) return false;
+        for (qsizetype offset = 3; ; ) {
+            const auto end = native.indexOf('\\', offset);
+            const bool directory = end >= 0;
+            const auto part = (directory ? native.left(end) : native).toStdWString();
+            // Metadata-only handles are exempt from normal sharing checks.
+            const auto access = FILE_READ_ATTRIBUTES | (directory ? FILE_LIST_DIRECTORY : FILE_READ_DATA);
+            auto& item = held.emplace_back(CreateFileW(part.c_str(), access, FILE_SHARE_READ, nullptr,
+                OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+            BY_HANDLE_FILE_INFORMATION info{};
+            if (!item || GetFileType(item.value) != FILE_TYPE_DISK
+                || !GetFileInformationByHandle(item.value, &info)
+                || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+                || directory != bool(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return false;
+            if (!directory) return info.nNumberOfLinks == 1;
+            if (end == last) {
+                FILE_ID_INFO id{};
+                if (!GetFileInformationByHandleEx(item.value, FileIdInfo, &id, sizeof(id))
+                    || std::memcmp(&id, expected.constData(), sizeof(id)) != 0)
+                    return false;
+            }
+            offset = end + 1;
+        }
+    }
+};
+
+enum class Maintenance { Invalid, Regular, Split };
+
+// Only the protected MSI transaction file can authorize reading an old
+// machine identity from a formerly combined installation.
+[[nodiscard]] inline Maintenance maintenanceKind(const QDir& serviceDir) {
+    const auto path = QDir::toNativeSeparators(serviceDir.filePath(".update.lock")).toStdWString();
+    Handle lock(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                            FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    BY_HANDLE_FILE_INFORMATION info{};
+    char data[38]{};
+    DWORD count{};
+    if (!lock || GetFileType(lock.value) != FILE_TYPE_DISK
+        || !GetFileInformationByHandle(lock.value, &info)
+        || (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))
+        || info.nNumberOfLinks != 1 || info.nFileSizeHigh || info.nFileSizeLow > sizeof(data)
+        || !ReadFile(lock.value, data, sizeof(data), &count, nullptr) || count != info.nFileSizeLow)
+        return Maintenance::Invalid;
+    const QByteArray marker(data, count);
+    const bool split = marker.startsWith("split:");
+    const auto transaction = split ? marker.mid(6) : marker;
+    if (transaction.size() != 32 || QByteArray::fromHex(transaction).toHex() != transaction.toLower())
+        return Maintenance::Invalid;
+    return split ? Maintenance::Split : Maintenance::Regular;
+}
+
+// Resolve the machine's Program Files independently of ImagePath, INSTALLDIR,
+// the UI process and its environment. The service never shares a code tree
+// with a user-selected frontend or with another deployment.
+[[nodiscard]] inline QString serviceDirectory(bool development) {
+    const auto base = AppPaths::knownFolder(FOLDERID_ProgramFiles);
+    if (base.isEmpty()) return {};
+    return base + (development ? QStringLiteral("/UltraDesktop Development")
+                               : QStringLiteral("/UltraDesktop-Service"));
+}
 
 struct Deployment {
     QString kind;
     QString frontend;
     QString service;
     bool migrateLegacy = false;
+    QString developmentData;
+    QByteArray frontendDirectoryId;
 
     [[nodiscard]] bool development() const { return kind == QStringLiteral("Development"); }
     [[nodiscard]] bool valid() const {
         if ((!development() && kind != QStringLiteral("Installed")) || (development() && migrateLegacy))
             return false;
-        const auto validFile = [](const QString& path, const QString& name) {
-            return path.size() > 3 && path[0].isLetter() && path.mid(1, 2) == ":/"
-                && !path.contains(QChar::Null) && path.indexOf(':', 2) < 0
-                && QDir::cleanPath(path) == path
-                && QFileInfo(path).fileName().compare(name, Qt::CaseInsensitive) == 0;
-        };
-        return validFile(frontend, QStringLiteral("UltraDesktop.exe"))
-            && validFile(service, QStringLiteral("UltraDesktopService.exe"))
-            && (development() || QFileInfo(frontend).absolutePath().compare(
-                QFileInfo(service).absolutePath(), Qt::CaseInsensitive) == 0);
+        // Validate the registration without touching the desktop drive.
+        if (!development() && frontendDirectoryId.size() != sizeof(FILE_ID_INFO)) return false;
+        if (frontend.size() <= 3 || frontend[0].toUpper() < 'A' || frontend[0].toUpper() > 'Z'
+            || frontend.mid(1, 2) != ":/" || frontend.contains(QChar::Null)
+            || frontend.indexOf(':', 2) >= 0 || frontend.contains('"') || frontend.contains('\\')
+            || frontend.contains("./") || frontend.contains(" /") || QDir::cleanPath(frontend) != frontend
+            || !frontend.endsWith("/UltraDesktop.exe", Qt::CaseInsensitive)) return false;
+        const auto root = serviceDirectory(development());
+        if (root.isEmpty() || service.compare(root + "/UltraDesktopService.exe", Qt::CaseInsensitive))
+            return false;
+        const auto app = frontend.left(frontend.lastIndexOf('/') + 1);
+        const auto tree = root + '/';
+        return app.size() > 3 && !app.startsWith(tree, Qt::CaseInsensitive)
+            && !tree.startsWith(app, Qt::CaseInsensitive);
     }
 
-    [[nodiscard]] bool matchesFrontend(const QString& path) const {
-        return valid() && frontend.compare(QDir::fromNativeSeparators(path), Qt::CaseInsensitive) == 0;
+    [[nodiscard]] bool matchesServiceCommand(const QString& command) const {
+        return valid() && command.compare('"' + QDir::toNativeSeparators(service) + '"',
+                                          Qt::CaseInsensitive) == 0;
     }
-    [[nodiscard]] QString userData(const std::wstring& sid) const {
-        if (!valid() || sid.empty()) return {};
-        const auto base = QFileInfo(frontend).absolutePath() + QStringLiteral("/Data");
-        return development() ? base : base + QStringLiteral("/users/") + QString::fromStdWString(sid);
+
+    // Before the MSI split, the service lived next to the frontend. Only a
+    // verified maintenance transaction may import from that former location.
+    [[nodiscard]] QString legacyStore(Maintenance maintenance) const {
+        if (!valid() || (!development() && maintenance != Maintenance::Split)) return {};
+        return QFileInfo(development() ? service : frontend).absolutePath() + "/Data/service";
+    }
+
+    [[nodiscard]] bool matchesFrontend(const QString& path, FrontendHandles* keep = nullptr) const {
+        const auto image = QDir::fromNativeSeparators(path);
+        if (!valid() || frontend.compare(image, Qt::CaseInsensitive)) return false;
+        if (development()) return true;
+        FrontendHandles local;
+        return (keep ? *keep : local).pin(image, frontendDirectoryId);
+    }
+    [[nodiscard]] QString userData(const QString& consoleProfile) const {
+        if (!valid()) return {};
+        if (!development()) return consoleProfile;
+        // -B may place binaries on a different drive. Only use the data root
+        // registered by the deployment tool, never a path from the IPC caller.
+        const auto& path = developmentData;
+        if (path.size() < 4 || !path[0].isLetter() || path.mid(1, 2) != ":/"
+            || path.contains(QChar::Null) || path.indexOf(':', 2) >= 0 || QDir::cleanPath(path) != path)
+            return {};
+        for (const auto& config : {QStringLiteral("debug"), QStringLiteral("release")}) {
+            const auto suffix = "/" + config + "/windows";
+            if (path.endsWith("/data" + suffix, Qt::CaseInsensitive)
+                && QFileInfo(frontend).absolutePath().endsWith("/bin" + suffix, Qt::CaseInsensitive))
+                return path;
+        }
+        return {};
     }
 };
 
@@ -66,7 +187,9 @@ inline Deployment registeredDeployment() {
                      nullptr, &legacy, &bytes) != ERROR_SUCCESS || legacy > 1) return {};
     return {read(L"DeploymentKind", RRF_RT_REG_SZ),
             QDir::fromNativeSeparators(read(L"FrontendPath", RRF_RT_REG_SZ)),
-            QDir::fromNativeSeparators(image.mid(1, image.size() - 2)), legacy == 1};
+            QDir::fromNativeSeparators(image.mid(1, image.size() - 2)), legacy == 1,
+            QDir::fromNativeSeparators(read(L"DevelopmentDataPath", RRF_RT_REG_SZ)),
+            parseDirectoryId(read(L"FrontendDirectoryId", RRF_RT_REG_SZ).toLatin1())};
 }
 
 enum class Decision {
@@ -84,9 +207,12 @@ inline QByteArray registeredFrontend() {
     return digest.size() == 32 ? digest : QByteArray{};
 }
 
-inline QByteArray frontendDigest(const QString& path) {
+inline QByteArray frontendDigest(const QString& image) {
+    // QueryFullProcessImageNameW uses native separators. Preserve dot segments
+    // so safeChain can still reject non-canonical and redirected paths.
+    const auto path = QDir::fromNativeSeparators(image);
     const QFileInfo info(path);
-    if (!info.isFile() || info.isSymLink() || info.isJunction()) return {};
+    if (!AppPaths::safeChain(path) || !info.isFile() || info.isSymLink() || info.isJunction()) return {};
     QFile file(path);
     QCryptographicHash digest(QCryptographicHash::Sha256);
     if (!file.open(QIODevice::ReadOnly) || !digest.addData(&file)

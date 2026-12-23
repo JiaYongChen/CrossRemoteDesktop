@@ -214,6 +214,7 @@ add_dependencies(probe probe_deps)
     Write-FixtureObject 'BeforeRename'
     foreach ($path in @('Debug/config.json', 'Release/config.json', 'src/keep.txt',
                         'bin/debug/windows/Data/config.json', 'bin/release/windows/Data/config.json',
+                        'data/debug/windows/config.json', 'data/release/windows/identity.bin',
                         'build/_archive/keep.txt', 'distribute/windows/SHA256SUMS.txt')) {
         New-FixtureSentinel (Join-Path $project $path)
     }
@@ -305,6 +306,7 @@ add_dependencies(probe probe_deps)
     Invoke-FixtureBuild 'protect default bin' -Root (Join-Path $project 'bin/debug/windows') -Options '-rebuild' -Reject
     Invoke-FixtureBuild 'protect custom bin' -Root $debugBin -Options '-rebuild' -Reject
     Invoke-FixtureBuild 'protect nested application data' -Root (Join-Path $debugBin 'Data') -Options '-rebuild' -Reject
+    Invoke-FixtureBuild 'protect project data' -Root (Join-Path $project 'data/debug') -Options '-rebuild' -Reject
     Invoke-FixtureBuild 'protect archived data' -Root (Join-Path $project 'build/_archive') -Options '-rebuild' -Reject
     Invoke-FixtureBuild 'protect distribution' -Root (Join-Path $project 'distribute/windows') -Options '-rebuild' -Reject
     Invoke-FixtureBuild 'reject build directory override' -Options '-rebuild','-cmake-argument','-Bother' -Reject

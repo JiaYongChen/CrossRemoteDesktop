@@ -37,11 +37,9 @@ FileState installedVersion(SC_HANDLE manager, QString& version) {
     if (!config->lpBinaryPathName) return FileState::Unavailable;
 
     const auto deployment = Unattended::UpdatePolicy::registeredDeployment();
-    if (!deployment.valid()) return FileState::Unavailable;
-    const auto path = QDir::toNativeSeparators(deployment.service);
-    if (QString::fromWCharArray(config->lpBinaryPathName).compare('"' + path + '"', Qt::CaseInsensitive) != 0)
+    if (!deployment.matchesServiceCommand(QString::fromWCharArray(config->lpBinaryPathName)))
         return FileState::Unavailable;
-    return readVersion(path, version);
+    return readVersion(deployment.service, version);
 }
 } // namespace
 

@@ -1,9 +1,10 @@
 #Requires -Version 5.1
 [CmdletBinding()]
 param(
-    [ValidateSet('Check', 'Deploy', 'Undeploy', 'Library')]
+    [ValidateSet('Check', 'Deploy', 'Undeploy')]
     [string]$Action = 'Check',
     [string]$Source,
+    [string]$DevelopmentDataPath,
     [ValidateSet('Debug', 'Release')]
     [string]$Configuration = 'Release',
     [ValidatePattern('^\d{1,3}\.\d{1,3}\.\d{1,3}$')]
@@ -26,6 +27,7 @@ function Initialize-UpdateDiagnostics {
     $script:rebootRequired = $false
     $script:rollbackFailed = $false
     $script:probeFailure = 'Service version, protocol or listener check failed.'
+    $script:probeIssue = ''
     $script:probeExit = $null
 }
 
@@ -344,19 +346,28 @@ function Get-ProbeFailure([int]$ExitCode) {
 }
 
 function Test-UpdatedService {
-    $script:probeExit = $null
     # The installed binary only performs an authenticated, read-only local health query.
-    $probe = Join-Path $destination 'UltraDesktopService.exe'
     for ($i = 0; $i -lt 5; ++$i) {
+        # The MSI consumes only the final attempt's category and private exit code.
+        $script:probeIssue = ''
+        $script:probeExit = $null
         $status = Get-ServicePhase
         if ($status -ne 'Running') {
+            $script:probeIssue = 'NOT_RUNNING'
             $script:probeFailure = "The service is not running (status: $status)."
             return $false
         }
-        $process = Start-Process -FilePath $probe -ArgumentList @('--check-update', $ExpectedVersion) `
-            -WindowStyle Hidden -WorkingDirectory $destination -PassThru
+        try {
+            $probe = Join-Path $destination 'UltraDesktopService.exe'
+            $process = Start-Process -FilePath $probe -ArgumentList @('--check-update', $ExpectedVersion) `
+                -WindowStyle Hidden -WorkingDirectory $destination -PassThru -ErrorAction Stop
+        } catch {
+            $script:probeIssue = 'LAUNCH'
+            throw
+        }
         try {
             if (!$process.WaitForExit(3000)) {
+                $script:probeIssue = 'TIMEOUT'
                 # Only this short-lived child probe, never a service or a logon process.
                 if (!$process.HasExited) { $process.Kill() }
                 $null = $process.WaitForExit(3000)
@@ -364,10 +375,12 @@ function Test-UpdatedService {
                 return $false
             }
             if ($null -eq $process.ExitCode) {
+                $script:probeIssue = 'NO_EXIT'
                 $script:probeFailure = 'Cannot read the service health check exit code.'
                 return $false
             }
             if ($process.ExitCode -eq 0) { return $true }
+            $script:probeIssue = 'EXIT'
             $script:probeFailure = Get-ProbeFailure $process.ExitCode
         } finally { $process.Dispose() }
         Start-Sleep -Milliseconds 250
@@ -450,17 +463,30 @@ function Assert-ProviderQueueClear {
 
 function Get-UpdateApproval {
     $key = Get-Item -LiteralPath $serviceKey
+    if ($key.GetValue('DeploymentKind') -cne 'Development' -or
+        ($null -ne $key.GetValue('DevelopmentDataPath') -and $key.GetValueKind('DevelopmentDataPath') -ne 'String')) {
+        throw 'Unexpected development service registration.'
+    }
     return [pscustomobject]@{
         FrontendSHA256 = $key.GetValue('FrontendSHA256')
         FrontendPath = $key.GetValue('FrontendPath')
+        DevelopmentDataPath = $key.GetValue('DevelopmentDataPath')
+        MigrateLegacyUserData = $key.GetValue('MigrateLegacyUserData')
         ProviderBuild = $key.GetValue('ProviderBuild')
     }
 }
 
-function Save-UpdateApproval([string]$ProviderHash, [string]$OldHash) {
+function Save-UpdateApproval([string]$ProviderHash, [string]$OldHash, [switch]$NewService) {
+    $kind = (Get-Item -LiteralPath $serviceKey).GetValue('DeploymentKind')
+    if (($NewService -and $null -ne $kind) -or (!$NewService -and $kind -cne 'Development')) {
+        throw 'Unexpected development service registration.'
+    }
     if ((Get-VerifiedFrontend $Source $frontend) -ne $frontend) { throw 'Frontend changed while updating.' }
-    New-ItemProperty -LiteralPath $serviceKey -Name DeploymentKind -PropertyType String -Value 'Development' -Force | Out-Null
+    if ($NewService) {
+        New-ItemProperty -LiteralPath $serviceKey -Name DeploymentKind -PropertyType String -Value 'Development' | Out-Null
+    }
     New-ItemProperty -LiteralPath $serviceKey -Name MigrateLegacyUserData -PropertyType DWord -Value 0 -Force | Out-Null
+    New-ItemProperty -LiteralPath $serviceKey -Name DevelopmentDataPath -PropertyType String -Value $DevelopmentDataPath -Force | Out-Null
     New-ItemProperty -LiteralPath $serviceKey -Name FrontendPath -PropertyType String -Value (Join-Path $Source 'UltraDesktop.exe') -Force | Out-Null
     New-ItemProperty -LiteralPath $serviceKey -Name FrontendSHA256 -PropertyType String -Value $frontend -Force | Out-Null
     if ($ProviderContract) {
@@ -474,9 +500,13 @@ function Save-UpdateApproval([string]$ProviderHash, [string]$OldHash) {
 }
 
 function Restore-UpdateApproval($OldApproval) {
-    foreach ($name in 'FrontendSHA256','FrontendPath','ProviderBuild') {
+    if ((Get-Item -LiteralPath $serviceKey).GetValue('DeploymentKind') -cne 'Development') {
+        throw 'Cannot restore an unrelated service registration.'
+    }
+    foreach ($name in 'FrontendSHA256','FrontendPath','DevelopmentDataPath','MigrateLegacyUserData','ProviderBuild') {
         if ($null -ne $OldApproval.$name) {
-            New-ItemProperty -LiteralPath $serviceKey -Name $name -PropertyType String -Value $OldApproval.$name -Force | Out-Null
+            $type = if ($name -eq 'MigrateLegacyUserData') { 'DWord' } else { 'String' }
+            New-ItemProperty -LiteralPath $serviceKey -Name $name -PropertyType $type -Value $OldApproval.$name -Force | Out-Null
         } elseif ($null -ne (Get-Item -LiteralPath $serviceKey).GetValue($name)) {
             Remove-ItemProperty -LiteralPath $serviceKey -Name $name
         }
@@ -544,6 +574,7 @@ function Invoke-ServiceUpdate {
         throw 'The scheduled provider replacement did not complete. Verify the installed file.'
     }
     if (!$changes.Count) {
+        $stoppedForUpdate = $false
         try {
             $healthy = $false
             if ($phase -eq 'Running') {
@@ -553,24 +584,30 @@ function Invoke-ServiceUpdate {
                 if (!$healthy) {
                     Set-UpdateStage stop
                     Stop-UpdateService
+                    $stoppedForUpdate = $true
                 }
             }
+            # A previous development installation may still lack the data
+            # binding even when all binaries match. Enrol it before startup.
+            Set-UpdateStage frontend 'UltraDesktop.exe'
+            $approvalTouched = $true
+            Save-UpdateApproval $hashes[$providerName] ''
             if (!$healthy) {
                 Set-UpdateStage start
                 Start-UpdateService
                 Set-UpdateStage health 'UltraDesktopService.exe'
                 if (!(Test-UpdatedService)) { throw $script:probeFailure }
             }
-            Set-UpdateStage frontend 'UltraDesktop.exe'
-            $approvalTouched = $true
-            Save-UpdateApproval $hashes[$providerName] ''
         } catch {
             Write-UpdateEvent error -Failure $_
             if ($approvalTouched -or $phase -eq 'Stopped') {
                 Set-UpdateStage rollback
                 try {
                     if ($approvalTouched) { Restore-UpdateApproval $approval }
-                    if ($phase -eq 'Stopped' -and (Get-ServicePhase) -ne 'Stopped') { Stop-UpdateService }
+                    if ($phase -eq 'Stopped' -or $stoppedForUpdate) {
+                        if ((Get-ServicePhase) -ne 'Stopped') { Stop-UpdateService }
+                        if ($stoppedForUpdate) { Start-UpdateService }
+                    }
                     Write-UpdateEvent rollback -Rollback succeeded
                 } catch {
                     Write-UpdateEvent rollback -Failure $_ -Rollback failed
@@ -665,15 +702,15 @@ function Invoke-ServiceUpdate {
                 throw "Installed file verification failed: $file"
             }
         }
+        Set-UpdateStage frontend 'UltraDesktop.exe'
+        $approvalTouched = $true
+        Save-UpdateApproval $hashes[$providerName] $oldHash
         if ($restart) {
             Set-UpdateStage start
             Start-UpdateService
         }
         Set-UpdateStage health 'UltraDesktopService.exe'
         if (!(Test-UpdatedService)) { throw $script:probeFailure }
-        Set-UpdateStage frontend 'UltraDesktop.exe'
-        $approvalTouched = $true
-        Save-UpdateApproval $hashes[$providerName] $oldHash
         if ($defer) {
             Set-UpdateStage scheduleProvider $providerName
             if ((Get-FileDigest $pending) -ne $hashes[$providerName] -or (Get-FileDigest $provider) -ne $oldHash) {
@@ -776,18 +813,16 @@ function Remove-InstalledFiles {
             Remove-Item -LiteralPath $path -Force
         }
     }
-    # Only this protected development copy is disposable. Never remove source-tree Data.
-    $data = Join-Path $destination 'Data'
-    $store = Join-Path $data 'service'
-    $identity = Join-Path $store 'identity.bin'
-    foreach ($path in $data,$store,$identity) {
-        if (Test-Path -LiteralPath $path) { Assert-LocalItem $path }
-    }
-    if ([IO.File]::Exists($identity)) { [IO.File]::Delete($identity) }
-    foreach ($directory in @($store,$data,(Join-Path $destination 'tls'), (Join-Path $destination 'platforms'), $destination)) {
+    # The old Data\service tree may be the only recoverable copy of a
+    # development identity. Neither undeploy nor rollback removes it.
+    foreach ($directory in @((Join-Path $destination 'tls'), (Join-Path $destination 'platforms'))) {
         if (Test-Path -LiteralPath $directory) {
+            Assert-LocalItem $directory
             [IO.Directory]::Delete($directory, $false)
         }
+    }
+    if ([IO.Directory]::Exists($destination) -and ![IO.Directory]::Exists("$destination\Data")) {
+        [IO.Directory]::Delete($destination, $false)
     }
 }
 function Remove-LocalService {
@@ -818,18 +853,212 @@ function Get-DevelopmentAction([string]$Requested, [bool]$Registered, [string]$O
     return 'Update'
 }
 
-function New-DevelopmentStore {
-    $data = Join-Path $destination 'Data'
-    $store = Join-Path $data 'service'
-    $null = New-Item -Path $data -ItemType Directory
-    $null = New-Item -Path $store -ItemType Directory
-    $acl = [Security.AccessControl.DirectorySecurity]::new()
-    $acl.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
-    Set-Acl -LiteralPath $store -AclObject $acl
+function Get-DevelopmentItem([string]$Path, [switch]$File) {
+    try { $attributes = [IO.File]::GetAttributes($Path) }
+    catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return $false }
+    if (($attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        [bool]($attributes -band [IO.FileAttributes]::Directory) -eq $File.IsPresent) {
+        throw "Unexpected link or item type at $Path"
+    }
+    if ($File -and (Get-Item -LiteralPath $Path -Force).LinkType) { throw "Unexpected file link at $Path" }
+    return $true
 }
 
-# The MSI lifecycle imports these declarations from its private, verified bundle.
-if ($Action -eq 'Library') { return }
+function Get-DevelopmentParents([string]$Path) {
+    $parents = @()
+    for ($part = [IO.DirectoryInfo]::new($Path).Parent; $part; $part = $part.Parent) {
+        $parents = @($part.FullName) + $parents
+    }
+    return $parents
+}
+
+function Assert-DevelopmentDataPath([string]$ScriptDirectory, [string]$Build, [string]$Profile, [string]$Binaries) {
+    # Re-derive the path after elevation. -B can be anywhere and must not
+    # control which access-code record the service will open as the user.
+    if ($ScriptDirectory -notmatch '^[a-z]:\\.*\\src\\unattended\\windows$' -or $Build -notin 'Debug','Release') {
+        throw 'Use build.ps1 -deploy from a local source tree.'
+    }
+    $root = [IO.DirectoryInfo]::new($ScriptDirectory).Parent.Parent.Parent.FullName
+    $suffix = "$($Build.ToLowerInvariant())\windows"
+    if ($Profile -ne "$root\data\$suffix" -or $Binaries -notmatch '^[a-z]:\\' -or
+        [IO.Path]::GetFullPath($Profile) -ne $Profile -or [IO.Path]::GetFullPath($Binaries) -ne $Binaries -or
+        !$Binaries.EndsWith("\bin\$suffix", [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Unexpected development profile or frontend configuration.'
+    }
+    foreach ($folder in $Profile,$Binaries) {
+        foreach ($path in @((Get-DevelopmentParents $folder)) + $folder) {
+            if ($path -match '^[a-z]:\\$') { Assert-DevelopmentVolume $path }
+            if (!(Get-DevelopmentItem $path)) {
+                if ($folder -eq $Binaries -or $path.Length -le $root.Length) { throw "Missing directory: $path" }
+                break
+            }
+        }
+    }
+}
+
+# Development deployment is independent of the native installer. Check the volume and
+# create protected directories atomically, refusing an intervening claimant.
+function Initialize-DevelopmentDirectoryApi {
+    if ('UltraDesktop.DevelopmentDirectory' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+namespace UltraDesktop {
+    public static class DevelopmentDirectory {
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+        static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr sa,
+                                                uint disposition, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+        static extern uint GetFinalPathNameByHandle(SafeFileHandle handle, StringBuilder name, uint capacity, uint flags);
+
+        public static string VolumePath(string path) {
+            using (var h = CreateFile(path, 0x80, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) {
+                if (h.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+                var buffer = new StringBuilder(512);
+                uint n = GetFinalPathNameByHandle(h, buffer, (uint)buffer.Capacity, 1);
+                if (n == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+                if (n >= buffer.Capacity) throw new Win32Exception(206);
+                return buffer.ToString();
+            }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct Attributes { public int Length; public IntPtr Security; public int Inherit; }
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+        static extern bool CreateDirectory(string name, ref Attributes attributes);
+
+        public static void Create(string path, byte[] descriptor) {
+            var buffer = GCHandle.Alloc(descriptor, GCHandleType.Pinned);
+            try {
+                var sa = new Attributes { Length = Marshal.SizeOf(typeof(Attributes)), Security = buffer.AddrOfPinnedObject() };
+                if (!CreateDirectory(path, ref sa)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            } finally { buffer.Free(); }
+        }
+    }
+}
+'@
+}
+
+function Assert-DevelopmentVolume([string]$Path) {
+    Initialize-DevelopmentDirectoryApi
+    $drive = [IO.DriveInfo]::new($Path)
+    if ($drive.DriveType -ne 'Fixed' -or $drive.DriveFormat -notin 'NTFS','ReFS' -or
+        [UltraDesktop.DevelopmentDirectory]::VolumePath($Path) -notmatch
+            '\A\\\\\?\\Volume\{[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\}\\\z') {
+        throw "Expected the root of a local volume at $Path"
+    }
+}
+
+function Assert-DevelopmentAcl([string]$Path, [switch]$Ancestor, [switch]$CommonData) {
+    $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+    $trusted = @('S-1-5-18','S-1-5-32-544','S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+    $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(),0)
+    if (!$descriptor.Owner -or $descriptor.Owner.Value -notin $trusted -or
+        !$descriptor.DiscretionaryAcl -or !$descriptor.DiscretionaryAcl.Count) {
+        throw "Untrusted development service owner or ACL at $Path"
+    }
+    # Ancestors may allow creating siblings, never replacing a protected child.
+    $forbidden = if ($Ancestor) { 0x500D0150 } else { 0x500D0156 }
+    if ($Ancestor -and $Path -match '^[a-z]:\\$') {
+        Assert-DevelopmentVolume $Path
+        $forbidden = 0x500C0040
+    } elseif ($Ancestor -and $CommonData) {
+        # The shared ProgramData folder can grant Write. Still reject DELETE,
+        # DELETE_CHILD and changes to the owner or DACL.
+        $forbidden = 0x500D0040
+    }
+    foreach ($ace in $descriptor.DiscretionaryAcl) {
+        $inheritOnly = $ace.AceFlags.HasFlag([Security.AccessControl.AceFlags]::InheritOnly)
+        if (($Ancestor -and $inheritOnly) -or $ace.AceType -eq 'AccessDenied') { continue }
+        if ($ace.AceType -ne 'AccessAllowed') { throw "Unexpected development service ACL at $Path" }
+        if ($ace.SecurityIdentifier.Value -in $trusted -or
+            ($inheritOnly -and $ace.SecurityIdentifier.Value -eq 'S-1-3-0')) { continue }
+        if ($ace.AccessMask -band $forbidden) { throw "Unsafe development service ACL at $Path" }
+    }
+}
+
+# Match ServiceIdentity::pinItem for current and legacy machine data. Never
+# apply this rule to service binaries, their ancestors or the registry.
+function Assert-DevelopmentDataOwner([string]$Path) {
+    $owner = (Get-Acl -LiteralPath $Path -ErrorAction Stop).GetOwner([Security.Principal.SecurityIdentifier])
+    if (!$owner -or $owner.Value -notin 'S-1-5-18','S-1-5-32-544') {
+        throw "Untrusted development service data owner at $Path"
+    }
+}
+
+function Assert-DevelopmentStore([string]$Path) {
+    Assert-DevelopmentDataOwner $Path
+    foreach ($file in [IO.Directory]::EnumerateFileSystemEntries($Path)) {
+        if ($file -ne "$Path\identity.bin" -or !(Get-DevelopmentItem $file -File)) {
+            throw "Unexpected item in development service store at $Path"
+        }
+        Assert-DevelopmentDataOwner $file
+    }
+}
+
+function Get-DevelopmentInstallDirectory {
+    return Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'UltraDesktop Development'
+}
+
+function Assert-DevelopmentLegacyStore([string]$Directory, [switch]$RetainedOnly, [switch]$Uninstall) {
+    if ($Directory -ne (Get-DevelopmentInstallDirectory)) { throw 'Unexpected development service directory.' }
+    foreach ($dir in Get-DevelopmentParents $Directory) {
+        if (!(Get-DevelopmentItem $dir)) { throw "Missing service ancestor at $dir" }
+        Assert-DevelopmentAcl $dir -Ancestor
+    }
+    if (!(Get-DevelopmentItem $Directory)) { throw "Missing development installation at $Directory" }
+    $data = "$Directory\Data"
+    $legacy = "$data\service"
+    Assert-DevelopmentAcl $Directory
+    if ($Uninstall) { return }  # Only binaries are removed. Identity data is retained.
+    if ($RetainedOnly -and (@([IO.Directory]::EnumerateFileSystemEntries($Directory)) -ne $data)) {
+        throw "Unexpected files in retained development installation: $Directory"
+    }
+    if (!(Get-DevelopmentItem $data)) {
+        if ($RetainedOnly) { throw "Not a retained development installation: $Directory" }
+        return
+    }
+    Assert-DevelopmentDataOwner $data
+    if ((@([IO.Directory]::EnumerateFileSystemEntries($data)) -ne $legacy) -or !(Get-DevelopmentItem $legacy)) {
+        throw "Unexpected development data at $data"
+    }
+    Assert-DevelopmentStore $legacy
+}
+
+function New-DevelopmentStoreDirectory([string]$Path) {
+    Initialize-DevelopmentDirectoryApi
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetSecurityDescriptorSddlForm('O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
+    [UltraDesktop.DevelopmentDirectory]::Create($Path,$acl.GetSecurityDescriptorBinaryForm())
+}
+
+function Initialize-DevelopmentStore([string]$ProgramData) {
+    if ($ProgramData -notmatch '^[a-z]:\\[^\\]' -or [IO.Path]::GetFullPath($ProgramData) -ne $ProgramData) {
+        throw 'Expected a local ProgramData directory.'
+    }
+    $store = "$ProgramData\UltraDesktop-Development-Service"
+    foreach ($dir in Get-DevelopmentParents $store) {
+        if (!(Get-DevelopmentItem $dir)) { throw "Missing ProgramData ancestor at $dir" }
+        Assert-DevelopmentAcl $dir -Ancestor -CommonData:($dir -eq $ProgramData)
+    }
+    $create = !(Get-DevelopmentItem $store)
+    if ($create) { New-DevelopmentStoreDirectory $store }
+    if (!(Get-DevelopmentItem $store)) { throw "Missing development store at $store" }
+    Assert-DevelopmentStore $store
+    if ($create) { return $store }
+}
+
+function Undo-DevelopmentStore([string]$Created) {
+    # Never erase an existing or migrated identity, even after failed startup.
+    if (!$Created -or !(Get-DevelopmentItem $Created)) { return }
+    Assert-DevelopmentStore $Created
+    if (![IO.File]::Exists("$Created\identity.bin")) { [IO.Directory]::Delete($Created, $false) }
+}
+
 if (!$Source) {
     # The helper is also copied alongside the development binaries.
     if ($PSScriptRoot -match '\\bin\\(debug|release)\\windows$') {
@@ -855,7 +1084,7 @@ try {
     $serverKey = "$classKey\InprocServer32"
     $bindingKey = 'HKLM:\SOFTWARE\UltraDesktop\Development'
     $serviceKey = "HKLM:\SYSTEM\CurrentControlSet\Services\$serviceName"
-    $destination = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'UltraDesktop Development'
+    $destination = Get-DevelopmentInstallDirectory
     $providerFile = Join-Path $destination 'UltraDesktopCredentialProvider.dll'
     $executable = '"' + (Join-Path $destination 'UltraDesktopService.exe') + '"'
     $files = Get-PackageFiles $Configuration
@@ -888,6 +1117,9 @@ try {
         $operation = Get-DevelopmentAction $Action $false '' '' $executable '' 0
     }
     if ($operation -in 'Update','Install') {
+        Assert-DevelopmentDataPath $PSScriptRoot $Configuration $DevelopmentDataPath $Source
+        $programData = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)
+        $createdStore = $null
         Set-UpdateStage version $files[0]
         $packageInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $Source $files[0]))
         $ExpectedVersion = Get-ServiceTechnicalVersion $packageInfo $ExpectedVersion
@@ -896,7 +1128,8 @@ try {
     if ($operation -eq 'Update') {
         Set-UpdateStage registration
         $service = Get-ItemProperty -LiteralPath $serviceKey
-        if ($service.ImagePath -ne $executable -or $service.ObjectName -ne 'LocalSystem' -or $service.Type -ne 16) {
+        if ($service.DeploymentKind -cne 'Development' -or $service.ImagePath -ne $executable -or
+            $service.ObjectName -ne 'LocalSystem' -or $service.Type -ne 16) {
             throw 'Unexpected installed service identity.'
         }
         if ((Get-Item -LiteralPath $serverKey).GetValue('') -ne $providerFile -or
@@ -918,6 +1151,8 @@ try {
             # Do not change service startup policy until the package has been verified.
             Set-UpdateStage package
             $null = Get-VerifiedDigests $Source
+            Assert-DevelopmentLegacyStore $destination
+            $createdStore = Initialize-DevelopmentStore $programData
             if ($service.Start -ne 2) {
                 Assert-ProviderQueueClear
                 Set-UpdateStage registration
@@ -940,6 +1175,7 @@ try {
                     throw
                 }
             }
+            if (!$script:rollbackFailed) { Undo-DevelopmentStore $createdStore }
             throw
         } finally { $lock.Dispose() }
         if ($script:rebootRequired) {
@@ -953,9 +1189,11 @@ try {
     if ($operation -eq 'Install') {
         Assert-ProviderQueueClear
         Set-UpdateStage registration
-        foreach ($path in @($serviceKey, $providerKey, $classKey, $destination)) {
+        foreach ($path in @($serviceKey, $providerKey, $classKey)) {
             if (Test-Path -LiteralPath $path) { throw "Already present, refusing to overwrite $path" }
         }
+        $retained = Get-DevelopmentItem $destination
+        if ($retained) { Assert-DevelopmentLegacyStore $destination -RetainedOnly }
         if (Test-Path -LiteralPath $bindingKey) {
             $existing = Get-Item -LiteralPath $bindingKey
             if ($null -ne $existing.GetValue('Binding1') -or $null -ne $existing.GetValue('Access2')) {
@@ -965,15 +1203,15 @@ try {
         $createdService = $false
         $createdRegistration = $false
         Set-UpdateStage install
-        New-Item -Path $destination -ItemType Directory | Out-Null
+        if (!$retained) { New-Item -Path $destination -ItemType Directory | Out-Null }
         try {
-            New-DevelopmentStore
+            $createdStore = Initialize-DevelopmentStore $programData
             Copy-NewPackage
             Set-UpdateStage install $files[0]
             New-Service -Name $serviceName -BinaryPathName $executable -StartupType Automatic -DisplayName 'UltraDesktop unattended access' | Out-Null
             $createdService = $true
             Set-UpdateStage frontend 'UltraDesktop.exe'
-            Save-UpdateApproval (Get-FileDigest $providerFile) ''
+            Save-UpdateApproval (Get-FileDigest $providerFile) '' -NewService
             Set-UpdateStage start
             Start-UpdateService
             Set-UpdateStage health 'UltraDesktopService.exe'
@@ -992,6 +1230,7 @@ try {
                 if ($createdRegistration) { Remove-ProviderRegistration }
                 if ($createdService) { Remove-LocalService }
                 Remove-InstalledFiles
+                Undo-DevelopmentStore $createdStore
                 Write-UpdateEvent rollback -Rollback succeeded
             } catch {
                 Write-UpdateEvent rollback -Failure $_ -Rollback failed
@@ -1005,8 +1244,8 @@ try {
 
     # Both configurations may have been used on this computer. Only remove known components.
     $files = @((Get-PackageFiles 'Debug') + (Get-PackageFiles 'Release') | Select-Object -Unique)
-    if (Test-Path -LiteralPath $destination) {
-        Assert-LocalItem $destination
+    if (Get-DevelopmentItem $destination) {
+        Assert-DevelopmentLegacyStore $destination -Uninstall
         foreach ($subdir in 'tls','platforms') {
             $path = Join-Path $destination $subdir
             if (Test-Path -LiteralPath $path) { Assert-LocalItem $path }

@@ -12,15 +12,35 @@ UltraDesktop 当前发布版本为 **1.0.0**，内部技术版本为 **5.0.0**�
 
 | 需要 | 选择 | 主程序完全退出后 |
 | --- | --- | --- |
-| 开机可连接、锁屏时等待登录、查看系统允许的原生登录画面 | 运行 `UltraDesktop-1.0.0-Windows-x64.msi`，安装时按提示授权 | 系统服务继续运行 |
+| 开机可连接、锁屏时等待登录、查看系统允许的原生登录画面 | 双击 `UltraDesktop-1.0.0-Windows-x64-Setup.exe`，按 Windows 提示授权 | 系统服务继续运行 |
 | 控制其他电脑，或临时共享已解锁的桌面 | 将 `UltraDesktop-1.0.0-Windows-x64-Portable.zip` 完整解压到自己的可写目录，运行 `UltraDesktop.exe` | 断开临时连接，释放端口 |
 | 从源码调试 | 常规 Debug、Release 构建均为开发版，默认使用临时被控。测试系统服务时[显式部署](docs/BUILD.md#开发服务) | 默认停止，显式部署的服务继续运行 |
 
-首次安装默认使用 `C:\Program Files\UltraDesktop`，可[选择其他受保护的本地目录](docs/WINDOWS_LOCK_SCREEN.md#安装升级和修复)。升级沿用现有安装目录。可通过 Windows 设置或安装目录中的 `uninstall.exe` [卸载](docs/WINDOWS_LOCK_SCREEN.md#卸载)。默认保留个人数据，只有主动勾选「同时删除个人数据」才会清理当前用户的已知应用文件。
+主程序默认安装到 `%ProgramFiles%\UltraDesktop`，首次安装也可填写 `E:\Program Files\UltraDesktop` 等本地专属目录，无需提前创建。安装程序会[核验路径并保护新目录](docs/WINDOWS_LOCK_SCREEN.md#安装升级和修复)，不按所有者或权限列表筛选桌面程序目录及其父目录，也不改动已有权限。已有写权限的账户可能改动程序文件，多人共用的电脑建议使用默认位置。升级沿用原主程序目录。
+
+无人值守服务、桌面代理和登录预览组件固定安装在 `%ProgramFiles%\UltraDesktop-Service`，使用独立运行库。即使把主程序安装在其他磁盘，服务组件仍由系统目录的权限保护。
+
+安装版只需下载一个 EXE。确认目录后按 Windows 提示授权。原生安装版重运行同版安装包可修复，运行新版可升级。批量部署见[安装参数](docs/WINDOWS_LOCK_SCREEN.md#安装参数)。
+
+**从旧 MSI 迁移前，请保留原安装包和独立登录方式。** 新版会先核验并卸载旧 MSI，保留个人数据。若提示重启，请重启后重新运行安装包。后续安装失败无法自动还原已卸载的旧版，安装完成后可能需要重新授权。独立旧服务或开发服务请先[使用原工具移除](docs/WINDOWS_LOCK_SCREEN.md#安装升级和修复)。
+
+可通过 Windows 设置或安装目录中的 `uninstall.exe` [卸载](docs/WINDOWS_LOCK_SCREEN.md#卸载)。默认保留个人数据，只有主动勾选「同时删除个人数据」才会清理当前用户的已知应用文件。
 
 三种版本都能主动连接其他电脑。**最小化或关闭到托盘仍在运行。** 要停止临时共享，请在托盘菜单选择「退出」。锁屏、切换用户或断开所在 RDP 会话时，临时被控关闭连接并停止监听。回到同一已解锁会话后恢复监听，需要重新连接。若端口已被其他程序或正式服务占用，可继续控制其他电脑，或在「应用程序设置 → 通信」为临时被控选择其他端口。
 
-各版本使用程序目录下的独立 `Data`。安装版按 Windows 用户区分，便携版和开发版请各用独立目录。可在「应用程序设置」中打开数据目录或[选择性导入旧配置](docs/WINDOWS_LOCK_SCREEN.md#数据目录与导入)。升级、分发或复制程序时，请勿将个人 `Data` 一起打包。
+在「应用程序设置」中可打开当前版本的数据目录，或[选择性导入旧配置](docs/WINDOWS_LOCK_SCREEN.md#数据目录与导入)。升级后首次打开安装版或开发版时，只迁移经核验属于当前用户和对应版本的旧数据，保留原件，遇到冲突停止。终端查询不执行迁移。
+
+Windows 各版本沿用已有用户和服务数据的访问权限，不要求匹配固定的权限模板，也不再提示修复权限。请确保运行账户能正常读写，并避免向不受信任的账户开放写入权限。
+
+| 用途 | 数据位置 |
+| --- | --- |
+| Windows 安装版 | `%LOCALAPPDATA%\UltraDesktop`，按当前账户隔离 |
+| Windows 便携版 | `<解压目录>\Data` |
+| 源码开发版 | `<项目根>/data/<配置小写>/<平台>/`，例如 `data/debug/windows/` |
+| Windows 正式服务身份 | `%ProgramData%\UltraDesktop-Service` |
+| Windows 开发服务身份 | `%ProgramData%\UltraDesktop-Development-Service` |
+
+开发程序仍输出到 `bin/`。使用 [`-B` 自定义构建根](docs/BUILD.md#构建目录与迁移)时，程序移到该路径下的 `bin/`，同一项目的同一配置和平台继续使用原数据。正式与开发服务分别保存授权。分发或复制程序时，请勿打包个人数据、服务身份或备份。
 
 ## 功能
 
@@ -104,9 +124,9 @@ Windows 无人值守服务允许已解锁的本地控制台用 `127.0.0.1`、`lo
 ./build.ps1 -package All
 ```
 
-只支持 Debug 和 Release，默认 Debug。每个平台共用一份多配置工程和缓存，位于 `build/<平台>/`。Windows 使用 Visual Studio，Linux 使用 Ninja Multi-Config，macOS 使用 Xcode。开发程序和数据按配置放在 `bin/<配置小写>/<平台>/`。Windows 默认运行 `.\bin\debug\windows\UltraDesktop.exe`，Release 运行 `.\bin\release\windows\UltraDesktop.exe`。Release 调试符号单独保存在 `build/<平台>/symbols/release/`，不包含在发布包内。
+只支持 Debug 和 Release，默认 Debug。每个平台共用一份多配置工程和缓存，位于 `build/<平台>/`。Windows 使用 Visual Studio，Linux 使用 Ninja Multi-Config，macOS 使用 Xcode。开发程序按配置放在 `bin/<配置小写>/<平台>/`，用户数据保留在项目的 `data/<配置小写>/<平台>/`。Windows 默认运行 `.\bin\debug\windows\UltraDesktop.exe`，Release 运行 `.\bin\release\windows\UltraDesktop.exe`。Release 调试符号单独保存在 `build/<平台>/symbols/release/`，不包含在发布包内。
 
-`-package All` 将 MSI、便携 ZIP 和 `SHA256SUMS.txt` 写入项目根目录下的 `distribute/windows/`。从旧版源码升级时，参见[构建目录与迁移](docs/BUILD.md#构建目录与迁移)。
+`-package All` 将单文件安装 EXE、便携 ZIP 和 `SHA256SUMS.txt` 写入项目根目录下的 `distribute/windows/`。只需安装包时使用 `-package Installer`。详见 [Windows 发布包](docs/BUILD.md#windows-发布包)和[构建目录与迁移](docs/BUILD.md#构建目录与迁移)。
 
 `build.sh` 的命令行与路径处理兼容 macOS/Bash 3.2；当前仍需先补齐对应架构的第三方缓存，才能在 macOS 上完成构建和验证。
 
@@ -114,7 +134,7 @@ Windows 无人值守服务允许已解锁的本地控制台用 `127.0.0.1`、`lo
 
 ## 架构
 
-源码按功能模块组织，平台实现放在相应模块下。Windows [无人值守组件](src/unattended/windows/)独立编译，[安装与打包工具](packaging/windows/)负责生成 MSI 和便携 ZIP。对应的测试位于 [test/unattended/windows/](test/unattended/windows/) 和 [test/packaging/windows/](test/packaging/windows/)。详见[架构文档](docs/ARCHITECTURE.md)。
+源码按功能模块组织，平台实现放在相应模块下。Windows [无人值守组件](src/unattended/windows/)独立编译，[安装与打包工具](packaging/windows/)负责生成内嵌 CAB 和文件清单的原生 Win32 安装 EXE 和便携 ZIP。对应的测试位于 [test/unattended/windows/](test/unattended/windows/) 和 [test/packaging/windows/](test/packaging/windows/)。详见[架构文档](docs/ARCHITECTURE.md)。
 
 ## 变更日志
 

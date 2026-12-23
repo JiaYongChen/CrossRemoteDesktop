@@ -1,4 +1,15 @@
 # Set the two configurations before project() initializes the compiler cache.
+# Direct CMake callers must also keep build intermediates out of user data.
+set(_ud_data "${CMAKE_SOURCE_DIR}/data")
+set(_ud_tree "${CMAKE_BINARY_DIR}")
+if(CMAKE_HOST_WIN32 OR CMAKE_HOST_APPLE)
+    string(TOLOWER "${_ud_data}" _ud_data)
+    string(TOLOWER "${_ud_tree}" _ud_tree)
+endif()
+cmake_path(IS_PREFIX _ud_data "${_ud_tree}" NORMALIZE _ud_in_data)
+if(_ud_in_data)
+    message(FATAL_ERROR "Protected project data directory: ${CMAKE_BINARY_DIR}")
+endif()
 if(CMAKE_HOST_WIN32)
     set(_ud_generator "Visual Studio")
     set(_ud_pattern "^Visual Studio [0-9]+ [0-9]+$")

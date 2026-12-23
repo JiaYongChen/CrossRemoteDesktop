@@ -1,4 +1,4 @@
-# 系统组件由 MSI 或显式的开发部署管理。
+# 系统组件由原生安装程序或显式的开发部署管理。
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
 include_directories("${PROJECT_SOURCE_DIR}/src")
 add_compile_definitions(UNICODE _UNICODE)
@@ -47,6 +47,11 @@ target_compile_definitions(UltraDesktopService PRIVATE APP_VERSION_STR="${PROJEC
 target_compile_definitions(ud_tls PRIVATE UD_SERVICE_PROCESS)
 target_include_directories(UltraDesktopService PRIVATE "${TURBOJPEG_INCLUDE_DIR}")
 target_link_libraries(UltraDesktopService PRIVATE ud_tls LibJpegTurbo::turbojpeg wtsapi32 userenv iphlpapi shell32 ole32 uuid)
+
+foreach(target IN ITEMS UltraDesktopService UltraDesktopAgent)
+    target_sources(${target} PRIVATE "${PROJECT_SOURCE_DIR}/resources/windows/AppIcon.rc")
+    target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/resources/windows")
+endforeach()
 
 # 仅三个 EXE 共享版本资源。登录 DLL 不随每次提交重新链接。
 function(ud_add_version_resource target description)

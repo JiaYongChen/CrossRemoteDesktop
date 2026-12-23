@@ -611,7 +611,47 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>无法安全访问数据目录或迁移旧版身份。请检查目录权限和原身份文件。</source>
+        <source>新旧数据目录中的身份、配置或历史记录存在冲突。已保留两份数据，请核对后再启动。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法确认旧数据的所有者。请使用原 Windows 账户启动。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>旧数据归管理员组所有。找不到可供当前账户验证的旧识别码或设备身份，已停止迁移。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法锁定迁移目录。请关闭其他程序实例并检查写入权限。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法核验或保存迁移完成标记。请检查标记文件和目录权限。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法读取迁移文件。请检查文件是否被占用或在迁移期间发生变化。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>旧文件格式无效或当前账户无法解密。请核对原文件和登录账户。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法写入迁移文件。请检查目标目录权限和磁盘空间。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法核验迁移路径。请检查访问权限、链接和文件类型。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>无法创建或访问数据目录。请检查路径、目录归属及当前账户的读写权限。</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Windows 拒绝访问以下路径。请确认当前账户可以读取旧数据并写入目标目录。</source>
         <translation type="unfinished"></translation>
     </message>
 </context>

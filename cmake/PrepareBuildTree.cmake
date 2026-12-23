@@ -39,7 +39,7 @@ if(root_key STREQUAL volume OR root_key STREQUAL source_key OR contains_source
    OR EXISTS "${tree}/.git")
     message(FATAL_ERROR "Refusing unsafe build directory: ${tree}")
 endif()
-foreach(subdir IN ITEMS Debug Release bin build/bin build/_archive distribute .git)
+foreach(subdir IN ITEMS Debug Release bin data build/bin build/_archive distribute .git)
     path_key("${UD_SOURCE_DIR}/${subdir}" protected)
     cmake_path(IS_PREFIX protected "${tree_key}" NORMALIZE in_protected)
     if(in_protected)
